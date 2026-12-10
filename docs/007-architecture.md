@@ -445,7 +445,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
-| `tests/dingtalk.spec.ts` | Mock DWS commands and streams, reconnect catch-up, revision claims, delivery and DingTalk-only runtime |
+| `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
+| `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |
 | `tests/panel-dingtalk.spec.tsx` | DingTalk home, review and manual send actions, polling, and the inspector |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |

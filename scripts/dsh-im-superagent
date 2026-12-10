@@ -23,6 +23,7 @@ RUNTIME = Path.home() / '.dsh/data/dsh-im-superagent/runtime'
 DSH_HOME = RUNTIME / 'dsh-home'
 CLI = RUNTIME / 'runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js'
 HOST = ROOT / 'scripts/dsh-im-superagent-host.mjs'
+MODEL_CONFIG = ROOT / 'scripts/dsh-im-superagent-model.mjs'
 PROFILE = 'im-superagent'
 ADDRESS = '127.0.0.1:3082'
 URL = 'http://' + ADDRESS
@@ -117,9 +118,19 @@ def status():
     return 0 if ready(ding) and browser else 1
 
 
-def start():
+def configure_model(enable_model, operation):
+    args = [command()[0], str(MODEL_CONFIG), str(CLI.parent.parent / 'package.json'),
+            str(DSH_HOME / 'profiles' / PROFILE / 'cordis.patch.yml'), str(Path.home() / '.dsh/settings.yaml'),
+            'enabled' if enable_model else 'disabled', operation]
+    if subprocess.run(args, cwd=ROOT, capture_output=True).returncode:
+        raise RuntimeError('Could not prepare the private DSH model configuration. Check the profile mode and local provider settings.')
+
+
+def start(enable_model):
     previous = record()
     if previous and identity(previous['pid'], previous['command']) == previous['identity']:
+        if enable_model:
+            raise RuntimeError('Use restart --enable-local-llm to enable the model on a running host.')
         return status()
     if listeners():
         raise RuntimeError('The fixed port is in use. No process was stopped.')
@@ -129,6 +140,7 @@ def start():
     manifest = json.loads((DSH_HOME / 'profiles' / PROFILE / 'package.json').read_text())
     if manifest.get('dependencies', {}).get('dsh-superagent') != 'link:' + str(ROOT):
         raise RuntimeError('The dedicated profile must link to this worktree.')
+    configure_model(enable_model, 'write')
     environment = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'USER', 'LOGNAME')
                    if key in os.environ}
     environment.update(DSH_HOME=str(DSH_HOME), DSH_TELEMETRY_DISABLED='1')
@@ -199,17 +211,23 @@ def open_browser():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open'))
-    action = parser.parse_args().action
+    parser.add_argument('--enable-local-llm', action='store_true', help='Load the approved local default model for this launch.')
+    args = parser.parse_args()
+    action = args.action
+    if args.enable_local_llm and action not in ('start', 'restart'):
+        parser.error('--enable-local-llm requires start or restart.')
     os.umask(0o077)
     RUNTIME.mkdir(parents=True, exist_ok=True)
     if RUNTIME.is_symlink() or stat.S_IMODE(RUNTIME.stat().st_mode) != 0o700 or RUNTIME.stat().st_uid != os.getuid():
         raise RuntimeError('The runtime directory must be owned by the current user with mode 0700.')
     with (RUNTIME / 'host.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == 'restart':
+            configure_model(args.enable_local_llm, 'check')
         if action in ('stop', 'restart'):
             stop()
         if action in ('start', 'restart'):
-            return start()
+            return start(args.enable_local_llm)
         if action == 'open':
             open_browser()
         return status() if action == 'status' else 0

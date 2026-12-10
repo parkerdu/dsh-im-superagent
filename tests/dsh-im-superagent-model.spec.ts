@@ -1,0 +1,77 @@
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, expect, it } from 'vitest'
+
+const require = createRequire(import.meta.url)
+const manifest = require.resolve('@deepseek-ai/dsh-settings/package.json')
+const yaml = createRequire(manifest)('js-yaml')
+const script = fileURLToPath(new URL('../scripts/dsh-im-superagent-model.mjs', import.meta.url))
+const temporary: string[] = []
+afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-model-fixture-'))
+  temporary.push(dir)
+  const patch = join(dir, 'cordis.patch.yml')
+  const settings = join(dir, 'settings.yaml')
+  const web = { id: 'webserver', config: { host: '127.0.0.1', port: 3082 } }
+  const provider = {
+    api: 'openai-completions', baseURL: 'http://127.0.0.1:12345/v1', apiKeyEnv: 'FIXTURE_REFERENCE',
+    displayName: 'Fixture provider', models: [{ id: 'fixture/model', name: 'Fixture model', input: ['text', 'image'] }],
+  }
+  const selected = { provider: 'fixture-gateway', model: 'fixture/model' }
+  const original = { 'agent-default-model': selected, 'llm-pi-ai': { providers: {
+    [selected.provider]: { ...provider, apiKey: 'SYNTHETIC_IGNORED_VALUE', headers: { Authorization: 'SYNTHETIC_IGNORED_HEADER' } },
+    other: { api: 'openai-completions', baseURL: 'http://localhost:12346' },
+  } }, unrelated: { dummy: true } }
+  writeFileSync(patch, yaml.dump([web, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
+  writeFileSync(settings, yaml.dump(original), { mode: 0o600 })
+  const run = (enable: boolean, operation = 'write') => spawnSync(process.execPath,
+    [script, manifest, patch, settings, enable ? 'enabled' : 'disabled', operation], { encoding: 'utf8' })
+  return { patch, settings, web, provider, selected, original, run }
+}
+
+it('opts in to the selected provider and default model with an atomic private patch, then rolls back without settings', () => {
+  const f = fixture()
+  const old = statSync(f.patch).ino
+  expect(f.run(true, 'check')).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  expect(statSync(f.patch).ino).toBe(old)
+  expect(f.run(true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  const enabled = readFileSync(f.patch, 'utf8')
+  expect(yaml.load(enabled)).toEqual([f.web,
+    { id: 'llm-pi-ai', disabled: false, config: { providers: { [f.selected.provider]: f.provider } } },
+    { id: 'agent-default-model', disabled: false, config: f.selected },
+  ])
+  expect(enabled).not.toContain('SYNTHETIC_IGNORED')
+  expect(statSync(f.patch).ino).not.toBe(old)
+  expect(statSync(f.patch).mode & 0o777).toBe(0o600)
+  rmSync(f.settings)
+  expect(f.run(false)).toMatchObject({ status: 0, stdout: '', stderr: '' })
+  expect(yaml.load(readFileSync(f.patch, 'utf8'))).toEqual([f.web,
+    { id: 'llm-pi-ai', disabled: true },
+  ])
+  expect(statSync(f.patch).mode & 0o777).toBe(0o600)
+})
+
+it('refuses an invalid opt-in and rejects exposed or redirected profile patches without printing settings', () => {
+  const f = fixture()
+  const previous = readFileSync(f.patch, 'utf8')
+  writeFileSync(f.settings, 'SYNTHETIC_PARSE_MARKER: [')
+  const invalid = f.run(true)
+  expect(invalid.status).toBe(1)
+  expect(invalid.stderr).not.toContain('SYNTHETIC_PARSE_MARKER')
+  expect(readFileSync(f.patch, 'utf8')).toBe(previous)
+  writeFileSync(f.settings, yaml.dump(f.original))
+  chmodSync(f.patch, 0o644)
+  expect(f.run(true).status).toBe(1)
+  const target = f.patch + '.real'
+  renameSync(f.patch, target)
+  chmodSync(target, 0o600)
+  symlinkSync(target, f.patch)
+  expect(f.run(false).status).toBe(1)
+  expect(readFileSync(target, 'utf8')).toBe(previous)
+})

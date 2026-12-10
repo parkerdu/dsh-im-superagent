@@ -56,6 +56,33 @@ it.each(['fresh', 'legacy Overview'])('opens DingTalk on %s, keeps Overview seco
   expect(server.requests.filter(request => request.path === 'overview').length).toBeGreaterThan(overviewReads)
 })
 
+it('opens directory history and refreshes it independently of directory refresh and local read state', async () => {
+  const f = await fixture(undefined, dws => dws.directory.mockResolvedValue([{ ...group, updatedAt: Date.now() }]))
+  close = f.close
+  server.dingtalk = f.service
+  const history = Promise.withResolvers<Awaited<ReturnType<typeof f.dws.recentMessages>>>()
+  f.dws.recentMessages.mockReturnValueOnce(history.promise)
+  await mount()
+  await click(zh['ding.refreshDirectory'])
+  expect(f.dws.directory).toHaveBeenCalledTimes(2)
+  await click(all('.ding-conversation')[0]!)
+  expect(text()).toContain(zh['ding.historyLoading'])
+  history.resolve([{ id: 'view-only', conversation: group.id, at: f.time(), sender: 'Fixture sender', senderId: 'fixture-peer',
+    text: 'Fixture read-only history', own: false, mentioned: false }])
+  await settle()
+  expect(text()).toContain('Fixture read-only history')
+  expect(text()).not.toContain(zh['ding.historyLoading'])
+  f.dws.recentMessages.mockRejectedValueOnce(new Error('fixture connection failure'))
+  await click(all('.ding-chat-menu summary')[0]!)
+  await click(zh['ding.refreshChat'])
+  expect(text()).toContain(zh['ding.historyFailed'])
+  expect(text()).toContain('Fixture read-only history')
+  expect(text()).not.toContain(zh['ding.sendFailed'])
+  expect(f.dws.recentMessages).toHaveBeenCalledTimes(2)
+  expect(server.requests.some(request => request.path.endsWith('/mark'))).toBe(false)
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
 it('uses four independent buttons, sends a plain edited draft and preserves input through a refresh', async () => {
   const f = await chat()
   expect(all('.ding-draft-actions button').map(button => button.textContent)).toEqual(['发送', '编辑', '矫正', '关闭'])

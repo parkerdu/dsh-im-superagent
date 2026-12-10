@@ -301,8 +301,11 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'POST dingtalk/status/refresh': { answer: () => server.dingtalk?.refresh() ?? noDingTalk() },
   'GET dingtalk/pending': { answer: () => server.dingtalk?.pending() ?? { count: 0 } },
   'GET dingtalk/conversations': { query: ['q'], answer: ({ query }) => server.dingtalk?.conversations(query.q) ?? { profile: '', items: [] } },
+  'POST dingtalk/conversations/refresh': { body: true, answer: ({ body }) => server.dingtalk?.refreshDirectory(body.profile) ?? noDingTalk() },
   'GET dingtalk/conversations/:id/messages': { query: ['profile', 'before'], answer: ({ params, query }) =>
     server.dingtalk?.messages(params.id, query.profile!, query.before ? Number(query.before) : undefined) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/messages/refresh': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.refreshHistory(params.id, body.profile, body.onlyIfEmpty) ?? noDingTalk() },
   'POST dingtalk/conversations/:id/mark': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.mark(params.id, body.profile, body.pinned, body.read) ?? noDingTalk() },
   'POST dingtalk/panel/unlock': { body: true, answer: ({ body }) => {

@@ -161,7 +161,7 @@ const DraftSend = Revision.extend({ text: z.string().optional(), forceSendIfStal
 const ManualSend = z.object({ profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().min(1).optional() }).strict()
 const Grant = z.string().max(128).optional()
 const PanelCookie = 'dsh-dingtalk-panel'
-const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().positive().optional() })
+const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().refine(value => value !== 0).optional() })
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
 function routes(runtime: HttpHost): Routes {
@@ -177,9 +177,17 @@ function routes(runtime: HttpHost): Routes {
     'POST dingtalk/status/refresh': () => ding().refresh(),
     'GET dingtalk/pending': () => runtime.dingtalk?.pending() ?? { count: 0 },
     'GET dingtalk/conversations': ({ query }) => ding().conversations(query.q),
+    'POST dingtalk/conversations/refresh': async ({ body }) => {
+      const { profile } = z.object({ profile: Profile }).parse(await body())
+      return ding().refreshDirectory(profile)
+    },
     'GET dingtalk/conversations/:id/messages': ({ params, query }) => {
       const { profile, before } = ChatQuery.parse(query)
       return ding().messages(params.id, profile, before)
+    },
+    'POST dingtalk/conversations/:id/messages/refresh': async ({ params, body }) => {
+      const { profile, onlyIfEmpty } = z.object({ profile: Profile, onlyIfEmpty: z.boolean().optional() }).parse(await body())
+      return ding().refreshHistory(params.id, profile, onlyIfEmpty)
     },
     'POST dingtalk/conversations/:id/mark': async ({ params, body }) => {
       const value = z.object({ profile: Profile, pinned: z.boolean().optional(), read: z.boolean().optional() }).parse(await body())

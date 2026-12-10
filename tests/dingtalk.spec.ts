@@ -183,7 +183,7 @@ function mockCli() {
     "  process.on('SIGTERM', close); process.stdin.on('end', close); process.stdin.resume()",
     '  log({ args, pid: process.pid }); console.log("invalid NDJSON");',
     "  const kind = get('--kind')",
-    '  if (timeline) (timeline.streams[kind] || []).forEach(print);',
+    '  if (timeline) (timeline.streams?.[kind] || []).forEach(print);',
     "  else print({ type: kind === 'all-direct' ? 'user_im_message_receive_o2o_all' : 'user_im_message_receive_at', conversation_id: kind, message_id: kind, sender: 'Alice', sender_open_dingtalk_id: 'D-alice', content: 'mock', timestamp: Date.now() })",
     '  console.error("[event] ready event_count=1"); setInterval(() => {}, 1000);',
     '} else if (has("--wait-delivery")) {',
@@ -198,7 +198,9 @@ function mockCli() {
     "  else if (timeline && has('list-mentions')) print({ complete: true, result: { conversationMessagesList: (timeline.mentions || []).map(group => ({ ...group, messages: group.messages.filter(inWindow) })) } });",
     "  else if (has('list-mentions')) print({ complete: true, result: { conversationMessagesList: [{ singleChat: false, openConversationId: 'group-1', messages: [{ openMessageId: 'mention', senderOpenDingTalkId: 'D-alice', timestamp: 1767225601000, threadId: 'topic', content: 'mention' }] }] } });",
     "  else if (has('+recent-conversations')) print({ complete: true, conversations: [] });",
+    "  else if (has('+chat-list')) print(timeline?.directory || { chats: [], hasMore: false });",
     "  else if (has('+conversation-info')) print({ result: { openConversationId: get('--group'), title: 'Mock group name', memberCount: 4, muted: true } });",
+    "  else if (has('+chat-messages') && !has('--start') && timeline?.displayHistory) print(timeline.displayHistory);",
     "  else if (timeline && has('+chat-messages')) print({ complete: true, messages: (timeline.history[get('--group') || get('--open-dingtalk-id')] || []).filter(inWindow) });",
     "  else if (timeline && has('+thread-replies')) {",
     "    const page = timeline.replies[get('--thread-id')]?.[get('--page-token') || 'first'] || { complete: true, replies: [] };",
@@ -379,6 +381,121 @@ it('starts a runtime, both streams, and its ordinary effects without a GitHub re
 
 const historyState = (f: Awaited<ReturnType<typeof fixture>>) => f.store.db.prepare(
   'SELECT checkpoint, catchupStart FROM dt_profile WHERE profile=?').get(account.profile)
+
+it('initializes and refreshes a profile directory without marking unread or seeding catch-up targets', async () => {
+  const directory = (updatedAt: number) => [{ ...group, updatedAt }, { ...dm, updatedAt }]
+  const f = await fixture(undefined, mock => mock.directory.mockResolvedValue(directory(Date.now())))
+  cleanup.push(f.close)
+  expect(f.dws.directory).toHaveBeenCalledTimes(1)
+  expect(f.service.conversations().items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ...dm, unreadCount: 0, pinned: false }),
+    expect.objectContaining({ id: group.id, unreadCount: 0 }),
+  ]))
+  expect(f.dws.catchUp.mock.calls[0]?.[1]).toEqual([])
+  f.ingest('unread')
+  await f.service.idle()
+  f.service.mark(dm.id, account.profile, true, false)
+  const checkpoint = historyState(f)
+  f.dws.directory.mockResolvedValue([{ ...dm, title: 'Updated direct name', updatedAt: f.time() }])
+  await expect(f.service.refreshDirectory(account.profile)).resolves.toEqual({ count: 1 })
+  expect(f.service.conversations().items).toHaveLength(2)
+  expect(f.service.conversations().items[0]).toMatchObject({ ...dm, title: 'Updated direct name', unreadCount: 1, pinned: true })
+  expect(historyState(f)).toEqual(checkpoint)
+  expect(() => f.service.refreshDirectory('corp:other')).toThrow('conflict')
+  expect(f.dws.directory).toHaveBeenCalledTimes(2)
+  f.dws.current = { ...account, profile: 'corp:other', userId: 'other' }
+  f.dws.directory.mockResolvedValue([])
+  f.service.refresh()
+  await vi.waitFor(() => expect(f.service.status()).toMatchObject({ directoryState: 'ready', connectionState: 'connected' }))
+  expect(f.service.conversations()).toEqual({ profile: 'corp:other', items: [] })
+})
+
+it('uses bounded DWS directory pages and a single bounded display-history query in the exact profile', async () => {
+  const cli = mockCli()
+  const f = await open()
+  const signal = new AbortController().signal
+  const dws = new Dws(cli.executable, cli.directory, signal)
+  const direct = { openConversationId: dm.id, conversationType: 'direct', name: dm.title, peerOpenDingTalkId: dm.peerId }
+  const row = (n: number) => ({ openConversationId: `group-${n}`, conversationType: 'group' })
+  const display = Array.from({ length: 34 }, (_, n) => ({
+    messageId: `display-${n}`, conversationId: group.id, senderId: 'D-other', createTime: f.time(), text: 'Mock display',
+  }))
+  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
+    directory: { chats: [direct, direct, ...Array.from({ length: 31 }, (_, n) => row(n))],
+      pagesFetched: 2, hasMore: true, nextCursor: 45, truncatedByPageLimit: true },
+    displayHistory: { messages: [{ ...display[0], conversationId: dm.id }, ...display], hasMore: true },
+  }))
+  const entries = await dws.directory(account, signal)
+  expect(entries).toHaveLength(30)
+  expect(entries[0]).toMatchObject(dm)
+  expect(new Set(entries.map(entry => entry.id)).size).toBe(30)
+  const messages = await dws.recentMessages(account, group, signal)
+  expect(messages).toHaveLength(29)
+  expect(messages[0]).toMatchObject({ id: 'display-0', mentioned: false })
+  const calls = cli.calls().map(call => call.args!)
+  expect(calls).toEqual([
+    ['--profile', account.profile, 'chat', '+chat-list', '--types', 'group,p2p', '--page-size', '15', '--page-all', '--page-limit', '2', '--sort', 'active_time', '-f', 'json'],
+    ['--profile', account.profile, 'chat', '+chat-messages', '--conversation-id', group.id, '--limit', '30', '--no-reactions', '-f', 'json'],
+  ])
+})
+
+it('opens display history without side effects and admits the same later stream event once', async () => {
+  const generate = vi.fn<Generate>(async task => task === 'draft' ? { text: 'Mock draft' } : { entries: [] })
+  const f = await fixture(generate, mock => mock.directory.mockResolvedValue([{ ...group, updatedAt: Date.now() }]))
+  cleanup.push(f.close)
+  const checkpoint = historyState(f)
+  const item = { ...historical('same-id', f.time() - 1000).message, conversation: group.id, text: 'Display copy' }
+  f.dws.recentMessages.mockResolvedValue([item, { ...item, id: 'regular-group-message', at: f.time() }])
+  await expect(f.service.refreshHistory(group.id, account.profile, true)).resolves.toEqual({ count: 2 })
+  await expect(f.service.refreshHistory(group.id, account.profile, true)).resolves.toEqual({ count: 0 })
+  await expect(f.service.refreshHistory(group.id, account.profile)).resolves.toEqual({ count: 2 })
+  expect(f.dws.recentMessages).toHaveBeenCalledTimes(2)
+  expect(f.service.messages(group.id, account.profile)).toMatchObject({
+    messages: [{ ...item, displayOnly: true }, { id: 'regular-group-message', displayOnly: true }], drafts: [],
+  })
+  expect(f.service.conversations().items[0]).toMatchObject({ unreadCount: 0, hasMentionMe: false })
+  expect(historyState(f)).toEqual(checkpoint)
+  expect(f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_message').get()).toEqual({ count: 0 })
+  expect(generate).not.toHaveBeenCalled()
+  expect(f.dws.send).not.toHaveBeenCalled()
+  f.dws.recentMessages.mockRejectedValueOnce(new Error('mock network error'))
+  await expect(f.service.refreshHistory(group.id, account.profile)).rejects.toThrow('offline')
+  expect(f.service.messages(group.id, account.profile).manualSends).toEqual([])
+  f.advance(1000)
+  f.ingest(item.id, { target: group, text: 'Authoritative live copy' })
+  f.ingest(item.id, { target: group, text: 'Authoritative live copy' })
+  await f.service.idle()
+  expect(f.service.messages(group.id, account.profile)).toMatchObject({
+    messages: [{ id: 'regular-group-message' }, { id: item.id, text: 'Authoritative live copy', mentioned: true }],
+    drafts: [{ replyTo: item.id }],
+  })
+  expect(f.service.conversations().items[0]).toMatchObject({ unreadCount: 1, hasMentionMe: true })
+  expect(generate.mock.calls.map(([kind]) => kind).sort()).toEqual(['draft', 'observation'])
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it('paginates cached display messages across the legacy archive cursor and keeps the boundary after promotion', async () => {
+  const f = await fixture(undefined, mock => mock.directory.mockResolvedValue([{ ...dm, updatedAt: Date.now() }]))
+  cleanup.push(f.close)
+  const at = f.time() - 10_000
+  for (let page = 0; page < 3; page++) {
+    f.dws.recentMessages.mockResolvedValue(Array.from({ length: 25 }, (_, n) => {
+      const index = page * 25 + n
+      return historical(`page-${index}`, at + index).message
+    }))
+    await f.service.refreshHistory(dm.id, account.profile)
+  }
+  f.ingest('latest-archive')
+  const latest = f.service.messages(dm.id, account.profile)
+  expect(latest.messages).toHaveLength(60)
+  expect(latest.messages[0]).toMatchObject({ id: 'page-16', displayOnly: true })
+  expect(latest.messages.at(-1)?.id).toBe('latest-archive')
+  expect(latest.earlierCursor).toBeLessThan(0)
+  f.ingest('page-16', { at: at + 16 })
+  const earlier = f.service.messages(dm.id, account.profile, latest.earlierCursor!)
+  expect(earlier.messages.map(message => message.id)).toEqual(Array.from({ length: 16 }, (_, n) => `page-${n}`))
+  expect(earlier.earlierCursor).toBeNull()
+})
 
 it('records the first stream start and backfills the 30-second dual-ready gap before advancing the checkpoint', async () => {
   let readySecond: (() => void) | undefined

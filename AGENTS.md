@@ -110,6 +110,14 @@ pnpm check && scripts/dsh-im-superagent restart
 
 用 `dws auth status --readonly` 和 `dws profile list` 核对当前登录。处理输出时只保留认证布尔值、退出码和 profile 匹配结果。真实 `all-direct` 和 `at-me` 进程各通过 DWS ready 后，`GET /orchestrator/api/dingtalk/status` 才会进入 `connected`。核对 `historyIncomplete` 和 `reason`，如实报告补历史失败或断流。`GET /orchestrator/api/dingtalk/conversations` 验证本地会话列表，两条 GET 都使用 `X-Orchestrator-Request: 1`。验收记录只保留连接状态、查询窗口和数量。会话为零时单独标明真实入站尚未观察到，也检查是否已有 Markdown。
 
+连接后按当前 profile 从 DWS 读取最近会话目录，每轮最多 30 条。可用 **刷新会话** 重新读取。打开尚无本地消息的会话会读取最多 30 条近期历史，也可在 **会话操作 → 刷新消息** 手动读取。面板把浏览历史和真实入站合并展示。浏览历史只写独立的显示缓存，拟稿、记忆、未读和断流补采仍由原有业务归档处理。
+
+## 本机模型开关
+
+默认启动及同端口重启关闭模型。仅在 Owner 已批准模型及对话数据的处理范围、且专用 DSH profile 已通过受保护的 DSH 凭据存储配置对应凭据时，才使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
+
+恢复关闭使用 `scripts/dsh-im-superagent restart`。默认启动会清除专用 patch 的默认模型覆盖并禁用模型适配器，保留宿主依赖的默认模型选择器。通过本机 `GET /orchestrator/api/models` 核对可路由 provider 数量为零，验收只记录数量。
+
 ## 人工解锁与发信
 
 Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环解锁端点的负、正 HTTP 状态和 Cookie 属性布尔值。审批密钥从本机文件读入进程内存，记录不含密钥、Cookie 值、proof 或浏览器登录凭据。

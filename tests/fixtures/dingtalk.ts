@@ -33,6 +33,8 @@ export class MockDws implements Connection {
   readonly listeners = new Map<StreamKind, { receive: (value: unknown) => void; end: () => void }>()
   readonly account = vi.fn(async () => ({ account: this.current, loggedIn: this.loggedIn }))
   readonly catchUp = vi.fn<Connection['catchUp']>(async () => {})
+  readonly directory = vi.fn<Connection['directory']>(async () => [])
+  readonly recentMessages = vi.fn<Connection['recentMessages']>(async () => [])
   readonly send = vi.fn<Connection['send']>(async (): Promise<Delivery> => reply('delivered', `sent-${this.send.mock.calls.length}`))
   readonly stream = vi.fn<Connection['stream']>((_account, kind, signal, ready, receive, lost) => new Promise(resolve => {
     const end = () => {

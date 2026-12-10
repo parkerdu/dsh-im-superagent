@@ -7,6 +7,7 @@ export type StreamKind = 'all-direct' | 'at-me'
 export type Delivery = { state: 'delivered'; id: string } | { state: 'failed' | 'unknown'; id?: string }
 type Target = Pick<Conversation, 'id' | 'kind' | 'peerId'>
 export interface HistoryTarget extends Target { title: string; threads: string[]; receipts?: string[] }
+export interface DirectoryEntry extends Target { title: string; updatedAt: number }
 export interface Incoming {
   conversation: Pick<Conversation, 'id' | 'kind' | 'title' | 'peerId'>
   message: ChatMessage
@@ -16,6 +17,8 @@ export interface Connection {
   account(): Promise<{ account?: Account; loggedIn: boolean }>
   stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void, lost?: () => void): Promise<void>
   catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, event: (item: Incoming) => void): Promise<void>
+  directory(account: Account, signal: AbortSignal): Promise<DirectoryEntry[]>
+  recentMessages(account: Account, target: Target & { title: string }, signal: AbortSignal): Promise<ChatMessage[]>
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<{ title: string; members?: number; muted?: boolean }>
   send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery>
 }
@@ -74,14 +77,15 @@ const profiles = z.object({ currentProfile: profileSchema.optional(), profiles: 
 const directEvent = 'user_im_message_receive_o2o_all'
 const mentionEvent = 'user_im_message_receive_at'
 
-export function incoming(value: unknown, account: Account, scope: StreamKind | HistoryTarget, verifiedMention = false): Incoming | undefined {
+export function incoming(value: unknown, account: Account, scope: StreamKind | (Target & { title: string; receipts?: string[] }),
+  mode?: 'verified-mention' | 'display'): Incoming | undefined {
   const row = record(value)
   const realtime = typeof scope === 'string'
   const kind = realtime ? scope === 'all-direct' ? 'dm' : 'group' : scope.kind
   if (realtime && row.type !== (scope === 'all-direct' ? directEvent : mentionEvent)) return
   const type = String(row.conversationType ?? row.chatType ?? row.conversation_type ?? '').toLowerCase()
   const senderType = str(row.senderType, row.sender_type, record(row.sender).type).toLowerCase()
-  if (['bot', 'robot', 'system'].includes(senderType)) return
+  if (mode !== 'display' && ['bot', 'robot', 'system'].includes(senderType)) return
   if (kind === 'dm' && ['group', '2'].includes(type) || kind === 'group' && (row.singleChat === true || ['dm', 'direct', 'single', '1'].includes(type))) return
   const sender = record(row.sender)
   const senderId = str(row.sender_open_dingtalk_id, row.senderOpenDingTalkId, row.senderOpenDingtalkId, row.senderOpenId,
@@ -94,7 +98,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | H
   const matchedReceipt = !realtime && scope.receipts?.includes(id)
   const own = matchedReceipt || row.isSelfLoop === true || row.is_self_loop === true || row.isSelf === true || row.isSender === true ||
     senderId === account.openId || senderId === account.userId || senderUserId === account.userId
-  if (!realtime && kind === 'dm' && !own && !clientMsgId && (scope.peerId ? senderId !== scope.peerId
+  if (!realtime && mode !== 'display' && kind === 'dm' && !own && !clientMsgId && (scope.peerId ? senderId !== scope.peerId
     : !account.openId && !senderUserId)) return
   const body = record(row.content)
   const nestedBody = typeof row.content === 'string' ? record(parse(row.content)) : body
@@ -102,10 +106,10 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | H
     row.atUsers, nestedBody.atOpenDingTalkIds, nestedBody.atOpendingtalkIds, nestedBody.atUserIds,
     row.atUsersInfo, row.atUserList].flatMap(list)
     .map(person => typeof person === 'string' ? person : str(record(person).openDingTalkId, record(person).userId))
-  const mentioned = kind === 'group' && (realtime || verifiedMention || row.isAtMe === true || row.atMe === true || row.is_at_me === true ||
+  const mentioned = kind === 'group' && (realtime || mode === 'verified-mention' || row.isAtMe === true || row.atMe === true || row.is_at_me === true ||
     mentionedIds.includes(account.userId) || (!!account.openId && mentionedIds.includes(account.openId)))
   // Own traffic is only used to reconcile local durable sends. Group history needs positive proof of a personal mention.
-  if (kind === 'group' && !mentioned && !own && !clientMsgId) return
+  if (mode !== 'display' && kind === 'group' && !mentioned && !own && !clientMsgId) return
   const at = timestamp(row.create_time, row.createTime, row.createdAt, row.event_time, row.timestamp, row.time, row.sendTime)
   if (!at) return
   const name = str(row.sender, row.senderNick, row.senderName, sender.name, sender.nick, senderId)
@@ -236,7 +240,7 @@ export class Dws implements Connection {
     const admitted = (value: unknown, target: HistoryTarget, threadId?: string) => {
       const row = record(value)
       const id = str(row.messageId, row.openMessageId, row.openMsgId, row.message_id)
-      const item = incoming(threadId ? { ...row, threadId } : value, account, target, mentions.get(target.id)?.has(id))
+      const item = incoming(threadId ? { ...row, threadId } : value, account, target, mentions.get(target.id)?.has(id) ? 'verified-mention' : undefined)
       if (item && item.message.at >= from && item.message.at <= until) emit(item)
     }
     // The CLI's projected history omits mention targets. Its targeted mention
@@ -320,6 +324,41 @@ export class Dws implements Connection {
       }
     }
     if (failures.length && !signal.aborted) throw new Error('dws catch-up incomplete')
+  }
+
+  async directory(account: Account, signal: AbortSignal) {
+    const entries = new Map<string, DirectoryEntry>()
+    const limit = 30
+    // DWS follows the server cursor or its own bounded max-window strategy
+    // when a full first page has no trustworthy continuation token.
+    const result = await this.query(['--profile', account.profile, 'chat', '+chat-list', '--types', 'group,p2p',
+      '--page-size', '15', '--page-all', '--page-limit', '2', '--sort', 'active_time', '-f', 'json'], signal)
+    if (!Array.isArray(result.chats) || list(result.failures).length ||
+      (result.partial === true && result.truncatedByPageLimit !== true)) throw new Error('dws conversation directory unavailable')
+    for (const value of result.chats) {
+      if (entries.size >= limit) break
+      const row = record(value)
+      const id = str(row.openConversationId, row.conversationId)
+      const kind = row.conversationType === 'group' ? 'group' : row.conversationType === 'direct' ? 'dm' : undefined
+      if (!id || !kind || entries.has(id)) continue
+      // The directory's owner field is not the direct peer. Only use an explicit peer ID.
+      const peerId = kind === 'dm' ? str(row.peerOpenDingTalkId, row.peerOpenDingtalkId) : ''
+      entries.set(id, { id, kind, title: str(row.name, row.title, id),
+        updatedAt: timestamp(row.lastMsgCreateAt, row.createAt), ...(peerId ? { peerId } : {}) })
+    }
+    return [...entries.values()]
+  }
+
+  async recentMessages(account: Account, target: Target & { title: string }, signal: AbortSignal) {
+    const limit = 30
+    const result = await this.query(['--profile', account.profile, 'chat', '+chat-messages', '--conversation-id', target.id,
+      '--limit', String(limit), '--no-reactions', '-f', 'json'], signal)
+    if (!Array.isArray(result.messages) || list(result.failures).length ||
+      (result.partial === true && result.hasMore !== true)) throw new Error('dws recent messages unavailable')
+    return result.messages.slice(0, limit).flatMap(value => {
+      const message = incoming(value, account, target, 'display')?.message
+      return message ? [message] : []
+    })
   }
 
   async describe(account: Account, target: Target, signal: AbortSignal) {

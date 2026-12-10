@@ -101,6 +101,7 @@ export function DingTalkPage() {
   const [showAccount, setShowAccount] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const [unlock, setUnlock] = useState(false)
+  const [directoryRequest, setDirectoryRequest] = useState<{ profile: string; state: 'loading' | 'failed' }>()
   const [entries, setEntries] = useState<Record<string, DraftEntry>>({})
   const [composers, setComposers] = useState<Record<string, ComposeEntry>>({})
   const setEntry = (id: string, value?: DraftEntry) => setEntries(current => {
@@ -129,6 +130,7 @@ export function DingTalkPage() {
   const items = list.data?.profile === profile ? list.data?.items ?? [] : []
   const selected = selection?.profile === profile && selection ? items.find(item => item.id === selection.item.id) ?? selection.item : undefined
   const connected = status?.connectionState === 'connected' && !statusPoll.error
+  const directoryState = directoryRequest && directoryRequest.profile === profile ? directoryRequest.state : status?.directoryState
   const review = items.reduce((sum, item) => sum + item.pendingDraftCount, 0)
   const unread = items.reduce((sum, item) => sum + item.unreadCount, 0)
   const visible = items.filter(item => filter === 'all' || (filter === 'unread' ? item.unreadCount > 0
@@ -140,11 +142,19 @@ export function DingTalkPage() {
   const refresh = async () => {
     try { await call('POST dingtalk/status/refresh'); await statusPoll.reload() } catch { /* Status polling reports connectivity. */ }
   }
+  const refreshDirectory = async () => {
+    if (!profile) return
+    setDirectoryRequest({ profile, state: 'loading' })
+    try {
+      await call('POST dingtalk/conversations/refresh', { body: { profile } })
+      await Promise.all([list.reload(), statusPoll.reload()])
+      setDirectoryRequest(undefined)
+    } catch { setDirectoryRequest({ profile, state: 'failed' }) }
+  }
   const select = (item: Conversation) => {
     if (!profile) return
     setShowMore(false)
     setSelection({ profile, item })
-    void call('POST dingtalk/conversations/:id/mark', { id: item.id, body: { profile } }).then(list.reload, () => {})
   }
   const chatKey = JSON.stringify([profile, selected?.id])
   const updateComposer = (change: SetStateAction<ComposeEntry>) => setComposers(current => ({
@@ -176,6 +186,12 @@ export function DingTalkPage() {
         <div className="ding-filters">
           {filters.map(value => <Pill key={value} active={value === filter} onClick={() => setFilter(value)}>{t(`ding.filter.${value}`)}
             {value === 'review' && review > 0 ? ` ${countText(review)}` : ''}</Pill>)}
+        </div>
+        <div className="ding-directory-controls">
+          <Button size="sm" variant="outline" onClick={() => void refreshDirectory()}
+            disabled={!connected || directoryState === 'loading'}>{t('ding.refreshDirectory')}</Button>
+          {directoryState === 'loading' && <span role="status">{t('ding.directoryLoading')}</span>}
+          {directoryState === 'failed' && <span role="alert">{t('ding.directoryFailed')}</span>}
         </div>
       </div>
       <div className="ding-list-scroll">
@@ -231,13 +247,15 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   const { profile } = account
   const response = usePoll(() => call('GET dingtalk/conversations/:id/messages', { id, query: { profile } }), [call, id, profile], DINGTALK_POLL)
   const page = response.data
-  const lastRead = page?.messages.at(-1)?.id
+  const unreadCount = selected.unreadCount
   useEffect(() => {
-    if (lastRead) void call('POST dingtalk/conversations/:id/mark', { id, body: { profile } }).then(onRefresh, () => {})
-  }, [call, id, profile, lastRead, onRefresh])
+    if (unreadCount) void call('POST dingtalk/conversations/:id/mark', { id, body: { profile } }).then(onRefresh, () => {})
+  }, [call, id, profile, unreadCount, onRefresh])
   const [older, setOlder] = useState<ChatMessage[]>([])
   const [before, setBefore] = useState<number | null>()
   const [loading, setLoading] = useState(false)
+  const [historyState, setHistoryState] = useState<'loading' | 'failed'>()
+  const historyOpened = useRef(false)
   const setQuote = (quote: ChatMessage) => setComposer(current => current.attempt === 'sending' || current.attempt === 'delivery_unknown'
     ? current : { ...current, quote, clientId: '', attempt: undefined })
   const [undo, setUndo] = useState<{ id: string; revision: number; expiresAt: number }>()
@@ -250,6 +268,19 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   const earlier = before !== undefined ? before : page?.earlierCursor
   const latestActivity = `${page?.messages.at(-1)?.id ?? ''}|${page?.drafts.at(-1)?.id ?? ''}`
   const refresh = async () => { await Promise.all([response.reload(), onRefresh()]) }
+  const refreshHistory = async (onlyIfEmpty: boolean) => {
+    setHistoryState('loading')
+    try {
+      await call('POST dingtalk/conversations/:id/messages/refresh', { id, body: { profile, onlyIfEmpty } })
+      await refresh()
+      setHistoryState(undefined)
+    } catch { setHistoryState('failed') }
+  }
+  useEffect(() => {
+    if (!connected || !page || historyOpened.current) return
+    historyOpened.current = true
+    if (!page.messages.length) void refreshHistory(true)
+  }, [connected, page])
   useEffect(() => {
     if (!undo) return
     const timer = setTimeout(() => setUndo(undefined), Math.max(0, undo.expiresAt - Date.now()))
@@ -322,8 +353,9 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
     return [<Fragment key={`message-${message.id}`}>
       {separator && <time className="ding-date">{time(message.at, t, true)}</time>}
       <article className="ding-message" data-own={message.own} data-message-id={message.id} data-highlight={highlight === message.id}>
-        {!message.own && <button className="ding-avatar-button" type="button" aria-label={t('ding.person', { name: message.sender })}
-          onClick={() => setInspect(true)}><Initials name={message.sender} /></button>}
+        {!message.own && (message.displayOnly ? <Initials name={message.sender} /> :
+          <button className="ding-avatar-button" type="button" aria-label={t('ding.person', { name: message.sender })}
+            onClick={() => setInspect(true)}><Initials name={message.sender} /></button>)}
         <div className="ding-bubble">
           {!message.own && selected.kind === 'group' && <strong>{message.sender}</strong>}
           {message.replyTo && <button type="button" className="ding-quote" onClick={() => jump(message.replyTo!, 'message')}>
@@ -331,7 +363,7 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
           <p>{readableMarkers(t, message.text)}</p>
           <div className="ding-bubble-foot"><time>{time(message.at, t)}</time>
             {message.draftId && <small>{t(message.edited ? 'ding.editedSent' : 'ding.reviewedSent')}</small>}
-            {!message.own && <button type="button" className="dt-textlink" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
+            {!message.own && !message.displayOnly && <button type="button" className="dt-textlink" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
           </div>
         </div>
       </article>
@@ -356,7 +388,8 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
             <div onClick={() => setShowMore(false)}>
               <Button size="sm" onClick={() => void call('POST dingtalk/conversations/:id/mark', { id, body: { profile, pinned: !selected.pinned, read: false } })
                 .then(onRefresh, error => notify(t(failureKey(error))))}>{t(selected.pinned ? 'ding.unpin' : 'ding.pin')}</Button>
-              <Button size="sm" onClick={() => void refresh()}>{t('ding.refreshChat')}</Button>
+              <Button size="sm" disabled={historyState === 'loading'}
+                onClick={() => { historyOpened.current = true; void refreshHistory(false) }}>{t('ding.refreshChat')}</Button>
               {masterId && <Button size="sm" onClick={() => void openSession(masterId).catch(error => notify(t(failureKey(error))))}>{t('openMaster')}</Button>}
             </div>
           </details>
@@ -366,13 +399,15 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
         {t(status?.reason ? `ding.reason.${status.reason}` : connected && status?.historyIncomplete ? 'ding.historyIncomplete' : 'ding.error.offline')}
         <Button size="sm" onClick={() => void refreshStatus()}>{t('ding.refreshStatus')}</Button>
       </div>}
+      {historyState === 'loading' && <div className="ding-banner" role="status">{t('ding.historyLoading')}</div>}
+      {historyState === 'failed' && <div className="ding-banner" role="alert">{t('ding.historyFailed')}</div>}
       <div className="ding-feed" ref={scroller} onScroll={event => {
         const node = event.currentTarget
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 120
         if (follow.current) setNewBelow(false)
       }}>
         {earlier && <Button className="ding-older" size="sm" onClick={() => void loadEarlier()} disabled={loading}>{t('ding.earlier')}</Button>}
-        {!messages.length && !drafts.length && <p className="ding-empty">{t(page ? 'ding.noMessages' : 'loading')}</p>}
+        {!messages.length && !drafts.length && !historyState && <p className="ding-empty">{t(page ? 'ding.noMessages' : 'loading')}</p>}
         {timeline}
       </div>
       {newBelow && <Button className="ding-latest" size="sm" variant="outline" onClick={() => {

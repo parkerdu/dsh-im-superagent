@@ -45,6 +45,9 @@ export class DingTalk {
   private draftRun?: Promise<void>
   private readonly sends = new Set<Promise<SendResult>>()
   private readonly descriptions = new Map<string, { at: number; task: Promise<void> }>()
+  private readonly directories = new Map<string, Promise<{ count: number }>>()
+  private readonly initializedDirectories = new Set<string>()
+  private readonly displayReads = new Map<string, Promise<{ count: number }>>()
   private memory?: Memory
   private enabled = false
   readonly #approval: PanelApproval
@@ -60,7 +63,8 @@ export class DingTalk {
       CREATE TABLE IF NOT EXISTS dt_active (id INTEGER PRIMARY KEY CHECK(id = 1), profile TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dt_conversation (
         profile TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, peerId TEXT,
-        pinned INTEGER NOT NULL DEFAULT 0, readSeq INTEGER NOT NULL DEFAULT 0, members INTEGER, muted INTEGER, PRIMARY KEY(profile, id)
+        pinned INTEGER NOT NULL DEFAULT 0, readSeq INTEGER NOT NULL DEFAULT 0, members INTEGER, muted INTEGER,
+        directoryOnly INTEGER NOT NULL DEFAULT 0, directoryAt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(profile, id)
       );
       CREATE TABLE IF NOT EXISTS dt_message (
         seq INTEGER PRIMARY KEY, profile TEXT NOT NULL, id TEXT NOT NULL, conversation TEXT NOT NULL, at INTEGER NOT NULL,
@@ -68,6 +72,11 @@ export class DingTalk {
         clientId TEXT, value TEXT NOT NULL, raw TEXT, UNIQUE(profile, id), UNIQUE(profile, clientId)
       );
       CREATE INDEX IF NOT EXISTS dt_message_chat ON dt_message(profile, conversation, at, seq);
+      CREATE TABLE IF NOT EXISTS dt_display_message (
+        seq INTEGER PRIMARY KEY, profile TEXT NOT NULL, id TEXT NOT NULL, conversation TEXT NOT NULL, at INTEGER NOT NULL,
+        value TEXT NOT NULL, UNIQUE(profile, id)
+      );
+      CREATE INDEX IF NOT EXISTS dt_display_chat ON dt_display_message(profile, conversation, at, seq);
       CREATE TABLE IF NOT EXISTS dt_thread (profile TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(profile, conversation, id));
       CREATE TABLE IF NOT EXISTS dt_draft (
         id TEXT PRIMARY KEY, profile TEXT NOT NULL, conversation TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
@@ -90,6 +99,9 @@ export class DingTalk {
     if (!this.rows<{ name: string }>('PRAGMA table_info(dt_profile)').some(column => column.name === 'catchupStart')) {
       db.exec('ALTER TABLE dt_profile ADD COLUMN catchupStart INTEGER')
     }
+    const conversationColumns = this.rows<{ name: string }>('PRAGMA table_info(dt_conversation)').map(column => column.name)
+    if (!conversationColumns.includes('directoryOnly')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryOnly INTEGER NOT NULL DEFAULT 0')
+    if (!conversationColumns.includes('directoryAt')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryAt INTEGER NOT NULL DEFAULT 0')
     this.atomic(() => {
       for (const row of this.rows<DraftRow>("SELECT value, cutoff FROM dt_draft WHERE state = 'sending'")) {
         this.put({ ...this.draftValue(row), state: 'delivery_unknown' })
@@ -121,6 +133,7 @@ export class DingTalk {
         : this.statusValue.lastEventAt
       this.statusValue = { account: account ?? this.statusValue.account, loggedIn,
         connectionState: loggedIn ? 'reconnecting' : 'disconnected', lastEventAt: lastEvent ?? undefined,
+        ...(!accountChanged ? { directoryState: this.statusValue.directoryState } : {}),
         ...(loggedIn ? { historyIncomplete: true,
           ...(!accountChanged && this.statusValue.reason === 'catchup_failed' ? { reason: 'catchup_failed' as const } : {}) } : { reason: 'signed_out' }) }
       return loggedIn
@@ -204,7 +217,10 @@ export class DingTalk {
       }, lost).finally(lost))
     const ended = Promise.allSettled(streams)
     await Promise.race([both, ended])
-    if (!signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'connected', historyIncomplete: true }
+    if (!signal.aborted) {
+      this.statusValue = { ...this.statusValue, connectionState: 'connected', historyIncomplete: true }
+      if (!this.initializedDirectories.has(account.profile)) void this.refreshDirectory(account.profile).catch(() => {})
+    }
     while (!signal.aborted && !caughtUp) {
       try {
         const until = readyCompletedAt
@@ -233,7 +249,8 @@ export class DingTalk {
   }
 
   private targets(profile: string): HistoryTarget[] {
-    return this.rows<HistoryTarget>('SELECT id, kind, title, peerId FROM dt_conversation WHERE profile = ?', profile).map(row => ({
+    return this.rows<HistoryTarget>(`SELECT id, kind, title, peerId FROM dt_conversation c WHERE profile = ?
+      AND (directoryOnly = 0 OR EXISTS (SELECT 1 FROM dt_send s WHERE s.profile = c.profile AND s.conversation = c.id))`, profile).map(row => ({
       ...row, receipts: this.rows<{ messageId: string }>(`SELECT messageId FROM dt_send WHERE profile=? AND conversation=?
         AND state='delivery_unknown' AND messageId IS NOT NULL`, profile, row.id).map(send => send.messageId),
       threads: this.rows<{ id: string }>('SELECT id FROM dt_thread WHERE profile = ? AND conversation = ?', profile, row.id).map(thread => thread.id),
@@ -295,7 +312,9 @@ export class DingTalk {
       if (message.threadId) this.run('INSERT OR IGNORE INTO dt_thread VALUES (?, ?, ?)', profile, conversation.id, message.threadId)
       if (message.own) return false
       this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId) VALUES(?,?,?,?,?)
-        ON CONFLICT(profile,id) DO UPDATE SET title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END`,
+        ON CONFLICT(profile,id) DO UPDATE SET directoryOnly = 0,
+          title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END,
+          peerId = COALESCE(peerId, excluded.peerId)`,
       profile, conversation.id, conversation.kind, conversation.title, conversation.peerId ?? null)
       const inserted = this.persistMessage(profile, message, raw)
       if (!inserted.changes) return false
@@ -386,6 +405,58 @@ export class DingTalk {
     const count = profile ? this.one<{ count: number }>(`SELECT COUNT(*) AS count FROM dt_draft WHERE profile = ? AND state IN (${reviewStates})`, profile)?.count ?? 0 : 0
     return { count }
   }
+  refreshDirectory(expected: string) {
+    const account = this.readyAccount(expected)
+    const { profile } = account
+    const pending = this.directories.get(profile)
+    if (pending) return pending
+    const state = (directoryState: DingTalkStatus['directoryState']) => {
+      if (this.statusValue.account?.profile === profile) this.statusValue = { ...this.statusValue, directoryState }
+    }
+    state('loading')
+    const task = this.dws!.directory(account, this.lifetime.signal).then(entries => {
+      this.lifetime.signal.throwIfAborted()
+      this.requireProfile(profile)
+      this.atomic(() => {
+        for (const entry of entries) this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId,directoryOnly,directoryAt)
+          VALUES(?,?,?,?,?,1,?) ON CONFLICT(profile,id) DO UPDATE SET
+            title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END,
+            peerId = COALESCE(peerId, excluded.peerId), directoryAt = MAX(directoryAt, excluded.directoryAt)
+          WHERE kind = excluded.kind`, profile, entry.id, entry.kind, entry.title, entry.peerId ?? null, entry.updatedAt)
+      })
+      this.initializedDirectories.add(profile)
+      state('ready')
+      return { count: entries.length }
+    }).catch(() => {
+      state('failed')
+      throw new DingTalkError(503, 'offline')
+    }).finally(() => this.directories.delete(profile))
+    this.directories.set(profile, task)
+    return task
+  }
+
+  async refreshHistory(id: string, expected: string, onlyIfEmpty = false) {
+    const account = this.readyAccount(expected)
+    const target = this.conversation(expected, id)
+    const key = JSON.stringify([expected, id])
+    const pending = this.displayReads.get(key)
+    if (pending) return pending
+    if (onlyIfEmpty && this.one(`SELECT 1 FROM dt_message WHERE profile = ? AND conversation = ?
+      UNION ALL SELECT 1 FROM dt_display_message WHERE profile = ? AND conversation = ? LIMIT 1`, expected, id, expected, id)) return { count: 0 }
+    const task = this.dws!.recentMessages(account, target, this.lifetime.signal).then(messages => {
+      this.lifetime.signal.throwIfAborted()
+      this.requireProfile(expected)
+      this.atomic(() => {
+        for (const message of messages) this.run(`INSERT INTO dt_display_message(profile,id,conversation,at,value)
+          VALUES(?,?,?,?,?) ON CONFLICT(profile,id) DO UPDATE SET value = excluded.value
+          WHERE conversation = excluded.conversation AND at = excluded.at`, expected, message.id, id, message.at, JSON.stringify(message))
+      })
+      return { count: messages.length }
+    }).catch(() => { throw new DingTalkError(503, 'offline') }).finally(() => this.displayReads.delete(key))
+    this.displayReads.set(key, task)
+    return task
+  }
+
   conversations(search = '') {
     const profile = this.profile()
     if (!profile) return { profile: '', items: [] as Conversation[] }
@@ -395,7 +466,7 @@ export class DingTalk {
         (SELECT COUNT(*) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.own=0 AND m.seq>c.readSeq) AS unreadCount,
         (SELECT COUNT(*) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})) AS pendingDraftCount,
         EXISTS(SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.mentioned=1 AND m.seq>c.readSeq) AS mention,
-        MAX(COALESCE((SELECT MAX(at) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id),0),
+        MAX(c.directoryAt, COALESCE((SELECT MAX(at) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id),0),
           COALESCE((SELECT MAX(at) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})),0)) AS updatedAt,
         COALESCE((SELECT json_extract(value, '$.text') FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates}) ORDER BY at DESC LIMIT 1),
           (SELECT text FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id ORDER BY at DESC, seq DESC LIMIT 1),'') AS preview
@@ -418,14 +489,30 @@ export class DingTalk {
   messages(id: string, expected: string, before?: number): ChatPage {
     const profile = this.requireProfile(expected)
     this.conversation(profile, id)
-    const page = this.rows<{ seq: number; value: string }>(`SELECT seq,value FROM dt_message WHERE profile = ? AND conversation = ?
-      AND (? IS NULL OR (at, seq) < (SELECT at,seq FROM dt_message WHERE profile = ? AND conversation = ? AND seq = ?))
-      ORDER BY at DESC,seq DESC LIMIT 61`, profile, id, before ?? null, profile, id, before ?? null)
+    // Display history has its own sequence and never participates in intake deduplication.
+    // Negative cursors address it without changing the existing positive archive cursor format.
+    const page = this.db.prepare(`
+      WITH visible AS (
+        SELECT seq,at,value FROM dt_message WHERE profile = $profile AND conversation = $id
+        UNION ALL
+        SELECT -h.seq,h.at,h.value FROM dt_display_message h WHERE profile = $profile AND conversation = $id
+          AND NOT EXISTS (SELECT 1 FROM dt_message m WHERE m.profile = h.profile AND m.id = h.id)
+      ), boundary AS (
+        SELECT at FROM dt_message WHERE profile = $profile AND conversation = $id AND seq = $before
+        UNION ALL
+        SELECT at FROM dt_display_message WHERE profile = $profile AND conversation = $id AND seq = -$before
+      )
+      SELECT seq,value FROM visible WHERE $before IS NULL OR (at,seq) < ((SELECT at FROM boundary),$before)
+      ORDER BY at DESC,seq DESC LIMIT 61`).all({ profile, id, before: before ?? null }) as { seq: number; value: string }[]
     const drafts = before === undefined ? this.rows<DraftRow>(`SELECT value, cutoff FROM dt_draft WHERE profile = ? AND conversation = ?
       AND state NOT IN ('sent','dismissed') ORDER BY at`, profile, id).map(row => this.draftValue(row)) : []
     const manualSends = before === undefined ? this.rows<{ clientMsgId: string; state: SendState }>(
       "SELECT clientId AS clientMsgId,state FROM dt_send WHERE profile = ? AND conversation = ? AND draftId IS NULL AND state != 'sent'", profile, id) : []
-    return { profile, conversation: id, messages: page.slice(0, 60).reverse().map(row => JSON.parse(row.value) as ChatMessage), drafts,
+    const messages = page.slice(0, 60).reverse().map(({ seq, value }) => {
+      const message = JSON.parse(value) as ChatMessage
+      return seq < 0 ? { ...message, displayOnly: true as const } : message
+    })
+    return { profile, conversation: id, messages, drafts,
       earlierCursor: page.length > 60 ? page[59]!.seq : null, manualSends }
   }
 
@@ -752,7 +839,7 @@ export class DingTalk {
     this.enabled = false
     this.lifetime.abort()
     await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, ...this.projectionRetries,
-      ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
+      ...this.sends, ...this.directories.values(), ...this.displayReads.values(), ...[...this.descriptions.values()].map(value => value.task)])
     this.memory?.close()
   }
 }

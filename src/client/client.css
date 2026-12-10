@@ -387,6 +387,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-main--chat { display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
 .ding-workspace { --ding-panel: var(--dsw-alias-bg-layer-1, Canvas); --ding-raised: var(--dsw-alias-bg-layer-2, Canvas); --ding-line: var(--dsw-alias-border-l3, color-mix(in srgb, CanvasText 20%, transparent)); --ding-muted: var(--dsw-alias-label-secondary, CanvasText); --ding-accent: var(--dsw-alias-brand-primary, #285f9b); --ding-blue: color-mix(in srgb, #3385df 26%, var(--ding-panel)); --ding-warning: var(--dsw-alias-state-warn-primary, #ae6c00); --ding-error: var(--dsw-alias-state-error-primary, #bc273e); position: relative; display: grid; grid-template-columns: 48px 280px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) 28px; overflow: hidden; width: 100%; border: 1px solid var(--ding-line); border-radius: 12px; background: var(--ding-panel); color: var(--dsw-alias-label-primary, CanvasText); }
 .ding-workspace :is(button, summary):focus-visible { outline: 2px solid var(--ding-accent); outline-offset: -2px; }
+.dt-main--chat > .ding-workspace { flex: 1; min-height: 0; box-sizing: border-box; }
 .ding-rail { grid-area: 1 / 1 / 3 / 2; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 4px; background: var(--ding-raised); border-inline-end: 1px solid var(--ding-line); }
 .ding-rail .ding-account, .ding-rail .ding-rail-button { position: relative; min-width: 0; width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: 8px; }
 .ding-rail-button[aria-pressed=true] { background: color-mix(in srgb, var(--ding-accent) 12%, var(--ding-panel)); }
@@ -399,6 +400,8 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-avatar { display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; font-size: 12px; font-weight: 650; background: color-mix(in srgb, var(--ding-accent) 17%, var(--ding-panel)); color: inherit; }
 .ding-conversations { grid-area: 1 / 2; min-height: 0; display: grid; grid-template-rows: auto minmax(0,1fr); border-inline-end: 1px solid var(--ding-line); }
 .ding-list-head { display: grid; gap: 8px; padding: 10px 10px 8px; border-bottom: 1px solid var(--ding-line); }
+.ding-directory-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ding-directory-controls [role] { font-size: 12px; color: var(--ding-muted); }
 .ding-filters { display: flex; gap: 3px; flex-wrap: wrap; align-items: center; }
 .ding-filters .dt-pill { padding-inline: 7px; font-size: 11px; white-space: nowrap; }
 .ding-list-scroll, .ding-feed, .ding-inspector-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }

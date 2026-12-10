@@ -12,6 +12,7 @@ export interface DingTalkStatus {
   account?: Account
   lastEventAt?: number
   historyIncomplete?: boolean
+  directoryState?: 'loading' | 'ready' | 'failed'
   reason?: 'disabled' | 'signed_out' | 'cli_unavailable' | 'catchup_failed'
 }
 
@@ -38,6 +39,7 @@ export interface ChatMessage {
   text: string
   own: boolean
   mentioned: boolean
+  displayOnly?: true
   replyTo?: string
   threadId?: string
   clientMsgId?: string

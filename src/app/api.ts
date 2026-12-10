@@ -24,7 +24,9 @@ export interface Api {
   'POST dingtalk/status/refresh': { response: DingTalkStatus }
   'GET dingtalk/pending': { response: { count: number } }
   'GET dingtalk/conversations': { query?: { q?: string }; response: { profile: string; items: Conversation[] } }
+  'POST dingtalk/conversations/refresh': { body: { profile: string }; response: { count: number } }
   'GET dingtalk/conversations/:id/messages': { query: { profile: string; before?: number }; response: ChatPage }
+  'POST dingtalk/conversations/:id/messages/refresh': { body: { profile: string; onlyIfEmpty?: boolean }; response: { count: number } }
   'POST dingtalk/conversations/:id/mark': { body: { profile: string; pinned?: boolean; read?: boolean }; response: { updated: true } }
   'POST dingtalk/panel/unlock': { body: { secret: string }; response: { proof: string } }
   'POST dingtalk/conversations/:id/approval': { body: ManualInput; response: { grant: string } }
