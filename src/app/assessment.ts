@@ -56,6 +56,7 @@ export interface AssessorHost {
   settings(): Settings
   /** Whether processing is paused, which holds candidate deliveries. */
   paused(): boolean
+  triggerReady?(id: string): boolean
   /** Thread context reader for `trigger`'s Source, or `undefined` when the Source has none. */
   threadContext(trigger: Trigger): TriggerContext | undefined
   /** Delivers a candidate card to the main Session once per request ID, resolving after the Session receives it. */
@@ -98,7 +99,7 @@ export class MasterAssessor implements Assessor {
       if (candidate?.evalId !== evalId) return
       await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind: 'candidate', ...await this.host.candidateCard(candidate) }))
       this.host.engine.candidateDelivered(evalId)
-    }, { limit: () => host.paused() ? 0 : 4 })
+    }, { limit: () => host.paused() ? 0 : 4, allowed: ({ triggerId }) => host.triggerReady?.(triggerId) !== false })
   }
   /** Enqueues an `assessment` effect to deliver `candidate`'s card to the main Session. */
   request(candidate: Candidate): void { this.host.effects.enqueue('assessment', candidate.evalId, { triggerId: candidate.triggers[0]!.id }) }

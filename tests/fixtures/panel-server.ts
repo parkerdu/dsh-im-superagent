@@ -12,6 +12,7 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   ThreadRow, TicketPageView,
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
+import { panelOrigin } from './dingtalk.ts'
 import { DingTalkError, type DingTalk } from '../../src/dingtalk/service.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
@@ -250,7 +251,7 @@ function initial(): PanelServer {
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
     health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
-    setup: { machine: MACHINE, problem: null, feishuProblem: null,
+    setup: { machine: MACHINE, problem: null, githubProblem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
         name: 'Widgets Bot' } } },
     settings, revisions: { policy: 3, eval: 1, executor: 0 },
@@ -279,11 +280,11 @@ function initial(): PanelServer {
 }
 
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 404 | 409 | 500 | 503, readonly body: Record<string, unknown>) {} }
+class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 500 | 503, readonly body: Record<string, unknown>) {} }
 const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
 type Query<K extends keyof Api> = Api[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof Api> = Api[K] extends { body: infer B } ? B : undefined
-interface Request<K extends keyof Api> { params: RouteParams<K>; query: Partial<Record<Query<K>, string>>; body: Body<K> }
+interface Request<K extends keyof Api> { params: RouteParams<K>; query: Partial<Record<Query<K>, string>>; body: Body<K>; proof?: string }
 type Answer<K extends keyof Api> = ApiResponse<K> | Refusal
 type Route<K extends keyof Api> = { query?: readonly Query<K>[]; answer: (request: Request<K>) => Answer<K> | Promise<Answer<K>> }
   & (Api[K] extends { body: unknown } ? { body: true } : { body?: never })
@@ -292,6 +293,8 @@ const ticketOf = (id: string) =>
   [...server.tickets.open, ...server.person, ...server.tickets.ended].find(ticket => ticket.id === id) ?? server.ticketDetails[id]
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
 
+let dingTalkCookie: string | undefined
+const panelAuth = (proof?: string) => ({ origin: panelOrigin, cookie: dingTalkCookie, proof })
 const noDingTalk = () => refuse(404, 'DingTalk workspace unavailable')
 const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET dingtalk/status': { answer: () => server.dingtalk?.status() ?? { loggedIn: false, connectionState: 'disconnected', reason: 'disabled' } },
@@ -302,8 +305,20 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     server.dingtalk?.messages(params.id, query.profile!, query.before ? Number(query.before) : undefined) ?? noDingTalk() },
   'POST dingtalk/conversations/:id/mark': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.mark(params.id, body.profile, body.pinned, body.read) ?? noDingTalk() },
-  'POST dingtalk/conversations/:id/send': { body: true, answer: ({ params, body }) => server.dingtalk?.manual(params.id, body) ?? noDingTalk() },
-  'POST dingtalk/drafts/:id/send': { body: true, answer: ({ params, body }) => server.dingtalk?.send(params.id, body) ?? noDingTalk() },
+  'POST dingtalk/panel/unlock': { body: true, answer: ({ body }) => {
+    if (!server.dingtalk) return noDingTalk()
+    const { cookie, proof } = server.dingtalk.unlockPanel(panelOrigin, body.secret)
+    dingTalkCookie = cookie
+    return { proof }
+  } },
+  'POST dingtalk/conversations/:id/approval': { body: true, answer: ({ params, body, proof }) =>
+    server.dingtalk?.approve(params.id, 'manual', body, panelAuth(proof)) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/approval': { body: true, answer: ({ params, body, proof }) =>
+    server.dingtalk?.approve(params.id, 'draft', body, panelAuth(proof)) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/send': { body: true, answer: ({ params, body, proof }) =>
+    server.dingtalk?.manual(params.id, body, panelAuth(proof), body.grant) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/send': { body: true, answer: ({ params, body, proof }) =>
+    server.dingtalk?.send(params.id, body, panelAuth(proof), body.grant) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/correct': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.correct(params.id, body.profile, body.revision, body.correctionFeedback) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/dismiss': { body: true, answer: ({ params, body }) =>
@@ -314,7 +329,9 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     server.dingtalk?.regenerate(params.id, body.profile, body.revision) ?? noDingTalk() },
   'GET memory/overview': { query: ['profile', 'conversation'], answer: ({ query }) =>
     server.dingtalk?.memoryView(query.conversation!, query.profile!) ?? noDingTalk() },
-  'GET memory/jobs': { answer: () => server.dingtalk?.jobsSummary() ?? { running: 0, queued: 0, failed: 0 } },
+  'GET memory/jobs': { answer: () => server.dingtalk?.jobsSummary() ?? { running: 0, queued: 0, failed: 0, blocked: 0 } },
+  'POST memory/projections/:id/retry': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.retryProjection(body.conversation, body.profile, params.id) ?? noDingTalk() },
   'POST memory/jobs/:id/retry': { body: true, answer: ({ params, body }) => server.dingtalk?.retry(params.id, body.profile) ?? noDingTalk() },
   'GET state': { answer: stateView },
   'GET overview': { answer: overviewView },
@@ -435,14 +452,14 @@ function match(method: string, segments: string[]) {
   }
   return undefined
 }
-async function run<K extends keyof Api>(key: K, params: Record<string, string>, query: URLSearchParams, body: unknown): Promise<Answer<K>> {
+async function run<K extends keyof Api>(key: K, params: Record<string, string>, query: URLSearchParams, body: unknown, proof?: string): Promise<Answer<K>> {
   const route: Route<K> = ROUTES[key]
   const read: readonly string[] = route.query ?? []
   for (const name of query.keys()) if (!read.includes(name)) server.misuse.push(`${key} with the query parameter ${name}`)
   if ((body !== undefined) !== !!route.body) server.misuse.push(`${key} ${body === undefined ? 'without' : 'with'} a body`)
   const values: Partial<Record<Query<K>, string>> = {}
   for (const name of route.query ?? []) { const value = query.get(name); if (value !== null) values[name] = value }
-  return route.answer({ params: params as RouteParams<K>, query: values, body: body as Body<K> })
+  return route.answer({ params: params as RouteParams<K>, query: values, body: body as Body<K>, proof })
 }
 /**
  * Response wrapper that increments `server.pending` when constructed and decrements it when `.text()` is consumed.
@@ -458,6 +475,7 @@ export function usePanelServer(cleanup: () => void) {
   beforeEach(() => {
     sessionStorage.clear()
     server = initial()
+    dingTalkCookie = undefined
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
       if (server.down) return new Response(null, { status: 404 })
       const address = new URL(url, 'http://127.0.0.1:3082')
@@ -468,7 +486,7 @@ export function usePanelServer(cleanup: () => void) {
       const route = match(method, path.split('/'))
       if (!route) return new Reply({ error: 'Unknown operation' }, 404)
       let answer
-      try { answer = await run(route.key, route.params, address.searchParams, body) }
+      try { answer = await run(route.key, route.params, address.searchParams, body, new Headers(init?.headers).get('x-dingtalk-panel-proof') ?? undefined) }
       catch (error) {
         if (!(error instanceof DingTalkError)) throw error
         answer = refuse(error.status, error.code, { dingtalkCode: error.code })

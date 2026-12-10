@@ -1,17 +1,25 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { incoming, type Connection, type Delivery, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
-import { Memory, priority, type Generate, type MemoryInput } from './memory.ts'
+import { Memory, ProjectionBlocked, defaultMemoryRoot, priority, type Generate, type MemoryInput } from './memory.ts'
+import { PanelApproval, sha256, type PanelProof } from './approval.ts'
+import { DingTalkError } from './errors.ts'
+import { normalizeOutbound } from './text.ts'
+
+export { DingTalkError } from './errors.ts'
 import type { Account, ChatMessage, ChatPage, Conversation, DingTalkStatus, Draft, JobView, ManualInput, MemoryView,
   SendInput, SendResult, SendState } from './types.ts'
 
 const OVERLAP = 120_000
 const UNDO = 5000
+const HISTORY_SLICE = 6 * 60 * 60_000
 const reviewStates = "'pending_review', 'stale_pending', 'send_failed'"
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
-const textSchema = z.string().max(24_000).refine(value => !!value.trim() && !value.includes('\0'))
+const textSchema = z.string().max(24_000).refine(value => !value.includes('\0')).transform(normalizeOutbound).refine(value => !!value.trim())
 interface SendRow {
   key: string; profile: string; conversation: string; clientId: string; draftId: string | null
   text: string; replyTo: string | null; state: SendState; messageId: string | null
@@ -19,12 +27,6 @@ interface SendRow {
 interface DraftRow { value: string; cutoff: number; expired: number | null; previousState: Draft['state'] | null }
 interface JobRow extends JobView { input: string; draftId: string | null }
 
-/** A structured review, connectivity, or missing-record error for the panel. */
-export class DingTalkError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 503, readonly code: 'missing' | 'conflict' | 'stale' | 'offline' | 'undo_expired') {
-    super(code)
-  }
-}
 const conflict = () => new DingTalkError(409, 'conflict')
 const missing = () => new DingTalkError(404, 'missing')
 
@@ -36,19 +38,22 @@ export class DingTalk {
   private listening?: Promise<void>
   private stopping?: Promise<void>
   private memoryRun?: Promise<void>
+  private recovery?: Promise<void>
   private draftRun?: Promise<void>
   private readonly sends = new Set<Promise<SendResult>>()
   private readonly descriptions = new Map<string, { at: number; task: Promise<void> }>()
   private memory?: Memory
   private enabled = false
+  readonly #approval: PanelApproval
 
   constructor(private readonly db: DatabaseSync, private readonly atomic: <T>(work: () => T) => T,
     private readonly dws: Connection | undefined, private readonly generate: Generate, private readonly memoryPath?: string,
     private readonly now: () => number = Date.now, private readonly reconnectMs = 2000,
-    private readonly report: (error: unknown) => void = () => {}, private readonly selectedProfile?: string, expectedDws = !!dws) {
+    private readonly report: (error: unknown) => void = () => {}, private readonly selectedProfile?: string, expectedDws = !!dws, approvalDigest?: string, private readonly catchupRetryMs = 10_000) {
+    this.#approval = new PanelApproval(now, approvalDigest)
     this.statusValue = { loggedIn: false, connectionState: 'disconnected', reason: dws ? 'signed_out' : expectedDws ? 'cli_unavailable' : 'disabled' }
     db.exec(`
-      CREATE TABLE IF NOT EXISTS dt_profile (profile TEXT PRIMARY KEY, account TEXT NOT NULL, checkpoint INTEGER, lastEvent INTEGER);
+      CREATE TABLE IF NOT EXISTS dt_profile (profile TEXT PRIMARY KEY, account TEXT NOT NULL, checkpoint INTEGER, lastEvent INTEGER, catchupStart INTEGER);
       CREATE TABLE IF NOT EXISTS dt_active (id INTEGER PRIMARY KEY CHECK(id = 1), profile TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dt_conversation (
         profile TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, peerId TEXT,
@@ -79,6 +84,9 @@ export class DingTalk {
       UPDATE dt_job SET state = 'queued' WHERE state = 'running';
       UPDATE dt_send SET state = 'delivery_unknown' WHERE state = 'sending';
     `)
+    if (!this.rows<{ name: string }>('PRAGMA table_info(dt_profile)').some(column => column.name === 'catchupStart')) {
+      db.exec('ALTER TABLE dt_profile ADD COLUMN catchupStart INTEGER')
+    }
     this.atomic(() => {
       for (const row of this.rows<DraftRow>("SELECT value, cutoff FROM dt_draft WHERE state = 'sending'")) {
         this.put({ ...this.draftValue(row), state: 'delivery_unknown' })
@@ -110,7 +118,8 @@ export class DingTalk {
         : this.statusValue.lastEventAt
       this.statusValue = { account: account ?? this.statusValue.account, loggedIn,
         connectionState: loggedIn ? 'reconnecting' : 'disconnected', lastEventAt: lastEvent ?? undefined,
-        ...(loggedIn ? {} : { reason: 'signed_out' }) }
+        ...(loggedIn ? { historyIncomplete: true,
+          ...(!accountChanged && this.statusValue.reason === 'catchup_failed' ? { reason: 'catchup_failed' as const } : {}) } : { reason: 'signed_out' }) }
       return loggedIn
     } catch {
       this.statusValue = { ...this.statusValue, loggedIn: false, connectionState: 'disconnected', reason: 'cli_unavailable' }
@@ -121,6 +130,9 @@ export class DingTalk {
   start() {
     if (this.enabled || this.lifetime.signal.aborted) return
     this.enabled = true
+    if (existsSync(join(this.memoryPath ?? defaultMemoryRoot(), '.ledger.sqlite'))) {
+      void this.recoverMemory().catch(() => this.report(new Error('DingTalk memory recovery failed')))
+    }
     this.kick()
     this.listen(this.statusValue.loggedIn)
   }
@@ -151,51 +163,70 @@ export class DingTalk {
   private async connect(account: Account, attempt: AbortController, signal: AbortSignal) {
     const dws = this.dws!
     const start = this.now()
-    const previous = this.one<{ checkpoint: number | null }>('SELECT checkpoint FROM dt_profile WHERE profile = ?', account.profile)?.checkpoint
-    if (previous == null) this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', start, account.profile)
+    this.run('UPDATE dt_profile SET catchupStart = COALESCE(catchupStart, ?) WHERE profile = ?', start, account.profile)
+    const saved = this.one<{ checkpoint: number | null; catchupStart: number }>(
+      'SELECT checkpoint, catchupStart FROM dt_profile WHERE profile = ?', account.profile)!
+    const from = Math.max(0, (saved.checkpoint ?? saved.catchupStart) - OVERLAP)
+    let readyCompletedAt = start
+    let liveBoundary = 0
+    let caughtUp = false
     const ready = new Set<StreamKind>()
     let fullyReady: () => void = () => {}
     const both = new Promise<void>(resolve => { fullyReady = resolve })
-    const intake = (item: Incoming) => {
+    const lost = () => {
       if (signal.aborted) return
-      try { this.ingest(account, item) } catch (error) { this.report(error); attempt.abort() }
+      attempt.abort()
+      if (!this.lifetime.signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting', historyIncomplete: true }
+    }
+    const persist = (item: Incoming, live: boolean) => {
+      if (signal.aborted) return
+      try {
+        if (this.ingest(account, item) && live) {
+          liveBoundary = Math.max(liveBoundary, Math.min(this.now(), item.message.at))
+          if (caughtUp) this.advanceCheckpoint(account.profile, liveBoundary)
+        }
+      } catch (error) { this.report(error); lost() }
     }
     const streams = (['all-direct', 'at-me'] as const).map(kind =>
       dws.stream(account, kind, signal, () => {
+        if (signal.aborted || ready.has(kind)) return
         ready.add(kind)
-        if (ready.size === 2) fullyReady()
+        if (ready.size === 2) {
+          readyCompletedAt = Math.max(start, this.now())
+          fullyReady()
+        }
       }, raw => {
         const item = incoming(raw, account, kind)
-        if (item) intake(item)
-      }).finally(() => attempt.abort()))
+        if (item) persist(item, true)
+      }, lost).finally(lost))
     const ended = Promise.allSettled(streams)
     await Promise.race([both, ended])
-    let caughtUp = false
-    let from = previous == null ? undefined : Math.max(0, previous - OVERLAP)
-    if (!signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'connected', reason: undefined }
+    if (!signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'connected', historyIncomplete: true }
     while (!signal.aborted && !caughtUp) {
-      const checkpoint = this.now()
       try {
-        while (from !== undefined && from < checkpoint && !signal.aborted) {
-          const until = Math.min(checkpoint, from + 6 * 60 * 60_000)
-          await dws.catchUp(account, this.targets(account.profile), from, until, signal, intake)
-          if (signal.aborted) break
-          this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', until, account.profile)
-          from = until
+        const until = readyCompletedAt
+        for (let cursor = from; cursor < until && !signal.aborted;) {
+          const end = Math.min(until, cursor + HISTORY_SLICE)
+          await dws.catchUp(account, this.targets(account.profile), cursor, end, signal, item => persist(item, false))
+          cursor = end
         }
         if (signal.aborted) break
+        this.advanceCheckpoint(account.profile, Math.max(until, liveBoundary))
         caughtUp = true
-        this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', checkpoint, account.profile)
-        this.statusValue = { ...this.statusValue, reason: undefined }
+        this.statusValue = { ...this.statusValue, reason: undefined, historyIncomplete: false }
       } catch {
         if (signal.aborted) break
-        this.statusValue = { ...this.statusValue, reason: 'catchup_failed' }
-        await delay(10_000, undefined, { signal }).catch(() => {})
+        this.statusValue = { ...this.statusValue, reason: 'catchup_failed', historyIncomplete: true }
+        await delay(this.catchupRetryMs, undefined, { signal }).catch(() => {})
+        readyCompletedAt = Math.max(readyCompletedAt, this.now())
       }
     }
     await ended
-    // Keep the last verified history boundary. A stream can stop reporting before its process exits.
-    if (!this.lifetime.signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting' }
+    if (!this.lifetime.signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting', historyIncomplete: true }
+  }
+
+  private advanceCheckpoint(profile: string, boundary: number) {
+    this.run('UPDATE dt_profile SET checkpoint = MAX(COALESCE(checkpoint, 0), ?), catchupStart = NULL WHERE profile = ?', boundary, profile)
   }
 
   private targets(profile: string): HistoryTarget[] {
@@ -220,7 +251,11 @@ export class DingTalk {
     if (!row) throw missing()
     return row
   }
-  private draftValue(row: DraftRow): Draft { return JSON.parse(row.value) as Draft }
+  private draftValue(row: DraftRow): Draft {
+    const draft = JSON.parse(row.value) as Draft
+    return { ...draft, text: normalizeOutbound(draft.text), originalText: normalizeOutbound(draft.originalText),
+      ...(draft.submittedText !== undefined ? { submittedText: normalizeOutbound(draft.submittedText) } : {}) }
+  }
   private requireDraft(profile: string, id: string, revision: number) {
     const row = this.one<DraftRow>('SELECT value, cutoff, expired, previousState FROM dt_draft WHERE profile = ? AND id = ?', profile, id)
     if (!row) throw missing()
@@ -241,25 +276,26 @@ export class DingTalk {
     Number(message.mentioned), message.senderId, message.text, message.clientMsgId ?? null, JSON.stringify(message), raw === undefined ? null : JSON.stringify(raw))
   }
 
-  ingest(account: Account, item: Incoming): void {
+  ingest(account: Account, item: Incoming): boolean {
     const { profile } = account
     const { conversation, message, raw } = item
-    this.atomic(() => {
+    const persisted = this.atomic(() => {
       const sent = this.one<SendRow>(`SELECT * FROM dt_send WHERE profile = ? AND conversation = ?
         AND (clientId = ? OR key = ? OR messageId = ?) LIMIT 1`,
       profile, conversation.id, message.clientMsgId ?? null, message.clientMsgId ?? null, message.id)
       if (sent) {
-        if (sent.state !== 'sent') this.delivered(account, sent, message.id, message.at, raw)
-        return
+        if (sent.state === 'sent') return false
+        this.delivered(account, sent, message.id, message.at, raw)
+        return true
       }
-      if (conversation.kind === 'group' && !message.mentioned && !message.own) return
+      if (conversation.kind === 'group' && !message.mentioned && !message.own) return false
       if (message.threadId) this.run('INSERT OR IGNORE INTO dt_thread VALUES (?, ?, ?)', profile, conversation.id, message.threadId)
-      if (message.own) return
+      if (message.own) return false
       this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId) VALUES(?,?,?,?,?)
         ON CONFLICT(profile,id) DO UPDATE SET title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END`,
       profile, conversation.id, conversation.kind, conversation.title, conversation.peerId ?? null)
       const inserted = this.persistMessage(profile, message, raw)
-      if (!inserted.changes) return
+      if (!inserted.changes) return false
       const sequence = Number(inserted.lastInsertRowid)
       this.run('UPDATE dt_profile SET lastEvent = MAX(COALESCE(lastEvent, 0), ?) WHERE profile = ?', this.now(), profile)
       if (this.statusValue.account?.profile === profile) this.statusValue = { ...this.statusValue, lastEventAt: this.now() }
@@ -274,9 +310,11 @@ export class DingTalk {
         text: '', originalText: '', at: message.at, staleNewMsgCount: 0 }
       this.run('INSERT INTO dt_draft(id,profile,conversation,state,at,cutoff,value) VALUES(?,?,?,?,?,?,?)',
         draft.id, profile, conversation.id, draft.state, draft.at, sequence, JSON.stringify(draft))
+      return true
     })
     this.kick()
     if (conversation.kind === 'group' && !message.own && this.message(profile, message.id)) this.describe(account, conversation)
+    return persisted
   }
 
   private describe(account: Account, conversation: Incoming['conversation']) {
@@ -303,6 +341,27 @@ export class DingTalk {
       return { id, at, sender, senderId, text: cut, own }
     }).reverse()
   }
+  private observationContext(profile: string, source: ChatMessage) {
+    const nearby = (before: boolean) => {
+      const comparator = before ? '<' : '>'
+      const order = before ? 'DESC' : 'ASC'
+      return this.rows<{ value: string }>(`SELECT value FROM dt_message WHERE profile = ? AND conversation = ?
+        AND (at, seq) ${comparator} (?, (SELECT seq FROM dt_message WHERE profile = ? AND id = ?))
+        ORDER BY at ${order}, seq ${order} LIMIT 12`, profile, source.conversation, source.at, profile, source.id)
+        .map(row => JSON.parse(row.value) as ChatMessage)
+    }
+    const before = nearby(true), after = nearby(false)
+    const bounded = (message: ChatMessage, max: number) => {
+      const { id, at, sender, senderId, text, own, replyTo } = message
+      return { id, at, sender, senderId, text: text.slice(0, max), own, replyTo }
+    }
+    const quoted = source.replyTo ? this.message(profile, source.replyTo) : undefined
+    return { source: { ...bounded(source, 4000), ...(quoted?.conversation === source.conversation ? { quote: bounded(quoted, 800) } : {}) },
+      conversationContext: [
+      ...before.reverse().map(message => bounded(message, 300)), ...after.map(message => bounded(message, 300)),
+    ] }
+  }
+
   private participants(profile: string, conversation: string) {
     return this.rows<{ senderId: string }>(`SELECT DISTINCT senderId FROM dt_message WHERE profile = ? AND conversation = ? AND own = 0`, profile, conversation)
       .map(row => row.senderId)
@@ -313,7 +372,7 @@ export class DingTalk {
     const input: MemoryInput = { kind, account: profile, conversation: peer.id, participants: this.participants(profile, peer.id),
       sourceId: message.id, sourceAt: kind === 'observation' ? message.at : this.now(), revision,
       peerInfo: { id: message.senderId, name: message.sender, kind: peer.kind },
-      conversationContext: this.context(profile, peer.id), ...details }
+      conversationContext: kind === 'observation' ? [] : this.context(profile, peer.id), ...details }
     this.run(`INSERT OR IGNORE INTO dt_job(id,profile,conversation,kind,state,priority,at,input,draftId)
       VALUES(?,?,?,?,'queued',?,?,?,?)`, id, profile, peer.id, kind, priority[kind], this.now(), JSON.stringify(input), draftId ?? null)
     return id
@@ -372,53 +431,85 @@ export class DingTalk {
     if (!this.dws || this.statusValue.connectionState !== 'connected') throw new DingTalkError(503, 'offline')
     return this.statusValue.account!
   }
-  send(id: string, input: SendInput) {
+  checkPanel(auth: PanelProof) { this.#approval.session(auth) }
+  unlockPanel(origin: string, secret: string) { return this.#approval.unlock(origin, secret) }
+
+  approve(id: string, action: 'draft', input: SendInput, auth: PanelProof): { grant: string }
+  approve(id: string, action: 'manual', input: ManualInput, auth: PanelProof): { grant: string }
+  approve(id: string, action: 'draft' | 'manual', input: SendInput | ManualInput, auth: PanelProof) {
+    const session = this.#approval.session(auth)
+    const account = this.readyAccount(input.profile)
+    return this.atomic(() => this.#approval.issue(session, action === 'draft'
+      ? this.draftSend(account, id, input as SendInput).binding : this.manualSend(account, id, input as ManualInput).binding))
+  }
+
+  private draftSend(account: Account, id: string, input: SendInput) {
+    const { draft, row: stored } = this.requireDraft(account.profile, id, input.revision)
+    if (draft.state !== 'pending_review' && draft.state !== 'stale_pending' && draft.state !== 'send_failed') throw conflict()
+    const staleNewMsgCount = this.newer(account.profile, draft.conversation, stored.cutoff, this.message(account.profile, draft.replyTo)?.at)
+    const incomplete = !!this.statusValue.historyIncomplete || this.statusValue.reason === 'catchup_failed'
+    if ((draft.staleNewMsgCount || staleNewMsgCount || incomplete) && !input.forceSendIfStale) throw new DingTalkError(409, 'stale')
+    const text = textSchema.parse(input.text ?? draft.submittedText ?? draft.text)
+    const mode = input.text !== undefined || (!!draft.submittedText && text !== normalizeOutbound(draft.originalText)) ? 'edit' : 'send'
+    const binding = JSON.stringify([mode, account.profile, draft.conversation, draft.replyTo, sha256(text), id, draft.revision,
+      !!input.forceSendIfStale, staleNewMsgCount, incomplete, input.text !== undefined])
+    return { draft, staleNewMsgCount, text, binding }
+  }
+
+  private manualSend(account: Account, id: string, input: ManualInput) {
+    this.conversation(account.profile, id)
+    if (input.replyToMsgId && this.message(account.profile, input.replyToMsgId)?.conversation !== id) throw missing()
+    const text = textSchema.parse(input.text)
+    const replyTo = input.replyToMsgId ?? null
+    const binding = JSON.stringify(['manual', account.profile, id, replyTo, sha256(text), input.clientMsgId])
+    return { text, replyTo, binding }
+  }
+
+  send(id: string, input: SendInput, auth: PanelProof, grant?: string) {
+    const session = this.#approval.session(auth)
     const account = this.readyAccount(input.profile)
     const row = this.atomic(() => {
-      const { draft, row: stored } = this.requireDraft(account.profile, id, input.revision)
-      if (draft.state !== 'pending_review' && draft.state !== 'stale_pending' && draft.state !== 'send_failed') throw conflict()
-      const staleNewMsgCount = this.newer(account.profile, draft.conversation, stored.cutoff, this.message(account.profile, draft.replyTo)?.at)
-      if ((draft.staleNewMsgCount || staleNewMsgCount) && !input.forceSendIfStale) throw new DingTalkError(409, 'stale')
-      const text = textSchema.parse(input.text ?? draft.submittedText ?? draft.text)
+      const { draft, staleNewMsgCount, text, binding } = this.draftSend(account, id, input)
+      this.#approval.consume(session, grant, binding)
       const key = hash('draft-send', account.profile, draft.id, String(draft.revision), text)
       const row = this.claimSend({ key, profile: account.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo: draft.replyTo })
       this.put({ ...draft, staleNewMsgCount, submittedText: text, state: 'sending' })
       return row
     })
-    return this.deliver(account, row)
+    return this.#deliver(account, row)
   }
-  manual(id: string, input: ManualInput) {
+
+  manual(id: string, input: ManualInput, auth: PanelProof, grant?: string) {
+    const session = this.#approval.session(auth)
     const account = this.readyAccount(input.profile)
-    const text = textSchema.parse(input.text)
     const row = this.atomic(() => {
-      this.conversation(account.profile, id)
-      if (input.replyToMsgId && this.message(account.profile, input.replyToMsgId)?.conversation !== id) throw missing()
+      const { text, replyTo, binding } = this.manualSend(account, id, input)
+      this.#approval.consume(session, grant, binding)
       const key = hash('manual-send', account.profile, input.clientMsgId)
       const prior = this.one<SendRow>('SELECT * FROM dt_send WHERE key = ?', key)
-      if (prior && (prior.text !== input.text || prior.conversation !== id || prior.replyTo !== (input.replyToMsgId ?? null))) throw conflict()
+      if (prior && (normalizeOutbound(prior.text) !== text || prior.conversation !== id || prior.replyTo !== replyTo)) throw conflict()
       if (prior && prior.state !== 'send_failed') return prior
-      const unresolved = this.one<SendRow>(`SELECT * FROM dt_send WHERE profile=? AND conversation=? AND draftId IS NULL
-        AND text=? AND replyTo IS ? AND state='delivery_unknown' LIMIT 1`, account.profile, id, text, input.replyToMsgId ?? null)
+      const unresolved = this.rows<SendRow>(`SELECT * FROM dt_send WHERE profile=? AND conversation=? AND draftId IS NULL
+        AND replyTo IS ? AND state='delivery_unknown'`, account.profile, id, replyTo).find(send => normalizeOutbound(send.text) === text)
       if (unresolved) return unresolved
       return this.claimSend({ key, profile: account.profile, conversation: id, clientId: input.clientMsgId,
-        draftId: null, text, replyTo: input.replyToMsgId ?? null })
+        draftId: null, text, replyTo })
     })
-    // A repeated request can observe the original claim, but only its owner starts the subprocess.
-    return 'claimed' in row ? this.deliver(account, row) : Promise.resolve({ state: row.state })
+    return 'claimed' in row ? this.#deliver(account, row) : Promise.resolve({ state: row.state })
   }
   private claimSend(input: Omit<SendRow, 'state' | 'messageId'>): SendRow & { claimed: true } {
     const { key, profile, conversation, clientId, draftId, text, replyTo } = input
     const result = this.run(`INSERT INTO dt_send VALUES(?,?,?,?,?,?,?,'sending',NULL) ON CONFLICT(key) DO UPDATE
-      SET state = 'sending', messageId = NULL WHERE state = 'send_failed'`, key, profile, conversation, clientId, draftId, text, replyTo)
+      SET state = 'sending', messageId = NULL, text = excluded.text WHERE state = 'send_failed'`, key, profile, conversation, clientId, draftId, text, replyTo)
     if (!result.changes) throw conflict()
     return { ...input, state: 'sending', messageId: null, claimed: true }
   }
-  private deliver(account: Account, row: SendRow) {
-    const task = this.submit(account, row).finally(() => { this.sends.delete(task); this.kick() })
+  #deliver(account: Account, row: SendRow) {
+    const task = this.#submit(account, row).finally(() => { this.sends.delete(task); this.kick() })
     this.sends.add(task)
     return task
   }
-  private async submit(account: Account, row: SendRow): Promise<SendResult> {
+  async #submit(account: Account, row: SendRow): Promise<SendResult> {
     const target = this.conversation(row.profile, row.conversation)
     let result: Delivery
     try { result = await this.dws!.send(account, target, row.text, row.key, row.replyTo ?? undefined) }
@@ -523,7 +614,8 @@ export class DingTalk {
     const profile = this.requireProfile(expected)
     this.conversation(profile, id)
     const memory = this.memories
-    return { ...memory.snapshot({ account: profile, conversation: id, participants: this.participants(profile, id) }, 48_000),
+    const scope = { account: profile, conversation: id, participants: this.participants(profile, id) }
+    return { ...memory.snapshot(scope, 48_000), projections: memory.projections(scope),
       baseDir: memory.root, jobs: this.rows<JobView>(`SELECT id,kind,state,at,version FROM dt_job WHERE profile=? AND conversation=?
         ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, priority DESC, seq DESC LIMIT 50`, profile, id) }
   }
@@ -532,7 +624,8 @@ export class DingTalk {
     const counts = profile ? this.rows<{ state: string; count: number }>(
       "SELECT state,COUNT(*) AS count FROM dt_job WHERE profile=? AND state!='committed' GROUP BY state", profile) : []
     return { queued: counts.find(row => row.state === 'queued')?.count ?? 0,
-      running: counts.find(row => row.state === 'running')?.count ?? 0, failed: counts.find(row => row.state === 'failed')?.count ?? 0 }
+      running: counts.find(row => row.state === 'running')?.count ?? 0, failed: counts.find(row => row.state === 'failed')?.count ?? 0,
+      blocked: Math.max(counts.find(row => row.state === 'blocked')?.count ?? 0, profile ? this.memory?.blockedCount(profile) ?? 0 : 0) }
   }
   retry(id: string, expected: string) {
     const profile = this.requireProfile(expected)
@@ -540,6 +633,27 @@ export class DingTalk {
     this.kick()
     return { retried: true as const }
   }
+  async retryProjection(conversation: string, expected: string, id: string) {
+    const profile = this.requireProfile(expected)
+    this.conversation(profile, conversation)
+    if (!this.memories.projections({ account: profile, conversation }).some(issue => issue.id === id)) throw missing()
+    await this.recoverMemory()
+    return { retried: true as const }
+  }
+
+  private reconcileProjections() {
+    for (const { id } of this.rows<{ id: string }>("SELECT id FROM dt_job WHERE state='blocked'")) {
+      const version = this.memories.version(id)
+      if (version !== undefined) this.run("UPDATE dt_job SET state='committed',version=? WHERE id=?", version, id)
+    }
+    this.kickDraft()
+  }
+
+  private recoverMemory() {
+    return this.recovery ??= this.memories.recover(this.lifetime.signal)
+      .then(() => this.reconcileProjections()).finally(() => { this.recovery = undefined })
+  }
+
   private kick() {
     if (!this.enabled || this.lifetime.signal.aborted) return
     if (!this.memoryRun) this.memoryRun = Promise.resolve().then(() => this.drainMemory()).catch(this.report)
@@ -556,14 +670,19 @@ export class DingTalk {
       if (!job) return
       this.run("UPDATE dt_job SET state='running' WHERE id=?", job.id)
       try {
-        const version = await this.memories.apply(job.id, JSON.parse(job.input) as MemoryInput, this.lifetime.signal)
+        const input = JSON.parse(job.input) as MemoryInput
+        const source = input.kind === 'observation' ? this.message(input.account, input.sourceId) : undefined
+        if (source) Object.assign(input, this.observationContext(input.account, source))
+        const version = await this.memories.apply(job.id, input, this.lifetime.signal)
         this.run("UPDATE dt_job SET state='committed',version=? WHERE id=?", version, job.id)
         this.kickDraft()
       } catch (error) {
-        this.run('UPDATE dt_job SET state=? WHERE id=?', this.lifetime.signal.aborted ? 'queued' : 'failed', job.id)
+        this.run('UPDATE dt_job SET state=? WHERE id=?', this.lifetime.signal.aborted ? 'queued'
+          : error instanceof ProjectionBlocked ? 'blocked' : 'failed', job.id)
         // Chat/model payloads and validator values stay out of the host log.
-        if (!this.lifetime.signal.aborted) this.report(new Error('DingTalk memory job failed'))
+        if (!this.lifetime.signal.aborted && !(error instanceof ProjectionBlocked)) this.report(new Error('DingTalk memory job failed'))
       }
+      if (this.memory) this.reconcileProjections()
     }
   }
   private newer(profile: string, id: string, cutoff: number, at = 0) {
@@ -615,12 +734,12 @@ export class DingTalk {
       return { version: 0, memoryMd: '', peopleMd: '', notes: [], sourceIds: [] }
     }
   }
-  async idle() { await Promise.allSettled([this.memoryRun, this.draftRun]); await this.draftRun }
+  async idle() { await Promise.allSettled([this.memoryRun, this.draftRun, this.recovery]); await this.draftRun }
   stop() { return this.stopping ??= this.shutdown() }
   private async shutdown() {
     this.enabled = false
     this.lifetime.abort()
-    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
+    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
     this.memory?.close()
   }
 }

@@ -106,7 +106,7 @@ export class Runtime extends Service implements SourceHost {
         catch { /* The workbench remains available while the CLI is missing. */ }
       }
       this.dingtalk = new DingTalk(store.db, work => store.atomic(work), dws, dingTalkModel(ctx, () => store.settings()),
-        machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk)
+        machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -125,6 +125,12 @@ export class Runtime extends Service implements SourceHost {
       })
       const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
+      const sourceReady = (source: string) => source !== 'github' || !setup.configured() || !!setup.deployment.github
+      const ticketReady = (ticket: Ticket) => sourceReady('github') || !(
+        ticket.mandate.basis.source === 'github' || store.triggers.get(ticket.origin.triggerId)?.source === 'github' ||
+        ticket.channels.some(channel => channel.source === 'github') ||
+        ticket.follows?.some(follow => store.threads.get(follow.thread)?.ref.source === 'github') ||
+        /\bDSH_SUPERAGENT_GITHUB_/.test(store.settings().executor.prepare))
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
       const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
@@ -137,15 +143,15 @@ export class Runtime extends Service implements SourceHost {
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
-        lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
+        lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), ticketReady, environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger) })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
-        settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
+        settings: () => store.settings(), paused: () => this.paused(), triggerReady: id => sourceReady(store.triggers.get(id)?.source ?? ''), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
-      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
+      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused(), sourceReady })
       const { assessor, executor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
-      const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
+      const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor, sourceReady, ticketReady,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))

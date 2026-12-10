@@ -12,6 +12,7 @@ export interface OutboxHost {
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
   readonly commands: Commands
   paused(): boolean
+  sourceReady?(source: string): boolean
 }
 
 /**
@@ -21,7 +22,11 @@ export interface OutboxHost {
  */
 export class Outbox implements OutboxPort {
   constructor(private readonly host: OutboxHost) {
-    host.effects.handle('reply', (_payload, id) => this.deliver(id), { limit: () => host.paused() ? 0 : 1, retry: [5000, 300_000] })
+    host.effects.handle('reply', (_payload, id) => this.deliver(id), { limit: () => host.paused() ? 0 : 1, retry: [5000, 300_000],
+      allowed: (_payload, id) => {
+        const receipt = host.store.receipts.get(id)
+        return !receipt || host.sourceReady?.(receipt.channel.source) !== false
+      } })
   }
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {

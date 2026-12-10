@@ -76,7 +76,7 @@ it('serializes extraction and commit, runs corrections before queued observation
   f.ingest('edited', { target: group })
   await vi.waitFor(() => expect(f.service.messages(group.id, account.profile).drafts.some(draft => draft.state === 'pending_review')).toBe(true))
   const edited = f.draft(group.id)
-  await f.service.send(edited.id, { profile: account.profile, revision: edited.revision, text: 'Different reply' })
+  await f.send(edited.id, { profile: account.profile, revision: edited.revision, text: 'Different reply' })
   f.service.correct(original.id, account.profile, original.revision, 'Prefer the title')
   expect(f.service.jobsSummary()).toMatchObject({ running: 1, queued: 4 })
   gate.resolve()
@@ -185,7 +185,7 @@ it('preserves an edited delivery when the subsequent learning request fails', as
   f.ingest('edit-source')
   await f.service.idle()
   const draft = f.draft()
-  await expect(f.service.send(draft.id, { profile: account.profile, revision: draft.revision, text: 'Edited text' }))
+  await expect(f.send(draft.id, { profile: account.profile, revision: draft.revision, text: 'Edited text' }))
     .resolves.toEqual({ state: 'sent' })
   await f.service.idle()
   expect(f.service.messages(dm.id, account.profile).messages).toContainEqual(expect.objectContaining({
@@ -193,4 +193,144 @@ it('preserves an edited delivery when the subsequent learning request fails', as
   }))
   expect(f.service.memoryView(dm.id, account.profile).jobs).toContainEqual(expect.objectContaining({ kind: 'edited', state: 'failed' }))
   expect(f.dws.send).toHaveBeenCalledTimes(1)
+})
+
+it('writes source-scoped correction and before-to-after edit fallback Markdown for empty model entries and supplies it to later drafts', async () => {
+  const drafts: { source: { id: string }; memory: ReturnType<Memory['snapshot']> }[] = []
+  const f = await fixture(async (kind, value) => {
+    if (kind !== 'draft') return { entries: [] }
+    drafts.push(value as typeof drafts[number])
+    return { text: 'Use the original template.' }
+  })
+  cleanup.push(f.close)
+  f.ingest('corrected')
+  await f.service.idle()
+  const correction = f.draft()
+  f.service.correct(correction.id, account.profile, correction.revision, 'Always give a date in this conversation.')
+  await f.service.idle()
+  expect(readFileSync(join(f.memory, 'memory.md'), 'utf8')).toContain('Always give a date in this conversation.')
+  expect(drafts.filter(item => item.source.id === 'corrected').at(-1)?.memory).toMatchObject({
+    memoryMd: expect.stringContaining('Always give a date'), sourceIds: ['corrected'],
+  })
+  f.advance(1000)
+  f.ingest('edited')
+  await f.service.idle()
+  const edited = f.draft()
+  await expect(f.send(edited.id, { profile: account.profile, revision: edited.revision, text: 'The review is on Friday.' })).resolves.toEqual({ state: 'sent' })
+  await f.service.idle()
+  const note = f.service.memoryView(dm.id, account.profile).notes[0]!
+  const markdown = readFileSync(join(f.memory, note.path), 'utf8')
+  expect(markdown).toContain('Original draft:\n> Use the original template.')
+  expect(markdown).toContain("Operator's edited reply:\n> The review is on Friday.")
+  f.advance(1000)
+  f.ingest('later')
+  f.ingest('other-chat', { target: group })
+  await f.service.idle()
+  expect(drafts.find(item => item.source.id === 'later')?.memory).toMatchObject({
+    memoryMd: expect.stringContaining('Always give a date'), sourceIds: ['corrected', 'edited'],
+    notes: [expect.objectContaining({ content: expect.stringContaining('The review is on Friday.') })],
+  })
+  expect(drafts.find(item => item.source.id === 'other-chat')?.memory).toMatchObject({ memoryMd: '', notes: [], sourceIds: [] })
+})
+
+it('recovers foreign people.md independently, commits the next memory correction, and retries files without losing revisions', async () => {
+  let correctionCalls = 0
+  const f = await fixture(async (kind, value) => {
+    if (kind === 'draft') return { text: 'Mock review' }
+    if (kind === 'correction') {
+      correctionCalls++
+      const input = value as MemoryInput
+      return generated({ file: 'memory', key: 'tone', text: input.correctionFeedback! })
+    }
+    return generated({ file: 'people', key: 'person', text: 'Original people fact' })
+  })
+  cleanup.push(f.close)
+  f.ingest('original')
+  await f.service.idle()
+  const ledger = new DatabaseSync(join(f.memory, '.ledger.sqlite'))
+  const first = JSON.parse(String(ledger.prepare('SELECT value FROM entry').get()?.value))
+  ledger.prepare('INSERT INTO journal VALUES (1, ?)').run(JSON.stringify({
+    id: 'prepared-people', version: 2, account: account.profile, conversation: dm.id,
+    entries: [{ ...first, version: 2, text: 'Recovered people fact', source: 'older' }],
+  }))
+  ledger.close()
+  const path = join(f.memory, 'people.md')
+  writeFileSync(path, 'Operator file. Preserve it.')
+  const draft = f.draft()
+  f.service.correct(draft.id, account.profile, draft.revision, 'First scoped correction.')
+  await f.service.idle()
+  expect(correctionCalls).toBe(1)
+  expect(readFileSync(path, 'utf8')).toBe('Operator file. Preserve it.')
+  const view = f.service.memoryView(dm.id, account.profile)
+  expect(view).toMatchObject({
+    projections: [{ id: 'prepared-people', path: 'people.md', error: 'foreign' }],
+    jobs: expect.arrayContaining([expect.objectContaining({ kind: 'correction', state: 'committed' })]),
+    peopleMd: expect.stringContaining('Original people fact'),
+    memoryMd: expect.stringContaining('First scoped correction.'),
+  })
+  const revised = f.draft()
+  f.service.correct(revised.id, account.profile, revised.revision, 'Keep the newer correction.')
+  await f.service.idle()
+  expect(correctionCalls).toBe(2)
+  expect(readFileSync(join(f.memory, 'memory.md'), 'utf8')).toContain('Keep the newer correction.')
+  rmSync(path)
+  await expect(f.service.retryProjection(dm.id, account.profile, 'prepared-people')).resolves.toEqual({ retried: true })
+  expect(f.service.memoryView(dm.id, account.profile)).toMatchObject({ projections: [],
+    peopleMd: expect.stringContaining('Recovered people fact'), memoryMd: expect.stringContaining('Keep the newer correction.') })
+  expect(readFileSync(path, 'utf8')).toContain('Recovered people fact')
+  expect(correctionCalls).toBe(2)
+})
+
+it('treats a filtered correction as a source-specific fallback and retries an invalid correction without committing an empty job', async () => {
+  let failed = false
+  const f = await fixture(async (kind) => {
+    if (kind === 'draft') return { text: 'Mock review' }
+    if (kind === 'correction' && !failed) { failed = true; return { entries: 'invalid' } }
+    return { entries: [] }
+  })
+  cleanup.push(f.close)
+  f.ingest('retry-correction')
+  await f.service.idle()
+  const draft = f.draft()
+  const corrected = f.service.correct(draft.id, account.profile, draft.revision, 'Raw operator feedback.')
+  await f.service.idle()
+  expect(f.service.memoryView(dm.id, account.profile)).toMatchObject({ memoryMd: '', jobs: expect.arrayContaining([
+    expect.objectContaining({ id: corrected.jobId, state: 'failed' }),
+  ]) })
+  f.service.retry(corrected.jobId!, account.profile)
+  await f.service.idle()
+  expect(f.service.memoryView(dm.id, account.profile)).toMatchObject({ memoryMd: expect.stringContaining('Raw operator feedback.'),
+    sourceIds: ['retry-correction'] })
+  const path = directory()
+  const memory = new Memory(path, async () => generated({ file: 'people', key: 'outside', text: 'Filtered entry' }))
+  cleanup.push(() => memory.close())
+  await memory.apply('filtered', { ...baseInput, kind: 'correction', participants: [], correctionFeedback: 'Scope-safe fallback.' }, signal())
+  expect(memory.snapshot({ ...baseInput, participants: [] })).toMatchObject({
+    memoryMd: expect.stringContaining('Scope-safe fallback.'), sourceIds: [baseInput.sourceId], peopleMd: '',
+  })
+})
+
+it('replays a multi-file journal across ledger handles without rolling back a newer healthy-file revision', async () => {
+  const path = directory()
+  const input = { ...baseInput, kind: 'correction' as const, correctionFeedback: 'mock' }
+  const earlier = new Memory(path, async () => generated(
+    { file: 'people', key: 'identity', text: 'Earlier fact' }, { file: 'memory', key: 'style', text: 'Earlier preference' }))
+  cleanup.push(() => earlier.close())
+  const people = join(path, 'people.md')
+  writeFileSync(people, 'Unmanaged file')
+  await expect(earlier.apply('earlier', input, signal())).rejects.toThrow()
+  expect(earlier.projections(input)).toEqual([{ id: 'earlier', path: 'people.md', error: 'foreign' }])
+  expect(earlier.snapshot(input).version).toBe(0)
+  const later = new Memory(path, async () => generated({ file: 'memory', key: 'style', text: 'Later preference' }))
+  cleanup.push(() => later.close())
+  await expect(later.apply('later', { ...input, sourceId: 'later-source' }, signal())).resolves.toBe(2)
+  expect(earlier.snapshot(input)).toMatchObject({ version: 2, peopleMd: '', memoryMd: expect.stringContaining('Later preference') })
+  expect(readFileSync(join(path, 'memory.md'), 'utf8')).toContain('Later preference')
+  rmSync(people)
+  await earlier.recover(signal())
+  expect(later.snapshot(input)).toMatchObject({ version: 3, peopleMd: expect.stringContaining('Earlier fact'),
+    memoryMd: expect.stringContaining('Later preference'), sourceIds: ['later-source', input.sourceId] })
+  expect(readFileSync(join(path, 'memory.md'), 'utf8')).not.toContain('Earlier preference')
+  expect(readFileSync(people, 'utf8')).toContain('Earlier fact')
+  expect(later.projections(input)).toEqual([])
 })

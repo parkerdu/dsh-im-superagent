@@ -356,6 +356,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
+| `src/dingtalk/approval.ts` | Operator bootstrap, origin-bound panel sessions and single-use send approvals |
+| `src/dingtalk/errors.ts` | Structured DingTalk operation refusals |
+| `src/dingtalk/text.ts` | Reply body normalization shared by drafting and delivery |
 | `src/dingtalk/dws.ts` | Profile selection, dual personal IM listeners, history catch-up and manual send receipts |
 | `src/dingtalk/service.ts` | SQLite conversation archive, review control, send claims and durable jobs |
 | `src/dingtalk/memory.ts` | Scoped Markdown projections, the commit ledger and a cross-process writer lock |
@@ -441,6 +444,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
+| `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS commands and streams, reconnect catch-up, revision claims, delivery and DingTalk-only runtime |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |
 | `tests/panel-dingtalk.spec.tsx` | DingTalk home, review and manual send actions, polling, and the inspector |

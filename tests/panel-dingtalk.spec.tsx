@@ -2,14 +2,14 @@
 import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
-import { account, dm, fixture, reply } from './fixtures/dingtalk.ts'
+import { account, dm, fixture, group, panelSecret, reply } from './fixtures/dingtalk.ts'
 import { all, click, field, find, mount, remount, settle, tab, text, type, usePanel } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
 
 usePanel()
 let close: (() => Promise<void>) | undefined
 afterEach(async () => { await close?.(); close = undefined })
-async function chat() {
+async function chat(unlock = true) {
   const f = await fixture(async (kind, input) => kind === 'draft'
     ? { text: JSON.stringify(input).includes('Concise and direct') ? 'Short revised text' : 'Initial review text' }
     : { entries: kind === 'correction' ? [{ file: 'memory', key: 'tone', text: 'Concise and direct' }] : [] })
@@ -18,6 +18,11 @@ async function chat() {
   f.ingest('ui')
   await f.service.idle()
   await mount()
+  if (unlock) {
+    await click(find(zh['ding.account'], '.ding-rail button'))
+    await click(zh['ding.unlock'])
+    await unlockPanel()
+  }
   await click(all('.ding-conversation')[0]!)
   return f
 }
@@ -27,6 +32,10 @@ const update = async () => {
   await settle()
 }
 const modalButton = (label: string) => find(label, '[role="dialog"] button')
+async function unlockPanel() {
+  await type(field<HTMLInputElement>(zh['ding.approvalSecret']), panelSecret)
+  await click(modalButton(zh['ding.unlock']))
+}
 
 it.each(['fresh', 'legacy Overview'])('opens DingTalk on %s, keeps Overview second, and restores an explicit Overview selection', async initial => {
   const routeKey = 'dsh-superagent/route'
@@ -78,9 +87,11 @@ it('disables sends while offline, prompts for new context, and retries only a de
   await vi.waitFor(() => expect(f.service.status().loggedIn).toBe(false))
   await update()
   expect(action(zh['ding.send']).disabled).toBe(true)
+  expect(action(zh['ding.send']).title).toBe(zh['ding.error.offline'])
   expect(action(zh['ding.correct']).disabled).toBe(false)
   await click(action(zh['ding.edit']))
   expect(action(zh['ding.sendEdited']).disabled).toBe(true)
+  expect(action(zh['ding.sendEdited']).title).toBe(zh['ding.error.offline'])
   await click(action(zh.cancel))
   expect((field<HTMLTextAreaElement>(zh['ding.compose']).closest('form')!.querySelector('[type=submit]') as HTMLButtonElement).disabled).toBe(true)
   f.dws.loggedIn = true
@@ -177,4 +188,89 @@ it('disables draft actions while one explicit send is still in flight', async ()
   }
   await settle()
   expect(all('.ding-message[data-own="true"]')).toHaveLength(1)
+})
+
+const escape = async (target: EventTarget = document) => {
+  await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+  await settle()
+}
+const outside = async () => {
+  await act(async () => { all('.ding-chat-head')[0]!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })) })
+  await settle()
+}
+
+it('protects dirty editors through Escape, layered dismissals, conversation switches and a changed revision', async () => {
+  const f = await chat()
+  f.advance(1000)
+  f.ingest('other', { target: group })
+  await f.service.idle()
+  await update()
+  await click(action(zh['ding.correct']))
+  const feedback = field<HTMLTextAreaElement>(zh['ding.feedback'])
+  await type(feedback, 'Keep this correction')
+  await click(find(zh['ding.account'], '.ding-rail button'))
+  await escape(feedback)
+  expect(all('.ding-account-popover')).toHaveLength(0)
+  expect(all('[role="dialog"]')).toHaveLength(0)
+  expect(feedback.value).toBe('Keep this correction')
+  await escape(feedback)
+  expect(text()).toContain(zh['ding.confirmDiscard'])
+  await escape()
+  expect(feedback.value).toBe('Keep this correction')
+  const alice = all('.ding-conversation').find(button => button.querySelector('strong')?.textContent === dm.title)!
+  const other = all('.ding-conversation').find(button => button.querySelector('strong')?.textContent === group.title)!
+  await type(field<HTMLTextAreaElement>(zh['ding.compose']), 'Keep this separate message')
+  await click(other)
+  expect(field<HTMLTextAreaElement>(zh['ding.compose']).value).toBe('')
+  await click(alice)
+  expect(field<HTMLTextAreaElement>(zh['ding.feedback']).value).toBe('Keep this correction')
+  expect(field<HTMLTextAreaElement>(zh['ding.compose']).value).toBe('Keep this separate message')
+  const draft = f.draft()
+  f.service.regenerate(draft.id, account.profile, draft.revision)
+  await f.service.idle()
+  await update()
+  expect(action(zh['ding.submitCorrection']).disabled).toBe(true)
+  expect(field<HTMLTextAreaElement>(zh['ding.feedback']).value).toBe('Keep this correction')
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it('closes both menus and the inspector through their own dismissal controls', async () => {
+  await chat()
+  const accountButton = find(zh['ding.account'], '.ding-rail button')
+  const more = all('.ding-chat-menu summary')[0]!
+  await click(accountButton)
+  await outside()
+  expect(all('.ding-account-popover')).toHaveLength(0)
+  await click(accountButton)
+  await click(zh['ding.refreshStatus'])
+  expect(all('.ding-account-popover')).toHaveLength(0)
+  await click(more)
+  await outside()
+  expect(all('.ding-chat-menu[open]')).toHaveLength(0)
+  await click(more)
+  await escape()
+  expect(all('.ding-chat-menu[open]')).toHaveLength(0)
+  await click(more)
+  await click(zh['ding.refreshChat'])
+  expect(all('.ding-chat-menu[open]')).toHaveLength(0)
+  await click(find(zh['ding.memory'], '.ding-chat-head button'))
+  await click(all('.ding-inspector-mask')[0]!)
+  expect(all('.ding-inspector')).toHaveLength(0)
+  await click(find(zh['ding.memory'], '.ding-chat-head button'))
+  await escape()
+  expect(all('.ding-inspector')).toHaveLength(0)
+})
+
+it('requires a new send click after entering the operator secret and requests a grant before sending', async () => {
+  const f = await chat(false)
+  await click(action(zh['ding.send']))
+  expect(all('[role="dialog"]')).toHaveLength(1)
+  expect(f.dws.send).not.toHaveBeenCalled()
+  await unlockPanel()
+  expect(f.dws.send).not.toHaveBeenCalled()
+  await click(action(zh['ding.send']))
+  expect(f.dws.send).toHaveBeenCalledTimes(1)
+  const writes = server.requests.filter(({ path }) => /dingtalk\/drafts\/.*\/(?:approval|send)$/.test(path))
+  expect(writes.map(({ path }) => path.split('/').at(-1))).toEqual(['approval', 'approval', 'send'])
+  expect(writes[2]?.body).toEqual(expect.objectContaining({ grant: expect.any(String) }))
 })

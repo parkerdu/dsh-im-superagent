@@ -95,10 +95,35 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work`. Back it up before upgrades |
 | `dingtalkEnabled`, `dingtalkCli` | no | Enable the personal DingTalk listener and review workspace. Enabled by default. The CLI is `dws` on PATH by default |
 | `dingtalkProfile` | no | Exact `corpId:userId` from `dws profile list -f json`. When empty, the workbench uses the current profile |
+| `dingtalkApprovalDigest` | no | SHA-256 digest of the operator-held secret. Empty keeps sending locked |
 | `memoryDir` | no | Absolute path for the versioned DingTalk memory and its ledger. Defaults to `~/.dsh/data/dsh-im-superagent/memory` |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
 For a DingTalk-only deployment, sign in to `dws` and open **DingTalk** in the Superagent panel. Direct messages and personal mentions enter the local review queue. The configured assessment model, or the host's default model, drafts replies and proposes memory updates from the selected conversation. Each chat has a separate memory scope. Use the inspector to read committed snapshots and retry failed memory jobs. For an unconfirmed delivery, check the original DingTalk conversation before composing another message.
+
+### DingTalk sending approval
+
+Set up approval in a trusted operator terminal. Generate a random 32-byte secret as 64 hexadecimal characters and its SHA-256 digest:
+
+```sh
+node -e 'const c=require("node:crypto"),s=c.randomBytes(32).toString("hex"); console.log("Approval secret:",s); console.log("Approval digest:",c.createHash("sha256").update(s).digest("hex"))'
+```
+
+Keep the secret in the operator's password manager. Put only the digest in `dingtalkApprovalDigest` under `dsh-superagent.config` in the dedicated profile's `cordis.patch.yml` and restart the profile. With an empty digest, the archive, draft review, and learning remain available, and sending stays locked. To revoke access, remove or rotate the digest and restart. Keep the secret out of worker and host environment variables, the setup API, prompts, tool inputs, and chats.
+
+Open **DingTalk → DingTalk account → Unlock sending** in the dedicated loopback Web panel and enter the secret. A send click while locked can open the same dialog. After unlocking, review the intended reply and click Send again. A panel page reload loses its in-memory proof and requires unlocking again. Use the same host name and port throughout. The session lasts up to eight hours and a host restart invalidates it.
+
+The installed DSH WebServer exposes its loopback routes without a verifiable panel user identity. The operator-held secret is the bootstrap. The server checks its digest and creates an origin-bound session with an HttpOnly, SameSite=Strict cookie scoped to the DingTalk API and an independent proof held in the page's memory. The browser sends that proof in a request header. The HTTPS carrier also sets Secure on the cookie. Unlock, approval, and send requests require the exact loopback Origin and `Sec-Fetch-Site: same-origin`. Public panel HTML, ordinary API calls, and the source and Session tools carry no signing authority.
+
+The original, edited, and manual send buttons each request a 30-second, single-use grant just before sending. The grant binds the session, DingTalk profile, conversation, referenced message, SHA-256 of the normalized plain-text body, and send mode. Draft grants also bind the draft ID, revision, and stale confirmation state. Manual grants bind the durable client message ID. The service consumes a valid grant synchronously as it claims the durable send before the sole application call to the `dws` send adapter. A definite failure requires a new human click and grant. An unconfirmed delivery must first be checked in the original conversation. A catch-up failure leaves the last checkpoint in place and prompts for additional confirmation before sending a draft whose context may be incomplete.
+
+Isolation at the OS boundary is required when agents or workers are untrusted. Under the same OS user with unrestricted shell and filesystem access (including `danger-full-access`), a process can potentially reach the browser or host, modify plugin files or host settings, or invoke the local `dws` and read its credentials directly. Run the DingTalk host, operator browser profile, and `dws` credentials under a separate OS identity or enforce an equivalent sandbox. Keep agents away from their files, processes and browser control, and restrict writes to the host configuration, execution settings and deployment code. Use a private loopback listener and trusted panel scripts. Application approval covers the plugin's send routes inside that boundary.
+
+### Partial deployment and memory recovery
+
+With both GitHub account fields empty, the deployment can run DingTalk or Feishu without GitHub. When GitHub is configured and its account or repository check fails, the Sources page shows the specific problem. GitHub polls, assessments, queued effects and repository-dependent tickets wait for a successful setup check. A healthy Feishu Source and DingTalk continue running.
+
+If the memory inspector reports a blocked projection, it names the file and the reason. For a foreign file, preserve it and move it out of the managed path. For a permission failure, correct access to the file and its parent directories. Then choose **Retry file write**. Jobs touching other files can continue. Drafts read committed SQLite snapshots while the Markdown projections are reconciled. A projection that touches several files becomes visible to drafting only after every file in that projection is written.
 
 After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
@@ -163,9 +188,9 @@ Setup must succeed before polling or work starts. Overview lists missing require
 
 ### Management API
 
-The panel uses a local HTTP API that agents can also call. `SETUP.md` uses it to save settings, and the service script reads `GET state`.
+The panel uses a local HTTP API that agents can also call for the management operations listed below. DingTalk sending requires the panel approval session above. `SETUP.md` uses it to save settings, and the service script reads `GET state`.
 
-Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`. The host must be `127.0.0.1:<port>` or `localhost:<port>`. Missing headers or an `Origin` from another site receive 403.
+Send requests to `http://127.0.0.1:<port>/orchestrator/api/` (use HTTPS if configured) with `x-orchestrator-request: 1`. The host must be `127.0.0.1:<port>` or `localhost:<port>`. Missing headers or an `Origin` from another site receive 403.
 
 API saves have the panel's permissions. They can change execution environment and setup account fields, unlike saves made through the main Session's tools.
 
@@ -173,7 +198,7 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 
 | Request | Answer |
 | --- | --- |
-| `GET state` | What every page reads: `setup`, with `problem` and `feishuProblem`, each `null` or a setup problem with `place`, `code`, `values` and `detail`, and `accounts` once setup resolved them; `health`, an entry per part, below, with `state` (`starting`, `ready`, `paused` or `error`), `detail` and `at`; `load`, the Executor Sessions `running`, the Tickets `queued` and `maxWorkers`; `paused`; and `masterId` |
+| `GET state` | What every page reads: `setup`, with `problem`, `githubProblem`, and `feishuProblem`, each `null` or a setup problem with `place`, `code`, `values` and `detail`, and `accounts` once setup resolved them; `health`, an entry per part, below, with `state` (`starting`, `ready`, `paused` or `error`), `detail` and `at`; `load`, the Executor Sessions `running`, the Tickets `queued` and `maxWorkers`; `paused`; and `masterId` |
 | `GET settings` | `blocks`: `policy`, `eval` and `executor`, each with its `value` and its `revision`; `sources`: the Source instances, each with `id`, `kind`, `installed`, its block's `value`, `{"enabled": …, "config": {…}}`, and `revision`, its kind's form, and its setup `problem` when it has one; `policyVersion`; and `environment`, the execution environment's `root` and `variables` |
 | `GET sources` | Each Source's status: `state` (`missing`, `off`, `error`, `setup`, `starting`, `paused` or `ready`), the `health` of its parts, its setup `problem`, the last day's `stats`, the Triggers it `filtered` in that day, and the messages it `dropped` in that day, newest drop first, each with its `channel`, `preview`, `ticket` (`id` and `title`) when it was for one, its `thread` when the store has it, and `dropped.at` and `dropped.reason`, `channelGone` or `channelIgnored` |
 | `PUT settings/<block>` with `{"value": …, "revision": n}` | Saves one block: `saved`, the block's new `revision`, `policy_changed` and `restarting`. `value` is the whole block, as `GET settings` holds it; a missing key takes its default |

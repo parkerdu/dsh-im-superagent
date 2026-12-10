@@ -9,6 +9,9 @@ export interface EngineOptions {
   policy: () => Policy
   /** Decides whether a Source listens to a trigger; one it does not listen to is stored with a `filtered` disposition. */
   scope: SourceScope
+  /** Deployment hold for a Source or its dependent execution. Queued domain state is retained. */
+  sourceReady?: (source: string) => boolean
+  ticketReady?: (ticket: Ticket) => boolean
   assessor: Assessor
   executor: Executor
   outbox: Outbox

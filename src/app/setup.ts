@@ -1,7 +1,7 @@
 /** Probes repository and account CLIs, configures the worker execution environment and command shims, and tracks setup readiness. */
 import type { Context } from '@deepseek-ai/cordis'
 import { UserError } from '../core/index.ts'
-import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, workerProbe, type Deployment, type Machine } from '../deployment.ts'
+import { GithubAccountsSchema, SETUP_FIELDS, resolveDeployment, resolveFeishuBot, workerProbe, type Deployment, type Machine } from '../deployment.ts'
 import { agentVariables, applyEnvironment, verifyEnvironment, withoutDirectory, workerBin, writeEnvironment } from '../infra/environment.ts'
 import type { Settings, SettingsBlock } from '../policy.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
@@ -61,6 +61,9 @@ export class Setup {
   /** Verify account CLIs for a modified source block before saving, ignoring setup errors belonging to other blocks. */
   async checkAccounts(block: SettingsBlock, settings: Settings): Promise<void> {
     const { machine } = this.host
+    const github = GithubAccountsSchema.parse(settings.sources.github?.config ?? {})
+    if (block === 'source:github' && !github.repository && !github.cli &&
+        (machine.dingtalk || settings.sources.feishu?.config.cli)) return
     const check = block === 'source:feishu' ? resolveFeishuBot(machine, settings.sources.feishu?.config, this.probe())
       : resolveDeployment(machine, settings.sources.github?.config, this.probe())
     await check.catch((error: unknown) => { if (!(error instanceof SetupError) || error.place === block.slice(7)) throw error })
@@ -77,20 +80,24 @@ export class Setup {
   private async resolve(settings: Settings): Promise<Deployment> {
     const { context, machine, lifetime } = this.host
     const probe = this.probe()
-    const configuredGithub = settings.sources.github?.config
-    const deployment = await resolveDeployment(machine, configuredGithub, probe).catch((error: unknown) => {
+    const github = GithubAccountsSchema.parse(settings.sources.github?.config ?? {})
+    const hasGithubSettings = Boolean(github.repository || github.cli)
+    const deployment = hasGithubSettings ? await resolveDeployment(machine, github, probe).catch((error: unknown) => {
       if (!(error instanceof SetupError)) throw error
-      if (configuredGithub?.repository || configuredGithub?.cli) this.githubProblem = error.problem
+      this.githubProblem = error.problem
       return error
-    })
-    if (deployment instanceof SetupError && !machine.dingtalk) throw deployment
+    }) : undefined
     const feishu = await resolveFeishuBot(machine, settings.sources.feishu?.config, probe).catch((error: unknown) => {
       if (!(error instanceof SetupError)) throw error
       this.feishuProblem = error.problem
       context.logger.warn('dsh-superagent leaves Feishu out: %s', error.message)
       return undefined
     })
-    const resolved: Deployment = { ...(deployment instanceof SetupError ? { ...machine, repository: '' } : deployment),
+    if (!machine.dingtalk && !feishu) {
+      if (deployment instanceof SetupError) throw deployment
+      if (!deployment) throw new SetupError('repositoryUnset')
+    }
+    const resolved: Deployment = { ...(!deployment || deployment instanceof SetupError ? { ...machine, repository: '' } : deployment),
       ...(feishu ? { feishu } : {}) }
     const machineProblem = (error: unknown): never => {
       if (error instanceof SetupError) throw error

@@ -16,6 +16,8 @@ export const Config = s.object({
   dingtalkEnabled: s.boolean().default(true).description('Enable the local DingTalk review workspace and personal IM listener.'),
   dingtalkCli: s.string().default('dws').description('DingTalk Workspace CLI command name or absolute path.'),
   dingtalkProfile: s.string().default('').description('Exact corpId:userId selector. Empty uses the current dws profile.'),
+  dingtalkApprovalDigest: s.string().pattern(/^(?:[a-fA-F0-9]{64})?$/).default('')
+    .description('SHA-256 digest of the operator-held DingTalk approval secret. Empty disables sending.'),
   memoryDir: s.string().pattern(/^(?:$|\/)/).default('').description('Absolute DingTalk memory directory. Empty uses ~/.dsh/data/dsh-im-superagent/memory.'),
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
@@ -28,7 +30,7 @@ export const Config = s.object({
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
-  dingtalk?: { cli: string; profile?: string; memoryDir?: string }
+  dingtalk?: { cli: string; profile?: string; memoryDir?: string; approvalDigest?: string }
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
@@ -46,6 +48,7 @@ export function machineOf(config: DeploymentConfig): Machine {
   const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
   return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
     ...(config.dingtalkEnabled !== false ? { dingtalk: { cli: config.dingtalkCli || 'dws',
+      ...(config.dingtalkApprovalDigest ? { approvalDigest: config.dingtalkApprovalDigest } : {}),
       ...(config.dingtalkProfile ? { profile: config.dingtalkProfile } : {}), ...(config.memoryDir ? { memoryDir: config.memoryDir } : {}) } } : {}) }
 }
 

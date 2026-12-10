@@ -4,10 +4,10 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Dws } from '../src/dingtalk/dws.ts'
 import { DingTalk } from '../src/dingtalk/service.ts'
-import type { Generate } from '../src/dingtalk/memory.ts'
+import type { Generate, MemoryInput } from '../src/dingtalk/memory.ts'
 import { Store } from '../src/app/store.ts'
 import { startRuntime } from './fixtures/host.ts'
-import { account, dm, event, fixture, group, historical, reply } from './fixtures/dingtalk.ts'
+import { account, approvalDigest, dm, event, fixture, group, historical, reply, testPanel } from './fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void> | void)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -50,6 +50,7 @@ it('reconnects both streams, backfills with overlap, and deduplicates recovered/
     received(historical('missing', upTo - 1))
     f.dws.listeners.get('all-direct')!.receive(event('missing', { at: upTo - 1 }))
   })
+  f.dws.catchUp.mockClear()
   f.dws.listeners.get('at-me')!.end()
   await vi.waitFor(() => expect(f.dws.catchUp).toHaveBeenCalled())
   const [selected, targets, from, until] = f.dws.catchUp.mock.calls[0]!
@@ -60,6 +61,7 @@ it('reconnects both streams, backfills with overlap, and deduplicates recovered/
   expect(f.dws.stream.mock.calls.map(([, kind]) => kind)).toEqual(['all-direct', 'at-me', 'all-direct', 'at-me'])
   expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['dup', 'missing'])
   expect(f.dws.send).not.toHaveBeenCalled()
+  f.dws.catchUp.mockResolvedValue(undefined)
   f.dws.current = { ...account, userId: 'other', profile: 'corp:other' }
   f.service.refresh()
   await vi.waitFor(() => expect(f.service.status().account?.profile).toBe('corp:other'))
@@ -75,10 +77,10 @@ it('atomically claims revisions, retries explicit failures, records a single edi
   const { id, revision } = f.draft()
   const input = { profile: account.profile, revision, text: '重写\n **literal**' }
   f.dws.send.mockResolvedValueOnce(reply('failed'))
-  await expect(f.service.send(id, input)).resolves.toEqual({ state: 'send_failed' })
+  await expect(f.send(id, input)).resolves.toEqual({ state: 'send_failed' })
   f.dws.send.mockResolvedValueOnce(reply('delivered', 'accepted'))
-  const first = f.service.send(id, input)
-  expect(() => f.service.send(id, input)).toThrow('conflict')
+  const first = f.send(id, input)
+  expect(() => f.send(id, input)).toThrow('conflict')
   await expect(first).resolves.toEqual({ state: 'sent' })
   expect(f.dws.send.mock.calls[0]?.[3]).toEqual(f.dws.send.mock.calls[1]?.[3])
   expect(f.dws.send.mock.calls[1]?.slice(2, 3)).toEqual([input.text])
@@ -92,16 +94,16 @@ it('atomically claims revisions, retries explicit failures, records a single edi
   await f.service.idle()
   const unknown = f.draft()
   f.dws.send.mockResolvedValueOnce(reply('unknown'))
-  await expect(f.service.send(unknown.id, { profile: account.profile, revision: unknown.revision })).resolves.toEqual({ state: 'delivery_unknown' })
+  await expect(f.send(unknown.id, { profile: account.profile, revision: unknown.revision })).resolves.toEqual({ state: 'delivery_unknown' })
   await f.service.stop()
   const store = new Store(f.db)
-  const second = new DingTalk(store.db, action => store.atomic(action), f.dws, async () => ({}), f.memory)
+  const second = new DingTalk(store.db, action => store.atomic(action), f.dws, async () => ({}), f.memory, undefined, undefined, undefined, undefined, true, approvalDigest)
   cleanup.push(async () => { await second.stop(); store.close() })
   await second.checkLogin()
   second.start()
   await vi.waitFor(() => expect(second.status().connectionState).toBe('connected'))
   expect(second.messages(dm.id, account.profile).drafts).toContainEqual(expect.objectContaining({ state: 'delivery_unknown' }))
-  expect(() => second.send(unknown.id, { profile: account.profile, revision: unknown.revision })).toThrow('conflict')
+  expect(() => second.approve(unknown.id, 'draft', { profile: account.profile, revision: unknown.revision }, testPanel(second))).toThrow('conflict')
   expect(f.dws.send).toHaveBeenCalledTimes(3)
 })
 
@@ -114,18 +116,18 @@ it('requires stale confirmation, rejects stale revisions, and protects a manual 
   f.ingest('m2')
   await f.service.idle()
   const input = { profile: account.profile, revision }
-  expect(() => f.service.send(id, input)).toThrow('stale')
-  expect(() => f.service.send(id, { ...input, revision: revision - 1, forceSendIfStale: true })).toThrow('conflict')
-  await f.service.send(id, { ...input, forceSendIfStale: true })
+  expect(() => f.send(id, input)).toThrow('stale')
+  expect(() => f.send(id, { ...input, revision: revision - 1, forceSendIfStale: true })).toThrow('conflict')
+  await f.send(id, { ...input, forceSendIfStale: true })
   const manual = { profile: account.profile, text: '(literal) 手发', clientMsgId: 'manual-1234' }
   f.dws.send.mockResolvedValueOnce(reply('unknown'))
-  const first = f.service.manual(dm.id, manual)
-  await expect(f.service.manual(dm.id, manual)).resolves.toEqual({ state: 'sending' })
+  const first = f.manual(dm.id, manual)
+  await expect(f.manual(dm.id, manual)).resolves.toEqual({ state: 'sending' })
   await expect(first).resolves.toEqual({ state: 'delivery_unknown' })
-  await expect(f.service.manual(dm.id, manual)).resolves.toEqual({ state: 'delivery_unknown' })
-  await expect(f.service.manual(dm.id, { ...manual, clientMsgId: 'new-window-id' })).resolves.toEqual({ state: 'delivery_unknown' })
+  await expect(f.manual(dm.id, manual)).resolves.toEqual({ state: 'delivery_unknown' })
+  await expect(f.manual(dm.id, { ...manual, clientMsgId: 'new-window-id' })).resolves.toEqual({ state: 'delivery_unknown' })
   expect(f.dws.send).toHaveBeenCalledTimes(2)
-  expect(() => f.service.manual(dm.id, { ...manual, text: 'replace' })).toThrow('conflict')
+  expect(() => f.manual(dm.id, { ...manual, text: 'replace' })).toThrow('conflict')
 })
 
 it('keeps correction ahead of model regeneration, isolates failed memory, and closes with a five-second undo', async () => {
@@ -271,7 +273,10 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
     async kind => kind === 'draft' ? { text: 'Draft' } : { entries: [] }, join(cli.directory, 'memory'), () => now, 20)
   cleanup.push(async () => { stop.abort(); await service.stop(); store.close() })
   service.start()
-  await vi.waitFor(() => expect(service.pending().count).toBe(2), { timeout: 5000 })
+  await vi.waitFor(() => {
+    expect(service.pending().count).toBe(2)
+    expect(service.status().historyIncomplete).toBe(false)
+  }, { timeout: 5000 })
   const historyRow = (id: string, at: number, target: typeof dm | typeof group, mentioned = false) => ({
     messageId: id, conversationId: target.id, senderId: 'D-alice', createTime: at, text: id,
     ...(mentioned ? { atUserIds: [account.userId] } : {}),
@@ -280,7 +285,7 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
   saveTimeline({
     streams: { ...initial, 'at-me': [...initial['at-me'], event('thread-live-duplicate', { at: now - 1, target: group })] },
     history: { [dm.peerId]: [historyRow('too-early', oldest - 1, dm), historyRow('boundary', oldest, dm),
-      historyRow('direct-overlap', start, dm), historyRow('too-late', now, dm)] },
+      historyRow('direct-overlap', start, dm), historyRow('ready-boundary', now, dm), historyRow('too-late', now + 1, dm)] },
     replies: { 'seeded-topic': {
       first: { hasMore: true, complete: false, nextPage: { nextCursor: now - 1 },
         replies: [historyRow('thread-live-duplicate', now - 1, group, true)] },
@@ -296,16 +301,16 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
     expect(calls.filter(call => call.args?.includes('+listen-im')).map(call => call.args!.find(arg => arg === 'all-direct' || arg === 'at-me'))!.sort())
       .toEqual(['all-direct', 'all-direct', 'at-me', 'at-me'])
     expect(calls.flatMap(call => call.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
-    expect(calls.find(call => call.args?.includes('+chat-messages') && call.args.includes(dm.peerId))?.args).toEqual(
+    expect(calls.findLast(call => call.args?.includes('+chat-messages') && call.args.includes(dm.peerId))?.args).toEqual(
       expect.arrayContaining(['--profile', account.profile, '--start', new Date(oldest).toISOString(), '--end', new Date(now).toISOString()]))
-    expect(calls.find(call => call.args?.includes('+thread-replies'))?.args).toEqual(
+    expect(calls.findLast(call => call.args?.includes('+thread-replies') && call.args.includes('--time'))?.args).toEqual(
       expect.arrayContaining(['--profile', account.profile, '--group', group.id, '--thread-id', 'seeded-topic', '--time', new Date(now).toISOString()]))
-    expect(calls.find(call => call.args?.includes('--page-token'))?.args).toEqual(
+    expect(calls.findLast(call => call.args?.includes('--page-token'))?.args).toEqual(
       expect.arrayContaining(['+thread-replies', '--thread-id', 'seeded-topic', '--page-token', String(now - 1)]))
     const archived = service.messages(group.id, account.profile).messages
     expect(archived.map(message => message.id)).toEqual(['thread-root', 'thread-missed', 'thread-live-duplicate'])
     expect(archived.find(message => message.id === 'thread-missed')?.threadId).toBe('seeded-topic')
-    expect(service.messages(dm.id, account.profile).messages.map(message => message.id)).toEqual(['boundary', 'direct-overlap'])
+    expect(service.messages(dm.id, account.profile).messages.map(message => message.id)).toEqual(['boundary', 'direct-overlap', 'ready-boundary'])
     expect(calls.some(call => call.args?.includes('--wait-delivery'))).toBe(false)
   }, { timeout: 6000 })
 }, 15_000)
@@ -333,10 +338,101 @@ it('starts a runtime, both streams, and its ordinary effects without a GitHub re
   const chat = await host.api('GET', `dingtalk/conversations/all-direct/messages?profile=${profile}`)
   const [draft] = chat.body.drafts as { id: string; revision: number }[]
   expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision + 1 }))
-    .toMatchObject({ status: 409, body: { dingtalkCode: 'conflict' } })
+    .toMatchObject({ status: 403, body: { dingtalkCode: 'approval_required' } })
   expect(cli.calls(host.directory).filter(call => call.args?.includes('+listen-im'))).toHaveLength(2)
   expect(cli.calls(host.directory).some(call => call.body)).toBe(false)
-  expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision }))
-    .toMatchObject({ status: 200, body: { state: 'sent' } })
-  expect(cli.calls(host.directory).filter(call => call.body).map(call => call.body)).toEqual(['Mock review text'])
+  expect(cli.calls(host.directory).filter(call => call.body)).toEqual([])
 }, 12_000)
+
+const historyState = (f: Awaited<ReturnType<typeof fixture>>) => f.store.db.prepare(
+  'SELECT checkpoint, catchupStart FROM dt_profile WHERE profile=?').get(account.profile)
+
+it('records the first stream start and backfills the 30-second dual-ready gap before advancing the checkpoint', async () => {
+  let readySecond: (() => void) | undefined
+  const releaseHistory = Promise.withResolvers<void>()
+  const f = await fixture(undefined, mock => {
+    const stream = mock.stream.getMockImplementation()!
+    mock.stream.mockImplementation((account, kind, signal, ready, receive, lost) =>
+      stream(account, kind, signal, () => { if (kind === 'at-me') readySecond = ready; else ready() }, receive, lost))
+    mock.catchUp.mockImplementation(async (_account, _targets, from, until, _signal, emit) => {
+      emit(historical('recovered-in-gap', from + 130_000))
+      emit(historical('seen-live', until - 1))
+      await releaseHistory.promise
+    })
+  }, false)
+  cleanup.push(f.close)
+  try {
+    await vi.waitFor(() => expect(readySecond).toBeDefined())
+    const start = f.time()
+    expect(historyState(f)).toMatchObject({ checkpoint: null, catchupStart: start })
+    f.advance(30_000)
+    f.ingest('seen-live', { at: f.time() - 1 })
+    readySecond!()
+    await vi.waitFor(() => expect(f.dws.catchUp).toHaveBeenCalledTimes(1))
+    expect(f.dws.catchUp.mock.calls[0]?.slice(2, 4)).toEqual([start - 120_000, start + 30_000])
+    expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['recovered-in-gap', 'seen-live'])
+    expect(historyState(f)).toMatchObject({ checkpoint: null, catchupStart: start })
+    releaseHistory.resolve()
+    await vi.waitFor(() => expect(historyState(f)).toMatchObject({ checkpoint: start + 30_000, catchupStart: null }))
+  } finally { releaseHistory.resolve() }
+})
+
+it('advances checkpoints for healthy live messages and holds the boundary after stream loss or catch-up failure', async () => {
+  const f = await open()
+  const endRecovery = Promise.withResolvers<void>()
+  try {
+    f.advance(12_000)
+    f.ingest('live')
+    const live = f.time()
+    expect(historyState(f)).toMatchObject({ checkpoint: live })
+    f.advance(300_000)
+    const healthyStream = f.dws.listeners.get('all-direct')!
+    f.dws.catchUp.mockClear()
+    f.dws.catchUp.mockRejectedValueOnce(new Error('mock missed history'))
+    f.dws.catchUp.mockImplementation(async (_account, _targets, _from, until, _signal, emit) => {
+      await endRecovery.promise
+      emit(historical('gap', until - 1))
+    })
+    f.dws.listeners.get('at-me')!.end()
+    healthyStream.receive(event('after-other-stream-ended', { at: f.time() }))
+    expect(historyState(f)).toMatchObject({ checkpoint: live })
+    await vi.waitFor(() => expect(f.service.status()).toMatchObject({ reason: 'catchup_failed', historyIncomplete: true }))
+    f.advance(4000)
+    f.ingest('received-during-degradation')
+    await f.service.idle()
+    const review = f.draft()
+    expect(() => f.service.approve(review.id, 'draft', { profile: account.profile, revision: review.revision }, f.auth)).toThrow('stale')
+    expect(historyState(f)).toMatchObject({ checkpoint: live })
+    expect(f.dws.catchUp.mock.calls[0]?.[2]).toBe(live - 120_000)
+    endRecovery.resolve()
+    await vi.waitFor(() => expect(f.service.status()).toMatchObject({ reason: undefined, historyIncomplete: false }))
+    expect(historyState(f)).toMatchObject({ checkpoint: f.time() })
+    expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['live', 'gap', 'received-during-degradation'])
+  } finally { endRecovery.resolve() }
+})
+
+it('observes a late source with its real author, reply and chronological nearby messages beyond the latest 24', async () => {
+  const observations: MemoryInput[] = []
+  const f = await open(async (kind, value) => {
+    if (kind === 'observation') observations.push(value as MemoryInput)
+    return kind === 'draft' ? { text: 'Mock review' } : { entries: [] }
+  })
+  const start = f.time() - 900_000
+  f.ingest('near-before', { target: group, at: start - 1000 })
+  f.ingest('near-after', { target: group, at: start + 1000 })
+  for (let index = 0; index < 31; index++) f.ingest(`recent-${index}`, { target: group, at: start + 10_000 + index * 1000 })
+  const value = { ...historical('late-source', start), conversation: group, message: {
+    ...historical('late-source', start).message, conversation: group.id, sender: 'Ada', senderId: 'D-ada',
+    mentioned: true, text: 'The older decision was to ship Friday.', replyTo: 'near-before',
+  } }
+  f.service.ingest(account, value)
+  await f.service.idle()
+  const old = observations.find(input => input.sourceId === 'late-source')
+  expect(old?.source).toMatchObject({ id: 'late-source', sender: 'Ada', senderId: 'D-ada', at: start,
+    text: 'The older decision was to ship Friday.', replyTo: 'near-before',
+    quote: { id: 'near-before', sender: 'Alice', text: 'Question near-before' } })
+  expect(old?.peerInfo).toEqual({ id: 'D-ada', name: 'Ada', kind: 'group' })
+  expect(old?.conversationContext.slice(0, 2).map(message => message.id)).toEqual(['near-before', 'near-after'])
+  expect(old?.conversationContext.some(message => message.id === 'recent-30')).toBe(false)
+  expect(old?.conversationContext.map(message => message.at)).toEqual(old?.conversationContext.map(message => message.at).sort((a, b) => a - b))
+})

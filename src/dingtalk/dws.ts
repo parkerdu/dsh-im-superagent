@@ -14,7 +14,7 @@ export interface Incoming {
 }
 export interface Connection {
   account(): Promise<{ account?: Account; loggedIn: boolean }>
-  stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void): Promise<void>
+  stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void, lost?: () => void): Promise<void>
   catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, event: (item: Incoming) => void): Promise<void>
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<{ title: string; members?: number; muted?: boolean }>
   send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery>
@@ -197,9 +197,13 @@ export class Dws implements Connection {
     return ''
   }
 
-  async stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void) {
+  async stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void, lost?: () => void) {
     // This shortcut always emits flattened NDJSON. Keep its stdin open until shutdown so EOF cannot terminate the consumer.
     const { child, done, stop } = processFor(this.cli, ['--profile', account.profile, 'event', '+listen-im', '--kind', kind, '-f', 'ndjson'], this.cwd, signal)
+    if (lost) {
+      child.once('exit', lost)
+      child.once('error', lost)
+    }
     const out = createInterface({ input: child.stdout, crlfDelay: Infinity })
     const err = createInterface({ input: child.stderr, crlfDelay: Infinity })
     const startup = setTimeout(stop, 45_000)
@@ -231,7 +235,7 @@ export class Dws implements Connection {
       const row = record(value)
       const id = str(row.messageId, row.openMessageId, row.openMsgId, row.message_id)
       const item = incoming(threadId ? { ...row, threadId } : value, account, target, mentions.get(target.id)?.has(id))
-      if (item && item.message.at >= from && item.message.at < until) emit(item)
+      if (item && item.message.at >= from && item.message.at <= until) emit(item)
     }
     // The CLI's projected history omits mention targets. Its targeted mention
     // read proves scope even when the projected message has no mention fields.

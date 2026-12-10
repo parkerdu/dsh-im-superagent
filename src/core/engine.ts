@@ -74,13 +74,16 @@ export class Engine {
    */
   evaluateDue(): void {
     const policy = this.options.policy()
-    for (const thread of this.repo.threads.active()) if (thread.evaluating) this.repo.atomic(() => { this.evals.due(thread, policy) })
+    for (const thread of this.repo.threads.active()) if (thread.evaluating) {
+      const held = this.options.sourceReady?.(thread.ref.source) === false
+      this.repo.atomic(() => { this.evals.due(thread, held ? { ...policy, paused: true } : policy) })
+    }
     if (policy.paused) return
     for (const ticket of this.repo.tickets.active()) {
       if (!liveTicket(ticket) && ticket.undelivered.length) this.repo.atomic(() => { this.tickets.wake(ticket.id) })
     }
     for (const thread of this.repo.threads.active()) {
-      if (thread.pending.length && !thread.evaluating) this.repo.atomic(() => { this.evals.start(thread.key, policy) })
+      if (thread.pending.length && !thread.evaluating && this.options.sourceReady?.(thread.ref.source) !== false) this.repo.atomic(() => { this.evals.start(thread.key, policy) })
     }
   }
 
@@ -97,7 +100,15 @@ export class Engine {
    * ticket's worker still decides the Trigger and the outcome is not a stop, or an inferred candidate is accepted outside `auto`
    * mode or without enabled matching rules.
    */
-  decide(triggerId: string, outcome: Outcome): Decision { return this.repo.atomic(() => this.evals.decide(triggerId, outcome)) }
+  decide(triggerId: string, outcome: Outcome): Decision {
+    return this.repo.atomic(() => {
+      const trigger = this.repo.triggers.get(triggerId)
+      if (outcome.kind !== 'stop' && trigger && this.options.sourceReady?.(trigger.source) === false) {
+        throw new UserError('sourceSetupPending', { source: trigger.source })
+      }
+      return this.evals.decide(triggerId, outcome)
+    })
+  }
   /**
    * Attach a Trigger to a ticket that the message points at: the ticket follows the Trigger's Threads and receives it as an
    * Input with the routing note, and the Eval that holds the Trigger ends, since the ticket has it now; the other Triggers of
@@ -112,6 +123,7 @@ export class Engine {
       const handedBack = this.repo.triggers.disposition(triggerId)?.handbacks?.some(item => item.ticketId === ticketId)
       if (handedBack) throw new UserError('handedBackHere')
       const trigger = this.tickets.attachable(ticketId, triggerId)
+      if (this.options.sourceReady?.(trigger.source) === false) throw new UserError('sourceSetupPending', { source: trigger.source })
       this.evals.withdraw(trigger)
       this.tickets.attach(ticketId, trigger, note)
       this.evals.routed(triggerId, ticketId)

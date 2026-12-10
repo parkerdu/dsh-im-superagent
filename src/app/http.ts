@@ -23,6 +23,7 @@ import type { LinkTarget, ViewHost } from './views/records.ts'
 import type { Variable } from './execution-environment.ts'
 import { policyHistory } from './settings-history.ts'
 import { DingTalkError, type DingTalk } from '../dingtalk/service.ts'
+import { panelDenied, type PanelProof } from '../dingtalk/approval.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
@@ -75,10 +76,10 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(value))
 }
-export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
+export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, protocol = 'http:'): boolean {
   const host = req.headers.host
   if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false
-  return req.headers['x-orchestrator-request'] === '1' && (req.headers.origin === undefined || req.headers.origin === `http://${host}`)
+  return req.headers['x-orchestrator-request'] === '1' && (req.headers.origin === undefined || req.headers.origin === `${protocol}//${host}`)
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
@@ -101,7 +102,8 @@ function machineView({ stateDir, promptMaxChars, admissionContextMaxPages, admis
 function setupView(runtime: HttpHost) {
   const resolved = runtime.configured() ? runtime.deployment : undefined
   return {
-    machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
+    machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null,
+    githubProblem: runtime.githubProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
     accounts: resolved ? { repository: resolved.repository, agent: resolved.github?.login ?? '', feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null } : null,
   }
 }
@@ -137,6 +139,8 @@ export type PromptsView = ReturnType<typeof promptsView>
 
 interface Input<K extends keyof Api> {
   params: RouteParams<K>; query: Record<string, string>; body: (maxBytes?: number) => Promise<unknown>
+  panel: () => PanelProof
+  panelCookie: (value: string, maxAge: number) => void
 }
 type Routes = { [K in keyof Api]: (input: Input<K>) => ApiResponse<K> | Promise<ApiResponse<K>> }
 const offset = z.coerce.number().int().nonnegative().catch(0)
@@ -153,6 +157,10 @@ const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), Sou
 const Profile = z.string().min(1).max(512)
 const ClientMessageId = z.string().min(8).max(128)
 const Revision = z.object({ profile: Profile, revision: z.number().int().positive() })
+const DraftSend = Revision.extend({ text: z.string().optional(), forceSendIfStale: z.boolean().optional() }).strict()
+const ManualSend = z.object({ profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().min(1).optional() }).strict()
+const Grant = z.string().max(128).optional()
+const PanelCookie = 'dsh-dingtalk-panel'
 const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().positive().optional() })
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
@@ -177,11 +185,35 @@ function routes(runtime: HttpHost): Routes {
       const value = z.object({ profile: Profile, pinned: z.boolean().optional(), read: z.boolean().optional() }).parse(await body())
       return ding().mark(params.id, value.profile, value.pinned, value.read)
     },
-    'POST dingtalk/conversations/:id/send': async ({ params, body }) => ding().manual(params.id, z.object({
-      profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().min(1).optional(),
-    }).parse(await body())),
-    'POST dingtalk/drafts/:id/send': async ({ params, body }) => ding().send(params.id,
-      Revision.extend({ text: z.string().optional(), forceSendIfStale: z.boolean().optional() }).parse(await body())),
+    'POST dingtalk/panel/unlock': async ({ body, panel, panelCookie }) => {
+      const { origin } = panel()
+      const { secret } = z.object({ secret: z.string().max(128) }).parse(await body(1024))
+      const { cookie, proof, maxAge } = ding().unlockPanel(origin, secret)
+      panelCookie(cookie, maxAge)
+      return { proof }
+    },
+    'POST dingtalk/conversations/:id/approval': async ({ params, body, panel }) => {
+      const auth = panel()
+      ding().checkPanel(auth)
+      return ding().approve(params.id, 'manual', ManualSend.parse(await body()), auth)
+    },
+    'POST dingtalk/drafts/:id/approval': async ({ params, body, panel }) => {
+      const auth = panel()
+      ding().checkPanel(auth)
+      return ding().approve(params.id, 'draft', DraftSend.parse(await body()), auth)
+    },
+    'POST dingtalk/conversations/:id/send': async ({ params, body, panel }) => {
+      const auth = panel()
+      ding().checkPanel(auth)
+      const { grant, ...input } = ManualSend.extend({ grant: Grant }).parse(await body())
+      return ding().manual(params.id, input, auth, grant)
+    },
+    'POST dingtalk/drafts/:id/send': async ({ params, body, panel }) => {
+      const auth = panel()
+      ding().checkPanel(auth)
+      const { grant, ...input } = DraftSend.extend({ grant: Grant }).parse(await body())
+      return ding().send(params.id, input, auth, grant)
+    },
     'POST dingtalk/drafts/:id/correct': async ({ params, body }) => {
       const { profile, revision, correctionFeedback } = Revision.extend({ correctionFeedback: z.string() }).parse(await body())
       return ding().correct(params.id, profile, revision, correctionFeedback)
@@ -202,14 +234,18 @@ function routes(runtime: HttpHost): Routes {
       const { profile, conversation } = z.object({ profile: Profile, conversation: z.string().min(1) }).parse(query)
       return ding().memoryView(conversation, profile)
     },
-    'GET memory/jobs': () => runtime.dingtalk?.jobsSummary() ?? { queued: 0, running: 0, failed: 0 },
+    'GET memory/jobs': () => runtime.dingtalk?.jobsSummary() ?? { queued: 0, running: 0, failed: 0, blocked: 0 },
+    'POST memory/projections/:id/retry': async ({ params, body }) => {
+      const { profile, conversation } = z.object({ profile: Profile, conversation: z.string().min(1) }).parse(await body())
+      return ding().retryProjection(conversation, profile, params.id)
+    },
     'POST memory/jobs/:id/retry': async ({ params, body }) => {
       const { profile } = z.object({ profile: Profile }).parse(await body())
       return ding().retry(params.id, profile)
     },
     'GET state': () => stateView(runtime),
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
-      executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem),
+      executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.githubProblem ?? runtime.feishuProblem),
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
     'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
@@ -288,13 +324,24 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const protocol = ctx.webServer.protocol ?? 'http:'
+      if (!sameOrigin(req, ctx.webServer.port, protocol)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready
         const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
-        json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes) }))
+        const panel = (): PanelProof => {
+          const { origin, host, cookie } = req.headers
+          if (origin !== `${protocol}//${host}` || req.headers['sec-fetch-site'] !== 'same-origin') throw panelDenied()
+          const pair = cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(`${PanelCookie}=`))
+          const proof = req.headers['x-dingtalk-panel-proof']
+          return { origin, cookie: pair?.slice(PanelCookie.length + 1), proof: typeof proof === 'string' ? proof : undefined }
+        }
+        const panelCookie = (value: string, maxAge: number) => {
+          res.setHeader('set-cookie', `${PanelCookie}=${value}; Path=/orchestrator/api/dingtalk/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${protocol === 'https:' ? '; Secure' : ''}`)
+        }
+        json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), panel, panelCookie }))
       } catch (error) { json(res, ...failure(error)) }
     } })]
   return () => { for (const dispose of disposers) dispose() }

@@ -29,12 +29,17 @@ export interface ApiMessages {
 }
 const isUserError = (code: unknown): code is UserErrorCode => typeof code === 'string' && Object.hasOwn(USER_ERRORS, code)
 
+let dingTalkPanelProof: string | undefined
+export function setDingTalkPanelProof(proof: string) { dingTalkPanelProof = proof }
+
 /** Calls one management endpoint; the `x-orchestrator-request` header marks the request as originating from this page. */
 async function api<T>(messages: ApiMessages, path: string, method: string, body?: unknown): Promise<T> {
   let response: Response
   const json = body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+  const proof: Record<string, string> = dingTalkPanelProof && path.startsWith('dingtalk/') && /\/(?:approval|send)$/.test(path)
+    ? { 'x-dingtalk-panel-proof': dingTalkPanelProof } : {}
   try {
-    response = await fetch(`/orchestrator/api/${path}`, { method, ...json, headers: { 'x-orchestrator-request': '1', ...json.headers } })
+    response = await fetch(`/orchestrator/api/${path}`, { method, ...json, headers: { 'x-orchestrator-request': '1', ...json.headers, ...proof } })
   } catch {
     throw new ApiError(messages.offline, 0, { unreachable: true })
   }

@@ -11,6 +11,7 @@ export interface DingTalkStatus {
   connectionState: 'connected' | 'reconnecting' | 'disconnected'
   account?: Account
   lastEventAt?: number
+  historyIncomplete?: boolean
   reason?: 'disabled' | 'signed_out' | 'cli_unavailable' | 'catchup_failed'
 }
 
@@ -65,7 +66,7 @@ export type JobKind = 'correction' | 'edited' | 'observation'
 export interface JobView {
   id: string
   kind: JobKind
-  state: 'queued' | 'running' | 'committed' | 'failed'
+  state: 'queued' | 'running' | 'committed' | 'failed' | 'blocked'
   at: number
   version?: number
 }
@@ -76,7 +77,13 @@ export interface MemorySnapshot {
   notes: { path: string; content: string }[]
   sourceIds: string[]
 }
+export interface ProjectionIssue {
+  id: string
+  path: string
+  error: 'foreign' | 'permission' | 'write'
+}
 export interface MemoryView extends MemorySnapshot {
+  projections: ProjectionIssue[]
   baseDir: string
   jobs: JobView[]
 }

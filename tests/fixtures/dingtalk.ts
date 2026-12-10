@@ -2,13 +2,20 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { vi } from 'vitest'
+import { sha256, type PanelProof } from '../../src/dingtalk/approval.ts'
 import { Store } from '../../src/app/store.ts'
 import { DingTalk } from '../../src/dingtalk/service.ts'
 import type { Connection, Delivery, Incoming, StreamKind } from '../../src/dingtalk/dws.ts'
 import type { Generate } from '../../src/dingtalk/memory.ts'
-import type { Account } from '../../src/dingtalk/types.ts'
+import type { Account, ManualInput, SendInput } from '../../src/dingtalk/types.ts'
 
 export const account: Account = { profile: 'corp:me', userId: 'me', openId: 'D-self', name: 'Operator', org: 'Example' }
+export const panelOrigin = 'http://127.0.0.1:3082'
+export const panelSecret = '27'.repeat(32)
+export const approvalDigest = sha256(panelSecret)
+export function testPanel(service: DingTalk): PanelProof {
+  return { ...service.unlockPanel(panelOrigin, panelSecret), origin: panelOrigin }
+}
 export const dm = { id: 'direct-1', kind: 'dm', title: 'Alice', peerId: 'D-alice' } as const
 export const group = { id: 'group-1', kind: 'group', title: 'Private group' } as const
 export function event(id: string, options: { target?: typeof dm | typeof group; at?: number; own?: boolean; mention?: boolean; text?: string } = {}) {
@@ -27,10 +34,11 @@ export class MockDws implements Connection {
   readonly account = vi.fn(async () => ({ account: this.current, loggedIn: this.loggedIn }))
   readonly catchUp = vi.fn<Connection['catchUp']>(async () => {})
   readonly send = vi.fn<Connection['send']>(async (): Promise<Delivery> => reply('delivered', `sent-${this.send.mock.calls.length}`))
-  readonly stream = vi.fn<Connection['stream']>((_account, kind, signal, ready, receive) => new Promise(resolve => {
+  readonly stream = vi.fn<Connection['stream']>((_account, kind, signal, ready, receive, lost) => new Promise(resolve => {
     const end = () => {
       this.listeners.delete(kind)
       signal.removeEventListener('abort', end)
+      lost?.()
       resolve()
     }
     this.listeners.set(kind, { receive, end })
@@ -39,7 +47,8 @@ export class MockDws implements Connection {
   }))
 }
 
-export async function fixture(generate: Generate = async task => task === 'draft' ? { text: 'Initial review text' } : { entries: [] }) {
+export async function fixture(generate: Generate = async task => task === 'draft' ? { text: 'Initial review text' } : { entries: [] },
+  configure?: (mock: MockDws, advance: (value: number) => void) => void, wait = true) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-dingtalk-test-'))
   const db = join(dir, 'orchestrator.sqlite')
   const memory = join(dir, 'memory')
@@ -48,9 +57,13 @@ export async function fixture(generate: Generate = async task => task === 'draft
   let now = Date.now()
   const time = () => now
   const advance = (value: number) => { now += value }
-  const service = new DingTalk(store.db, action => store.atomic(action), dws, generate, memory, time, 20)
+  configure?.(dws, advance)
+  const service = new DingTalk(store.db, action => store.atomic(action), dws, generate, memory, time, 20, undefined, undefined, true, approvalDigest, 50)
+  const auth = testPanel(service)
+  const send = (id: string, input: SendInput) => service.send(id, input, auth, service.approve(id, 'draft', input, auth).grant)
+  const manual = (id: string, input: ManualInput) => service.manual(id, input, auth, service.approve(id, 'manual', input, auth).grant)
   service.start()
-  await vi.waitFor(() => { if (service.status().connectionState !== 'connected') throw new Error('Mock streams are not ready') })
+  if (wait) await vi.waitFor(() => { if (service.status().connectionState !== 'connected' || service.status().historyIncomplete) throw new Error('Mock streams are not ready') })
   const ingest = (id: string, options: Parameters<typeof event>[1] = {}) => {
     const raw = event(id, { at: now, ...options })
     const kind = options.target?.kind === 'group' ? 'at-me' : 'all-direct'
@@ -58,7 +71,7 @@ export async function fixture(generate: Generate = async task => task === 'draft
   }
   const draft = (id: string = dm.id, profile = account.profile) => service.messages(id, profile).drafts.at(-1)!
   const close = async () => { await service.stop(); store.close(); rmSync(dir, { force: true, recursive: true }) }
-  return { dir, db, memory, store, service, dws, time, advance, ingest, draft, close }
+  return { dir, db, memory, store, service, dws, time, advance, ingest, draft, close, auth, send, manual }
 }
 
 export function historical(id: string, at: number, target = dm): Incoming {

@@ -27,6 +27,7 @@ interface Handler<K extends EffectKind> {
   run: (payload: EffectPayloads[K], key: string) => Promise<void>
   /** How many may run at once now; 0 holds the kind, such as while processing is paused. */
   limit: () => number
+  allowed?: (payload: EffectPayloads[K], key: string) => boolean
   /** Initial and maximum retry backoff delays, in milliseconds. */
   retry: readonly [number, number]
   /** Effects run one at a time in queue order, and a failed one holds back later rows of the same kind. */
@@ -34,7 +35,7 @@ interface Handler<K extends EffectKind> {
   /** When true, repeated failures do not mark the effect kind's health entry as `error` (used when failures are already surfaced on a ticket). */
   quiet: boolean
 }
-type Options<K extends EffectKind> = Partial<Pick<Handler<K>, 'limit' | 'retry' | 'ordered' | 'quiet'>>
+type Options<K extends EffectKind> = Partial<Pick<Handler<K>, 'limit' | 'retry' | 'ordered' | 'quiet' | 'allowed'>>
 /** `seq` preserves the row's queue position; `generation` increments on payload updates so a running attempt does not delete a newer payload. */
 interface Row { key: string; value: string; seq: number; generation: number; attempts: number; due: number }
 type Task = { kind: EffectKind; key: string; done: Promise<void> }
@@ -67,8 +68,8 @@ export class Effects {
   handle<K extends EffectKind>(kind: K, run: Handler<K>['run'], options: Options<K> = {}): void {
     if (this.handlers.has(kind)) throw new Error(`The ${kind} effects already have a handler`)
     this.health.set(kind, this.board.claim(kind))
-    const { limit = () => 1, retry = [2000, 60_000], ordered = false, quiet = false } = options
-    this.handlers.set(kind, { run, limit: ordered ? () => Math.min(1, limit()) : limit, retry, ordered, quiet } as unknown as Handler<never>)
+    const { limit = () => 1, retry = [2000, 60_000], ordered = false, quiet = false, allowed } = options
+    this.handlers.set(kind, { run, limit: ordered ? () => Math.min(1, limit()) : limit, retry, ordered, quiet, allowed } as unknown as Handler<never>)
     this.report(kind)
     this.kick()
   }
@@ -105,17 +106,22 @@ export class Effects {
     for (const [kind, handler] of this.handlers) {
       try {
         const running = new Set([...this.tasks].filter(task => task.kind === kind).map(task => task.key))
-        // Ordered kinds block behind their oldest row even when it is not yet due; limit() is queried only after ready rows exist.
-        const rows = (handler.ordered
-          ? this.store.db.prepare('SELECT key, value, seq, generation, attempts, due FROM effect WHERE kind = ? ORDER BY seq LIMIT 1').all(kind)
-          : this.store.db.prepare('SELECT key, value, seq, generation, attempts, due FROM effect WHERE kind = ? AND due <= ? ORDER BY seq LIMIT ?')
-            .all(kind, this.now(), 16 + running.size)) as unknown as Row[]
-        const ready = handler.ordered && running.size ? [] : rows.filter(row => row.due <= this.now() && !running.has(row.key))
-        let room = ready.length ? handler.limit() - running.size : 0
-        for (const row of ready) {
+        const now = this.now()
+        const db = this.store.db
+        // Select eligible rows before launching work. A held row remains unmodified and cannot starve another Source.
+        const rows = handler.ordered
+          ? db.prepare('SELECT key, value, seq, generation, attempts, due FROM effect WHERE kind = ? ORDER BY seq LIMIT 1').iterate(kind)
+          : db.prepare('SELECT key, value, seq, generation, attempts, due FROM effect WHERE kind = ? AND due <= ? ORDER BY seq').iterate(kind, now)
+        const ready: Row[] = []
+        let room: number | undefined
+        for (const raw of rows) {
+          const row = raw as unknown as Row
+          if (row.due > now || running.has(row.key) || (handler.allowed && !handler.allowed(JSON.parse(row.value) as never, row.key))) continue
+          room ??= handler.limit() - running.size
           if (room-- <= 0) break
-          this.run(kind, handler, row)
+          ready.push(row)
         }
+        for (const row of ready) this.run(kind, handler, row)
         if (this.broken.delete(kind)) this.report(kind)
       } catch (error) { this.failed(kind, error) }
     }

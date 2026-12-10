@@ -26,14 +26,18 @@ export interface Api {
   'GET dingtalk/conversations': { query?: { q?: string }; response: { profile: string; items: Conversation[] } }
   'GET dingtalk/conversations/:id/messages': { query: { profile: string; before?: number }; response: ChatPage }
   'POST dingtalk/conversations/:id/mark': { body: { profile: string; pinned?: boolean; read?: boolean }; response: { updated: true } }
-  'POST dingtalk/conversations/:id/send': { body: ManualInput; response: SendResult }
-  'POST dingtalk/drafts/:id/send': { body: SendInput; response: SendResult }
+  'POST dingtalk/panel/unlock': { body: { secret: string }; response: { proof: string } }
+  'POST dingtalk/conversations/:id/approval': { body: ManualInput; response: { grant: string } }
+  'POST dingtalk/drafts/:id/approval': { body: SendInput; response: { grant: string } }
+  'POST dingtalk/conversations/:id/send': { body: ManualInput & { grant: string }; response: SendResult }
+  'POST dingtalk/drafts/:id/send': { body: SendInput & { grant: string }; response: SendResult }
   'POST dingtalk/drafts/:id/correct': { body: RevisionInput & { correctionFeedback: string }; response: Draft }
   'POST dingtalk/drafts/:id/dismiss': { body: RevisionInput; response: { revision: number; expiresAt: number } }
   'POST dingtalk/drafts/:id/restore': { body: RevisionInput; response: Draft }
   'POST dingtalk/drafts/:id/regenerate': { body: RevisionInput; response: Draft }
   'GET memory/overview': { query: { profile: string; conversation: string }; response: MemoryView }
-  'GET memory/jobs': { response: { queued: number; running: number; failed: number } }
+  'GET memory/jobs': { response: { queued: number; running: number; failed: number; blocked: number } }
+  'POST memory/projections/:id/retry': { body: { profile: string; conversation: string }; response: { retried: true } }
   'POST memory/jobs/:id/retry': { body: { profile: string }; response: { retried: true } }
   'GET state': { response: StateView }
   'GET overview': { response: OverviewView }

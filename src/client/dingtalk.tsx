@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { Account, ChatMessage, Conversation, DingTalkStatus, Draft, JobView, SendState } from '../dingtalk/types.ts'
-import { ApiError, usePoll } from './api.ts'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type SetStateAction } from 'react'
+import type { Account, ChatMessage, Conversation, DingTalkStatus, Draft, JobView, ProjectionIssue, SendState } from '../dingtalk/types.ts'
+import { ApiError, setDingTalkPanelProof, usePoll } from './api.ts'
 import { Button, Icon, Input, Modal, Pill, Tag, type IconName } from './controls.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
@@ -17,6 +17,8 @@ const countText = (count: number) => count > 99 ? '99+' : count
 const reviewable = (draft: Draft) => ['pending_review', 'stale_pending', 'send_failed'].includes(draft.state)
 const failureKey = (error: unknown) => {
   if (error instanceof ApiError) {
+    if (error.details.dingtalkCode === 'approval_required') return 'ding.error.approvalRequired'
+    if (error.details.dingtalkCode === 'approval_invalid') return 'ding.error.approvalInvalid'
     if (error.details.dingtalkCode === 'stale') return 'ding.error.stale'
     if (error.details.dingtalkCode === 'undo_expired') return 'ding.error.undo'
     if (error.status === 409) return 'ding.error.conflict'
@@ -34,6 +36,52 @@ function Initials({ name, group }: { name: string; group?: boolean }) {
   return <span className="ding-avatar" aria-hidden="true">{group ? <Icon name="hash" /> : [...name.trim()].slice(0, 2).join('').toUpperCase() || 'D'}</span>
 }
 
+type DraftEntry = { mode: 'edit' | 'correct'; revision: number; original: string; initial: string; value: string }
+type ComposeEntry = { text: string; clientId: string; quote?: ChatMessage; attempt?: SendState }
+const emptyCompose: ComposeEntry = { text: '', clientId: '' }
+const modalOpen = () => !!document.querySelector('.dt-modal[aria-modal="true"]')
+function useOutsidePointer(open: boolean, inside: string, close: () => void) {
+  useEffect(() => {
+    if (!open) return
+    const pointer = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(inside)) close()
+    }
+    document.addEventListener('pointerdown', pointer)
+    return () => document.removeEventListener('pointerdown', pointer)
+  }, [open, inside, close])
+}
+
+function UnlockPanel({ close }: { close: () => void }) {
+  const { t, call, notify } = usePanel()
+  const [unlocking, setBusy] = useState(false)
+  const busy = useRef(false)
+  const [error, setError] = useState(false)
+  const [secret, setSecret] = useState('')
+  const inputId = useId()
+  const unlock = async () => {
+    if (busy.current) return
+    busy.current = true
+    setBusy(true)
+    setError(false)
+    try {
+      const { proof } = await call('POST dingtalk/panel/unlock', { body: { secret: secret.trim() } })
+      setDingTalkPanelProof(proof)
+      close()
+      notify(t('ding.approvalReady'))
+    } catch { setError(true) }
+    finally { busy.current = false; setBusy(false) }
+  }
+  return <Modal open title={t('ding.unlock')} closeLabel={t('close')} onClose={() => { if (!busy.current) close() }}>
+    <form className="ding-entry" onSubmit={event => { event.preventDefault(); void unlock() }}>
+      <label htmlFor={inputId}>{t('ding.approvalSecret')}</label>
+      <input id={inputId} type="password" className="dt-input" autoComplete="off" value={secret} maxLength={128}
+        onChange={event => setSecret(event.target.value)} />
+      {error && <p className="dt-error" role="alert">{t('ding.error.approvalSecret')}</p>}
+      <div className="ding-draft-actions"><Button type="submit" variant="primary" disabled={unlocking || !secret.trim()}>{t('ding.unlock')}</Button></div>
+    </form>
+  </Modal>
+}
+
 export function DingTalkPage() {
   const { call, t, navigate } = usePanel()
   const { state } = usePanelData()
@@ -47,6 +95,30 @@ export function DingTalkPage() {
   const [selection, setSelection] = useState<{ profile: string; item: Conversation }>()
   const [inspect, setInspect] = useState(false)
   const [showAccount, setShowAccount] = useState(false)
+  const [showMore, setShowMore] = useState(false)
+  const [unlock, setUnlock] = useState(false)
+  const [entries, setEntries] = useState<Record<string, DraftEntry>>({})
+  const [composers, setComposers] = useState<Record<string, ComposeEntry>>({})
+  const setEntry = (id: string, value?: DraftEntry) => setEntries(current => {
+    const next = { ...current }
+    if (value) next[id] = value
+    else delete next[id]
+    return next
+  })
+  useOutsidePointer(showAccount, '.ding-account, .ding-account-popover', () => setShowAccount(false))
+  useOutsidePointer(showMore, '.ding-chat-menu', () => setShowMore(false))
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || modalOpen()) return
+      const close = showAccount ? () => setShowAccount(false) : showMore ? () => setShowMore(false) : inspect ? () => setInspect(false) : undefined
+      if (!close) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+    document.addEventListener('keydown', escape, true)
+    return () => document.removeEventListener('keydown', escape, true)
+  }, [showAccount, showMore, inspect])
   const status = statusPoll.data
   const account = status?.account
   const profile = account?.profile
@@ -58,20 +130,26 @@ export function DingTalkPage() {
   const visible = items.filter(item => filter === 'all' || (filter === 'unread' ? item.unreadCount > 0
     : filter === 'review' ? item.pendingDraftCount > 0 : item.hasMentionMe))
   const connection = statusPoll.error ? 'disconnected' : status?.connectionState ?? 'disconnected'
-  const memoryStatus = jobs?.failed ? t('ding.memoryFailed', { count: jobs.failed })
+  const memoryErrors = (jobs?.failed ?? 0) + (jobs?.blocked ?? 0)
+  const memoryStatus = memoryErrors ? t('ding.memoryFailed', { count: memoryErrors })
     : jobs?.running || jobs?.queued ? t('ding.memoryBusy', { count: jobs?.queued ?? 0 }) : t('ding.memoryReady')
   const refresh = async () => {
     try { await call('POST dingtalk/status/refresh'); await statusPoll.reload() } catch { /* Status polling reports connectivity. */ }
   }
   const select = (item: Conversation) => {
     if (!profile) return
+    setShowMore(false)
     setSelection({ profile, item })
     void call('POST dingtalk/conversations/:id/mark', { id: item.id, body: { profile } }).then(list.reload, () => {})
   }
+  const chatKey = JSON.stringify([profile, selected?.id])
+  const updateComposer = (change: SetStateAction<ComposeEntry>) => setComposers(current => ({
+    ...current, [chatKey]: typeof change === 'function' ? change(current[chatKey] ?? emptyCompose) : change,
+  }))
   return <div className="ding-workspace" data-chat={!!selected}>
     <nav className="ding-rail" aria-label={t('ding.tools')}>
       <Button className="ding-account" aria-label={t('ding.account')} title={t('ding.account')} aria-expanded={showAccount}
-        onClick={() => setShowAccount(!showAccount)}>
+        onClick={() => { setShowMore(false); setShowAccount(!showAccount) }}>
         <Initials name={account?.name ?? ''} /><span className="ding-indicator" data-state={connection} />
       </Button>
       <RailButton icon="inbox" label={t('ding.filter.all')} count={unread} active={filter === 'all'} onClick={() => setFilter('all')} />
@@ -83,8 +161,9 @@ export function DingTalkPage() {
       {account && <span>{[account.org, account.userId].filter(Boolean).join(' · ')}</span>}
       <span>{t(`ding.connection.${connection}`)}</span>
       {status?.lastEventAt && <span>{t('ding.lastEvent', { time: time(status.lastEventAt, t, true) })}</span>}
-      <Button size="sm" variant="outline" onClick={() => void refresh()}>{t('ding.refreshStatus')}</Button>
-      <Button size="sm" onClick={() => navigate(settingsRoute('deployment'))}>{t('ding.settings')}</Button>
+      <Button size="sm" variant="outline" onClick={() => { setShowAccount(false); void refresh() }}>{t('ding.refreshStatus')}</Button>
+      <Button size="sm" onClick={() => { setShowAccount(false); setUnlock(true) }}>{t('ding.unlock')}</Button>
+      <Button size="sm" onClick={() => { setShowAccount(false); navigate(settingsRoute('deployment')) }}>{t('ding.settings')}</Button>
     </aside>}
     <aside className="ding-conversations" aria-label={t('ding.conversations')}>
       <div className="ding-list-head">
@@ -115,25 +194,33 @@ export function DingTalkPage() {
         </button>)}
       </div>
     </aside>
-    {selected && account ? <Chat key={JSON.stringify([account.profile, selected.id])} account={account} selected={selected}
+    {selected && account ? <Chat key={chatKey} account={account} selected={selected}
       status={status} connected={connected} inspect={inspect} setInspect={setInspect} masterId={state?.masterId}
-      onBack={() => setSelection(undefined)} onRefresh={list.reload} refreshStatus={refresh} />
+      entries={entries} setEntry={setEntry} composer={composers[chatKey] ?? emptyCompose} setComposer={updateComposer}
+      unlock={() => setUnlock(true)} showMore={showMore} setShowMore={open => { setShowAccount(false); setShowMore(open) }}
+      onBack={() => { setShowMore(false); setSelection(undefined) }} onRefresh={list.reload} refreshStatus={refresh} />
       : <section className="ding-no-chat"><Icon name="message" size={28} /><p>{t('ding.select')}</p>
-        {!connected && <p>{t(status?.reason && status.reason !== 'catchup_failed' ? `ding.reason.${status.reason}` : `ding.connection.${connection}`)}</p>}
+        {(!connected || status?.historyIncomplete) && <p>{t(status?.reason ? `ding.reason.${status.reason}`
+          : connected ? 'ding.historyIncomplete' : `ding.connection.${connection}`)}</p>}
       </section>}
+    {unlock && <UnlockPanel close={() => setUnlock(false)} />}
     {inspect && !selected && <Inspector close={() => setInspect(false)} />}
     <footer className="ding-status" aria-live="polite">
       <span><span className="ding-indicator" data-state={connection} />{t(`ding.connection.${connection}`)}
         {account && <span className="ding-status-account"> · {[account.name, account.org].filter(Boolean).join(' · ')}</span>}</span>
-      <button type="button" className="dt-textlink" onClick={() => setInspect(!inspect)}>{memoryStatus}</button>
+      <button type="button" className="dt-textlink" data-error={memoryErrors > 0} onClick={() => setInspect(!inspect)}>{memoryStatus}</button>
     </footer>
   </div>
 }
 
-function Chat({ account, selected, status, connected, inspect, setInspect, masterId, onBack, onRefresh, refreshStatus }: {
+function Chat({ account, selected, status, connected, inspect, setInspect, masterId, onBack, onRefresh, refreshStatus,
+  entries, setEntry, composer, setComposer, unlock, showMore, setShowMore }: {
   account: Account; selected: Conversation; status?: DingTalkStatus; connected: boolean; inspect: boolean
   setInspect: (open: boolean) => void; masterId?: string; onBack: () => void; onRefresh: () => Promise<void>
   refreshStatus: () => Promise<void>
+  entries: Record<string, DraftEntry>; setEntry: (id: string, entry?: DraftEntry) => void
+  composer: ComposeEntry; setComposer: (change: SetStateAction<ComposeEntry>) => void
+  unlock: () => void; showMore: boolean; setShowMore: (open: boolean) => void
 }) {
   const { t, call, notify, openSession } = usePanel()
   const { id } = selected
@@ -147,7 +234,8 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   const [older, setOlder] = useState<ChatMessage[]>([])
   const [before, setBefore] = useState<number | null>()
   const [loading, setLoading] = useState(false)
-  const [quote, setQuote] = useState<ChatMessage>()
+  const setQuote = (quote: ChatMessage) => setComposer(current => current.attempt === 'sending' || current.attempt === 'delivery_unknown'
+    ? current : { ...current, quote, clientId: '', attempt: undefined })
   const [undo, setUndo] = useState<{ id: string; revision: number; expiresAt: number }>()
   const [highlight, setHighlight] = useState('')
   const [newBelow, setNewBelow] = useState(false)
@@ -213,6 +301,8 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   }
   const draftCard = (draft: Draft) => <DraftCard key={`draft-${draft.id}`} draft={draft} profile={profile} connected={connected} refresh={refresh}
     source={byId.get(draft.replyTo)} jump={() => jump(draft.replyTo, 'message')} highlighted={highlight === draft.id}
+    entry={entries[draft.id]} setEntry={value => setEntry(draft.id, value)} unlock={unlock}
+    historyIncomplete={!!status?.historyIncomplete || status?.reason === 'catchup_failed'}
     showMemory={() => setInspect(true)} dismiss={value => setUndo({ ...value, id: draft.id })} />
   const restore = async () => {
     if (!undo) return
@@ -256,9 +346,10 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
             {t('ding.jumpReview', { count: pending.length })}</Button>}
           <Button size="sm" icon={<Icon name="history" />} aria-label={t('ding.memory')} title={t('ding.memory')}
             aria-expanded={inspect} onClick={() => setInspect(!inspect)} />
-          <details className="ding-chat-menu">
-            <summary title={t('ding.more')} aria-label={t('ding.more')}>···</summary>
-            <div>
+          <details className="ding-chat-menu" open={showMore}>
+            <summary title={t('ding.more')} aria-label={t('ding.more')} aria-expanded={showMore}
+              onClick={event => { event.preventDefault(); setShowMore(!showMore) }}>···</summary>
+            <div onClick={() => setShowMore(false)}>
               <Button size="sm" onClick={() => void call('POST dingtalk/conversations/:id/mark', { id, body: { profile, pinned: !selected.pinned, read: false } })
                 .then(onRefresh, error => notify(t(failureKey(error))))}>{t(selected.pinned ? 'ding.unpin' : 'ding.pin')}</Button>
               <Button size="sm" onClick={() => void refresh()}>{t('ding.refreshChat')}</Button>
@@ -267,8 +358,8 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
           </details>
         </div>
       </header>
-      {(!connected || status?.reason === 'catchup_failed' || response.error) && <div className="ding-banner" role="status">
-        {t(status?.reason ? `ding.reason.${status.reason}` : 'ding.error.offline')}
+      {(!connected || status?.historyIncomplete || status?.reason === 'catchup_failed' || response.error) && <div className="ding-banner" role="status">
+        {t(status?.reason ? `ding.reason.${status.reason}` : connected && status?.historyIncomplete ? 'ding.historyIncomplete' : 'ding.error.offline')}
         <Button size="sm" onClick={() => void refreshStatus()}>{t('ding.refreshStatus')}</Button>
       </div>}
       <div className="ding-feed" ref={scroller} onScroll={event => {
@@ -284,7 +375,7 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
         if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
         setNewBelow(false)
       }}>{t('ding.latest')}</Button>}
-      <Composer profile={profile} id={id} connected={connected} quote={quote} clearQuote={() => setQuote(undefined)} refresh={refresh}
+      <Composer profile={profile} id={id} connected={connected} entry={composer} setEntry={setComposer} refresh={refresh} unlock={unlock}
         reported={page?.manualSends ?? []} />
       {undo && <div className="ding-undo" role="status">{t('ding.dismissed')}
         <Button size="sm" variant="outline" onClick={() => void restore()}>{t('ding.undo')}</Button></div>}
@@ -293,14 +384,15 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   </>
 }
 
-function DraftCard({ draft, profile, connected, refresh, source, jump, highlighted, showMemory, dismiss }: {
+function DraftCard({ draft, profile, connected, refresh, source, jump, highlighted, showMemory, dismiss,
+  entry, setEntry, unlock, historyIncomplete }: {
   draft: Draft; profile: string; connected: boolean; refresh: () => Promise<void>; source?: ChatMessage
+  entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; unlock: () => void; historyIncomplete: boolean
   jump: () => void; highlighted: boolean; showMemory: () => void; dismiss: (value: { revision: number; expiresAt: number }) => void
 }) {
   const { t, call } = usePanel()
   const entryId = useId()
-  const [entry, setEntry] = useState<{ mode: 'edit' | 'correct'; revision: number; original: string; value: string }>()
-  const [confirm, setConfirm] = useState<'stale' | 'close'>()
+  const [confirm, setConfirm] = useState<'stale' | 'close' | 'discard'>()
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
   const [busy, setBusy] = useState(false)
   const [sendState, setSendState] = useState<SendState>()
@@ -312,7 +404,8 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
   const payload = { profile, revision: entry?.revision ?? draft.revision }
   const start = (mode: 'edit' | 'correct') => {
     const original = mode === 'edit' ? draft.originalText : ''
-    setEntry({ mode, revision: draft.revision, original, value: mode === 'edit' ? draft.submittedText ?? draft.text : '' })
+    const initial = mode === 'edit' ? draft.submittedText ?? draft.text : ''
+    setEntry({ mode, revision: draft.revision, original, initial, value: initial })
     setError(undefined)
   }
   const working = async (action: () => Promise<void>) => {
@@ -321,7 +414,8 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
     setBusy(true)
     setError(undefined)
     try { await action() } catch (failure) {
-      setError(failureKey(failure))
+      if (failureKey(failure) === 'ding.error.approvalRequired') unlock()
+      else setError(failureKey(failure))
       if (failure instanceof ApiError && failure.details.dingtalkCode === 'stale') setConfirm('stale')
     } finally {
       await refresh()
@@ -331,11 +425,11 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
   }
   const send = (force = false) => {
     if (busy || !connected || changedRevision || entry?.mode === 'correct') return
-    if (stale && !force) { setConfirm('stale'); return }
+    if ((stale || historyIncomplete) && !force) { setConfirm('stale'); return }
     void working(async () => {
-      const result = await call('POST dingtalk/drafts/:id/send', { id: draft.id, body: {
-        ...payload, ...(entry?.mode === 'edit' ? { text: entry.value } : {}), forceSendIfStale: force,
-      } })
+      const body = { ...payload, ...(entry?.mode === 'edit' ? { text: entry.value } : {}), forceSendIfStale: force }
+      const { grant } = await call('POST dingtalk/drafts/:id/approval', { id: draft.id, body })
+      const result = await call('POST dingtalk/drafts/:id/send', { id: draft.id, body: { ...body, grant } })
       setSendState(result.state)
       if (result.state === 'sent') setEntry(undefined)
     })
@@ -347,8 +441,10 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
       setEntry(undefined)
     })
   }
+  const dirty = !!entry && entry.value !== entry.initial
+  const cancel = () => { if (dirty) setConfirm('discard'); else setEntry(undefined) }
   const close = (force = false) => {
-    if (!force && entry && entry.value !== entry.original) { setConfirm('close'); return }
+    if (!force && dirty) { setConfirm('close'); return }
     void working(async () => {
       dismiss(await call('POST dingtalk/drafts/:id/dismiss', { id: draft.id, body: payload }))
       setEntry(undefined)
@@ -358,7 +454,8 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
   const invalidEdit = entry?.mode === 'edit' && !entry.value.trim()
   return <article className="ding-draft" data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}
     onKeyDown={event => {
-      if (event.key === 'Escape' && entry && !busy) { event.stopPropagation(); setEntry(undefined) }
+      if (modalOpen()) return
+      if (event.key === 'Escape' && entry && !busy) { event.stopPropagation(); cancel() }
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && available && !invalidEdit) {
         event.preventDefault()
         if (entry?.mode === 'correct') correction()
@@ -372,7 +469,12 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
     {draft.memory?.sources.length ? <button type="button" className="dt-textlink ding-memory-link" title={[...draft.memory.sources, ...draft.memory.sourceIds].join(', ')} onClick={showMemory}>
       {t('ding.memoryUsed', { count: draft.memory.sources.length, version: draft.memory.version })}</button> : null}
     {draft.jobId && <button type="button" className="dt-textlink ding-memory-link" onClick={showMemory}>{t('ding.memoryActivity')}</button>}
-    {stale && available && <p className="ding-banner">{t('ding.staleCount', { count: draft.staleNewMsgCount })}</p>}
+    {stale && available && <div className="ding-banner">
+      <span>{t(draft.staleNewMsgCount === 1 ? 'ding.staleOne' : 'ding.staleCount', { count: draft.staleNewMsgCount })}</span>
+      {!entry && <Button size="sm" disabled={busy} onClick={() => void working(async () => {
+        await call('POST dingtalk/drafts/:id/regenerate', { id: draft.id, body: payload })
+      })}>{t('ding.regenerate')}</Button>}
+    </div>}
     {visible === 'send_failed' && <p className="dt-error" role="alert">{t('ding.sendFailed')}</p>}
     {visible === 'delivery_unknown' && <p className="dt-error" role="alert">{t('ding.sendUnknown')}</p>}
     {(error || changedRevision) && <p className="dt-error" role="alert">{t(error ?? 'ding.error.conflict')}</p>}
@@ -383,15 +485,15 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
       <div className="ding-draft-actions">
         {entry.mode === 'edit' ? <>
           <Button variant="primary" size="sm" disabled={!connected || busy || !available || changedRevision || invalidEdit}
-            onClick={() => send()}>{t('ding.sendEdited')}</Button>
+            title={!connected ? t('ding.error.offline') : undefined} onClick={() => send()}>{t('ding.sendEdited')}</Button>
           <Button size="sm" disabled={busy || entry.value === entry.original} onClick={() => setEntry({ ...entry, value: entry.original })}>{t('ding.revert')}</Button>
         </> : <Button variant="primary" size="sm" disabled={busy || changedRevision || !entry.value.trim() || !available}
           onClick={correction}>{t('ding.submitCorrection')}</Button>}
-        <Button size="sm" disabled={busy} onClick={() => setEntry(undefined)}>{t('cancel')}</Button>
+        <Button size="sm" disabled={busy} onClick={cancel}>{t('cancel')}</Button>
         {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
       </div>
     </div> : available ? <div className="ding-draft-actions">
-      <Button size="sm" variant="primary" disabled={!connected || busy} onClick={() => send()}>
+      <Button size="sm" variant="primary" disabled={!connected || busy} title={!connected ? t('ding.error.offline') : undefined} onClick={() => send()}>
         {t(busy ? 'ding.state.sending' : visible === 'send_failed' ? 'ding.retrySend' : 'ding.send')}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => start('edit')}>{t('ding.edit')}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => start('correct')}>{t('ding.correct')}</Button>
@@ -402,57 +504,59 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
       })}>{t('ding.regenerate')}</Button>}
       {closeAvailable && <Button size="sm" disabled={busy} onClick={() => close()}>{t('close')}</Button>}
     </div>}
-    {!entry && available && stale && <Button size="sm" disabled={busy} onClick={() => void working(async () => {
-      await call('POST dingtalk/drafts/:id/regenerate', { id: draft.id, body: payload })
-    })}>{t('ding.regenerate')}</Button>}
-    <Modal open={!!confirm} title={t(confirm === 'close' ? 'ding.confirmClose' : 'ding.confirmStale')} closeLabel={t('close')}
+    <Modal open={!!confirm} title={t(confirm === 'close' ? 'ding.confirmClose' : confirm === 'discard' ? 'ding.confirmDiscard'
+      : historyIncomplete ? 'ding.confirmIncomplete' : 'ding.confirmStale')} closeLabel={t('close')}
       onClose={() => setConfirm(undefined)} footer={<>
         <Button onClick={() => setConfirm(undefined)}>{t('cancel')}</Button>
         <Button variant="primary" onClick={() => {
           setConfirm(undefined)
           if (confirm === 'close') close(true)
+          else if (confirm === 'discard') setEntry(undefined)
           else send(true)
         }}>{t('confirm')}</Button>
       </>} />
   </article>
 }
 
-function Composer({ profile, id, connected, quote, clearQuote, refresh, reported }: {
-  profile: string; id: string; connected: boolean; quote?: ChatMessage; clearQuote: () => void; refresh: () => Promise<void>
-  reported: { clientMsgId: string; state: SendState }[]
+function Composer({ profile, id, connected, entry, setEntry, refresh, reported, unlock }: {
+  profile: string; id: string; connected: boolean; entry: ComposeEntry; setEntry: (change: SetStateAction<ComposeEntry>) => void
+  refresh: () => Promise<void>; reported: { clientMsgId: string; state: SendState }[]; unlock: () => void
 }) {
   const { t, call } = usePanel()
-  const [text, setText] = useState('')
-  const [clientId, setClientId] = useState('')
-  const [attempt, setAttempt] = useState<SendState>()
+  const { text, clientId, attempt, quote } = entry
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
   const [resetting, setResetting] = useState(false)
   const busy = useRef(false)
-  const state = reported.find(item => item.clientMsgId === clientId)?.state ?? attempt
+  const state = attempt === 'sending' ? attempt : reported.find(item => item.clientMsgId === clientId)?.state ?? attempt
   const disabled = !connected || !text.trim() || state === 'sending' || state === 'delivery_unknown'
   const send = async () => {
     if (disabled || busy.current) return
     busy.current = true
     setError(undefined)
     const requestId = clientId || crypto.randomUUID()
-    setClientId(requestId)
-    setAttempt('sending')
+    setEntry({ ...entry, clientId: requestId, attempt: 'sending' })
+    let submitted = false
     try {
-      const result = await call('POST dingtalk/conversations/:id/send', { id, body: { profile, text, clientMsgId: requestId, replyToMsgId: quote?.id } })
-      setAttempt(result.state)
-      if (result.state === 'sent') { setText(''); setClientId(''); clearQuote() }
-    } catch (failure) {
-      setError(failureKey(failure))
-      setAttempt(failure instanceof ApiError && [400, 404, 503].includes(failure.status) ? 'send_failed' : 'delivery_unknown')
+      const body = { profile, text, clientMsgId: requestId, replyToMsgId: quote?.id }
+      const { grant } = await call('POST dingtalk/conversations/:id/approval', { id, body })
+      submitted = true
+      const result = await call('POST dingtalk/conversations/:id/send', { id, body: { ...body, grant } })
+      setEntry(result.state === 'sent' ? emptyCompose : { ...entry, clientId: requestId, attempt: result.state })
+    } catch (error) {
+      const key = failureKey(error)
+      const definite = !submitted || (error instanceof ApiError && [400, 403, 404, 409, 503].includes(error.status))
+      setEntry({ ...entry, clientId: requestId, attempt: definite ? 'send_failed' : 'delivery_unknown' })
+      if (key === 'ding.error.approvalRequired') unlock()
+      else setError(key)
     } finally { await refresh(); busy.current = false }
   }
   return <form className="ding-composer" onSubmit={event => { event.preventDefault(); void send() }}>
     {quote && <div className="ding-compose-quote"><span>{quote.sender} · {quote.text}</span><Button size="sm" title={t('close')}
       aria-label={t('close')} icon={<Icon name="close" />} disabled={state === 'sending' || state === 'delivery_unknown'}
-      onClick={() => { setClientId(''); setAttempt(undefined); clearQuote() }} /></div>}
+      onClick={() => setEntry({ ...entry, clientId: '', attempt: undefined, quote: undefined })} /></div>}
     <textarea className="dt-textarea" rows={2} aria-label={t('ding.compose')} placeholder={t('ding.compose')} value={text}
       maxLength={24_000} readOnly={state === 'sending' || state === 'delivery_unknown'} onChange={event => {
-        setText(event.target.value); setClientId(''); setAttempt(undefined)
+        setEntry({ ...entry, text: event.target.value, clientId: '', attempt: undefined })
       }} onKeyDown={event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() }
       }} />
@@ -469,7 +573,7 @@ function Composer({ profile, id, connected, quote, clearQuote, refresh, reported
     <Modal open={resetting} title={t('ding.confirmNewMessage')} closeLabel={t('close')} onClose={() => setResetting(false)} footer={<>
       <Button onClick={() => setResetting(false)}>{t('cancel')}</Button>
       <Button variant="primary" onClick={() => {
-        setResetting(false); setClientId(''); setText(''); setAttempt(undefined); setError(undefined); clearQuote()
+        setResetting(false); setEntry(emptyCompose); setError(undefined)
       }}>{t('confirm')}</Button>
     </>} />
   </form>
@@ -493,7 +597,15 @@ function Inspector({ profile, conversation, title, close }: { profile?: string; 
     catch (error) { notify(t(failureKey(error))) }
     finally { setRetrying(undefined) }
   }
-  return <aside className="ding-inspector" aria-label={t('ding.memory')}>
+  const retryProjection = async ({ id }: ProjectionIssue) => {
+    if (retrying || !profile || !conversation) return
+    setRetrying(id)
+    try { await call('POST memory/projections/:id/retry', { id, body: { profile, conversation } }); await poll.reload() }
+    catch (error) { notify(t(failureKey(error))) }
+    finally { setRetrying(undefined) }
+  }
+  return <><button type="button" className="ding-inspector-mask" aria-label={t('ding.closeInspector')} onClick={close} />
+    <aside className="ding-inspector" aria-label={t('ding.memory')}>
     <header><div><strong>{t('ding.memory')}</strong><small>{title}</small></div>
       <Button size="sm" disabled={!profile} icon={<Icon name="refresh" />} aria-label={t('ding.refreshMemory')} title={t('ding.refreshMemory')} onClick={() => void poll.reload()} />
       <Button size="sm" icon={<Icon name="close" />} aria-label={t('close')} onClick={close} />
@@ -511,13 +623,19 @@ function Inspector({ profile, conversation, title, close }: { profile?: string; 
       <section className="ding-jobs">
         <h3>{t('ding.memoryActivity')}</h3>
         {value && <p className="dt-hint">{t('ding.memoryVersion', { version: value.version })}</p>}
+        {!!value?.projections?.length && <ul>
+          {value.projections.map(issue => <li key={JSON.stringify([issue.id, issue.path])}><div>
+            <strong>{issue.path}</strong><small>{t(`ding.projection.${issue.error}`)}</small>
+          </div><Button size="sm" variant="outline" disabled={!!retrying} onClick={() => void retryProjection(issue)}>
+            {t('ding.retryProjection')}</Button></li>)}
+        </ul>}
         {!jobs.length ? <p className="dt-hint">{t('ding.noJobs')}</p> : <ul>
           {jobs.map(job => <li key={job.id}><div><strong>{t(`ding.job.${job.kind}`)}</strong><small>{time(job.at, t, true)}</small></div>
-            <Tag tone={job.state === 'failed' ? 'danger' : job.state === 'committed' ? 'success' : 'neutral'}>{t(`ding.jobState.${job.state}`)}</Tag>
-            {job.state === 'failed' && <Button size="sm" disabled={!!retrying} onClick={() => void retry(job)}>{t('ding.retryJob')}</Button>}
+            <Tag tone={job.state === 'failed' || job.state === 'blocked' ? 'danger' : job.state === 'committed' ? 'success' : 'neutral'}>{t(`ding.jobState.${job.state}`)}</Tag>
+            {job.state === 'failed' && <Button size="sm" variant="outline" disabled={!!retrying} onClick={() => void retry(job)}>{t('ding.retryJob')}</Button>}
           </li>)}
         </ul>}
       </section>
     </div>}
-  </aside>
+  </aside></>
 }

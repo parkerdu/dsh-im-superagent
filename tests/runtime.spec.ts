@@ -815,7 +815,7 @@ it('waits for setup without the agent\'s GitHub CLI: the panel works, and nothin
   await runTool(sessionId, 'orchestrator_report', { state: 'failed', summary: 'crashed' })
   expect(() => runtime.checkSetup()).toThrow('Setup is complete')
   controller.create.mockClear(); deliveries.mockClear()
-  const next = await restart({}, { github: { cli: '' } })
+  const next = await restart({}, { github: { cli: '' }, feishu: null })
   await next.ready
   expect(next.configured()).toBe(false)
   expect(next.setupProblem).toEqual({ place: 'github', code: 'agentCliUnset', values: {}, detail: 'The agent GitHub CLI is not set.' })
@@ -842,7 +842,7 @@ it('waits for setup without the agent\'s GitHub CLI: the panel works, and nothin
 
 it('reports each setup problem where the operator fixes it, and checks the agent CLI the way worker shells run it', async () => {
   const needs = async (place: string, code: string, values: Record<string, string>, accounts: Accounts = {}) => {
-    const next = await restart({}, accounts)
+    const next = await restart({}, { feishu: null, ...accounts })
     await next.ready
     expect(next.setupProblem).toMatchObject({ place, code, values })
   }
@@ -1432,6 +1432,9 @@ it('tells the conversation that the PR merged when work a restart recovered ends
   expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
   const id = key('pr-terminal', '42', 'feishu', JSON.stringify({ chatId: CHAT, messageId: 'om_1' }), 'merged')
   expect(runtime.store.replyStatus(id)).toBeUndefined()
+  // Give the report a timestamp strictly after the last recovered input.
+  const deliveredAt = runningAssignment(runtime.store.tickets.get(ticket.id)!)?.deliveredAt
+  if (deliveredAt) await vi.waitFor(() => expect(new Date().toISOString() > deliveredAt).toBe(true))
   // Its ready report ends the ticket with the PR, and the conversation hears of the merge once.
   await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Recovered and verified' })
   expect(runtime.store.tickets.get(ticket.id)!.ended).toMatchObject({ outcome: 'merged' })
@@ -1794,3 +1797,63 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
 })
+
+it('holds GitHub passes, deliveries and queued tickets after access is revoked while DingTalk and Feishu stay active', async () => {
+  const githubRequest = (id: number, number: number) => commentTrigger({
+    id, body: '@agent-bot please investigate', user: { login: 'alice' },
+    html_url: `https://github.com/acme/widgets/issues/${number}#issuecomment-${id}`, created_at: '2026-09-09T00:00:00Z',
+  }, { number, isPr: false }, 'conversation', 'agent-bot')
+  const original = githubRequest(910, 91)
+  const waiting = githubRequest(920, 92)
+  const { ticket, sessionId } = await acceptedTicket(original)
+  await runTool(sessionId, 'orchestrator_report', { state: 'failed', summary: 'mock failed' })
+  await runtime.settings.pause(true, 'panel')
+  runtime.engine.retryTicket(ticket.id)
+  runtime.receive(waiting)
+  const assignment = runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!
+  expect(assignment.state).toBe('pending')
+  expect(runtime.effects.pending('launch', assignment.id)).toBe(true)
+  expect(runtime.store.threads.get(threadKey(waiting.threads[0]!))?.pending).toContain(waiting.id)
+  const dws = join(directory, 'dws-mock')
+  writeFileSync(dws, [
+    '#!/usr/bin/env node',
+    "const args = process.argv.slice(2); const json = value => console.log(JSON.stringify(value))",
+    "if (args.includes('list') && args.includes('profile')) json({ currentProfile: 'test:me', profiles: [{ profile: 'test:me', userId: 'me', openDingTalkId: 'D-self', isCurrent: true }] })",
+    "else if (args.includes('status')) json({ authenticated: true, token_valid: true })",
+    "else if (args.includes('+listen-im')) { console.error('[event] ready'); process.stdin.resume(); setInterval(() => {}, 1000) }",
+    "else if (args.includes('list-mentions')) json({ complete: true, conversationMessagesList: [] })",
+    "else if (args.includes('+recent-conversations')) json({ complete: true, conversations: [] })",
+    "else process.exitCode = 1",
+  ].join('\n'), { mode: 0o700 })
+  const machine = { dingtalk: { cli: dws, memoryDir: join(directory, 'mock-memory') } }
+  const access = `${AGENT()} api repos/acme/widgets --jq {name: .full_name, push: .permissions.push}`
+  const valid = answers[access]!
+  answers[access] = '{"name":"acme/widgets","push":false}'
+  const degraded = await restart(machine)
+  await degraded.ready
+  degraded.sources.register(githubKind); degraded.sources.register(feishuKind)
+  await degraded.settings.pause(false, 'panel')
+  await vi.waitFor(() => expect(degraded.dingtalk.status()).toMatchObject({ connectionState: 'connected', historyIncomplete: false }), { timeout: 6000 })
+  expect(degraded.deployment.github).toBeUndefined()
+  expect(degraded.deployment.feishu?.botId).toBe('ou_bot')
+  expect(degraded.context(githubKind).problem).toMatchObject({ code: 'repositoryReadOnly' })
+  expect((await api('GET', 'state')).body).toMatchObject({ setup: { githubProblem: { code: 'repositoryReadOnly' } } })
+  const feishuTicket = await acceptedTicket(feishu('191', '@bot 请处理飞书任务'))
+  expect(degraded.store.tickets.get(feishuTicket.ticket.id)?.assignments.at(-1)?.state).toBe('running')
+  await degraded.pump()
+  expect(degraded.store.tickets.get(ticket.id)?.assignments.at(-1)?.state).toBe('pending')
+  expect(degraded.effects.pending('launch', assignment.id)).toBe(true)
+  expect(relays(degraded.masterId).some(item => item.trigger_id === waiting.id)).toBe(false)
+  expect(degraded.store.threads.get(threadKey(waiting.threads[0]!))?.pending).toContain(waiting.id)
+  expect(() => degraded.engine.decide(waiting.id, { kind: 'ignore', reason: 'hold' })).toThrow('held until')
+  answers[access] = valid
+  const recovered = await restart(machine)
+  await recovered.ready
+  recovered.sources.register(githubKind); recovered.sources.register(feishuKind)
+  await recovered.pump()
+  await recovered.idle()
+  expect(recovered.deployment.repository).toBe('acme/widgets')
+  expect(recovered.store.tickets.get(ticket.id)?.assignments.at(-1)?.state).toBe('running')
+  expect(recovered.effects.pending('launch', assignment.id)).toBe(false)
+  expect(relays(recovered.masterId).some(item => item.trigger_id === waiting.id)).toBe(true)
+}, 12_000)
