@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Control the dedicated loopback DingTalk-only DSH host on this machine."""
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNTIME = Path.home() / '.dsh/data/dsh-im-superagent/runtime'
+DSH_HOME = RUNTIME / 'dsh-home'
+CLI = RUNTIME / 'runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js'
+HOST = ROOT / 'scripts/dsh-im-superagent-host.mjs'
+PROFILE = 'im-superagent'
+ADDRESS = '127.0.0.1:3082'
+URL = 'http://' + ADDRESS
+PID_FILE = RUNTIME / 'host.json'
+
+
+def command():
+    node = shutil.which('node')
+    if not node or not CLI.is_file():
+        raise RuntimeError('Install the pinned DSH host and put Node.js on PATH.')
+    return [str(Path(node).resolve()), str(HOST), PROFILE,
+            '--no-open', '--host', '127.0.0.1', '--port', '3082']
+
+
+def identity(pid, args):
+    result = subprocess.run(['ps', '-ww', '-p', str(pid), '-o', 'uid=,lstart=,args='],
+                            capture_output=True, text=True)
+    if result.returncode:
+        return None
+    stamp, separator, trailing = result.stdout.strip().rpartition(' ' + ' '.join(args))
+    if separator and not trailing and stamp.split(maxsplit=1)[0] == str(os.getuid()):
+        return stamp
+    return None
+
+
+def listeners():
+    result = subprocess.run(['lsof', '-nP', '-iTCP:3082', '-sTCP:LISTEN', '-Fpn'],
+                            capture_output=True, text=True)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise RuntimeError('Could not inspect the fixed port with lsof.')
+    pid = None
+    sockets = set()
+    for line in result.stdout.splitlines():
+        if line.startswith('p'):
+            pid = int(line[1:])
+        if line.startswith('n'):
+            sockets.add((pid, line[1:]))
+    return sockets
+
+
+def record():
+    try:
+        host = json.loads(PID_FILE.read_text())
+    except FileNotFoundError:
+        return None
+    if type(host['pid']) is not int or host['pid'] < 2:
+        raise RuntimeError('Invalid PID record.')
+    return host
+
+
+def status_payload():
+    request = urllib.request.Request(URL + '/orchestrator/api/dingtalk/status',
+                                     headers={'x-orchestrator-request': '1'})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=2) as response:
+            value = json.load(response)
+        return {key: value[key] for key in ('loggedIn', 'connectionState', 'historyIncomplete', 'reason') if key in value}
+    except (OSError, ValueError):
+        return None
+
+
+def ready(ding):
+    return ding and ding.get('connectionState') == 'connected' and not ding.get('historyIncomplete')
+
+
+def browser_socket(pid):
+    return RUNTIME / f'browser-{pid}.sock'
+
+
+def browser_ready(pid):
+    try:
+        info = browser_socket(pid).lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISSOCK(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.getuid()
+
+
+def status():
+    host = record()
+    if not host or identity(host['pid'], host['command']) != host['identity']:
+        print('Dedicated host is stopped.')
+        return 1
+    if host['command'][1:] != command()[1:]:
+        raise RuntimeError('Recorded host command does not match this profile.')
+    listening = listeners() == {(host['pid'], ADDRESS)}
+    ding = status_payload() if listening else None
+    browser = browser_ready(host['pid'])
+    print(json.dumps({'pid': host['pid'], 'url': URL, 'log': host['log'],
+                      'loopbackListening': listening, 'browserBootstrap': browser,
+                      'dingtalk': ding}, ensure_ascii=False))
+    return 0 if ready(ding) and browser else 1
+
+
+def start():
+    previous = record()
+    if previous and identity(previous['pid'], previous['command']) == previous['identity']:
+        return status()
+    if listeners():
+        raise RuntimeError('The fixed port is in use. No process was stopped.')
+    args = command()
+    if not (ROOT / 'lib/index.js').is_file() or not (ROOT / 'lib/client.js').is_file():
+        raise RuntimeError('Run pnpm build in this worktree before starting.')
+    manifest = json.loads((DSH_HOME / 'profiles' / PROFILE / 'package.json').read_text())
+    if manifest.get('dependencies', {}).get('dsh-superagent') != 'link:' + str(ROOT):
+        raise RuntimeError('The dedicated profile must link to this worktree.')
+    environment = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'USER', 'LOGNAME')
+                   if key in os.environ}
+    environment.update(DSH_HOME=str(DSH_HOME), DSH_TELEMETRY_DISABLED='1')
+    with tempfile.NamedTemporaryFile(prefix='host-', suffix='.log', dir=RUNTIME, delete=False) as log:
+        child = subprocess.Popen(args, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    started = identity(child.pid, args)
+    if started is None:
+        raise RuntimeError(f'Could not identify the launched host. Log: {log.name}')
+    host = {'pid': child.pid, 'identity': started, 'command': args, 'log': log.name}
+    with tempfile.NamedTemporaryFile(mode='w', dir=RUNTIME, delete=False) as entry:
+        json.dump(host, entry)
+    os.replace(entry.name, PID_FILE)
+    deadline = time.monotonic() + 50
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            raise RuntimeError(f'DSH exited {child.returncode}. Log: {log.name}')
+        if browser_ready(child.pid) and listeners() == {(child.pid, ADDRESS)} and ready(status_payload()):
+            return status()
+        time.sleep(0.5)
+    return status()
+
+
+def stop():
+    host = record()
+    pid = host and host['pid']
+    if host and identity(pid, host['command']) == host['identity']:
+        if host['command'][1:] != command()[1:] or listeners() != {(pid, ADDRESS)}:
+            raise RuntimeError('Host command or loopback listener could not be verified. No signal was sent.')
+        if identity(pid, host['command']) != host['identity']:
+            raise RuntimeError('The recorded process changed. No signal was sent.')
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + 15
+        while identity(pid, host['command']) == host['identity']:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Dedicated host did not stop. No forced signal was sent.')
+            time.sleep(0.25)
+    if listeners():
+        raise RuntimeError('The fixed port is still in use. No further signal was sent.')
+    if pid and browser_ready(pid):
+        browser_socket(pid).unlink(missing_ok=True)
+    PID_FILE.unlink(missing_ok=True)
+    print(f'Dedicated host stopped. {ADDRESS} is free.')
+
+
+def open_browser():
+    host = record()
+    if not host or identity(host['pid'], host['command']) != host['identity'] or \
+            host['command'][1:] != command()[1:] or listeners() != {(host['pid'], ADDRESS)} or not browser_ready(host['pid']):
+        raise RuntimeError('Start the dedicated host before opening the panel.')
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(3)
+        client.connect(str(browser_socket(host['pid'])))
+        with client.makefile() as stream:
+            address = stream.readline(1024).strip()
+    parsed = urllib.parse.urlsplit(address)
+    if parsed.scheme != 'http' or parsed.netloc != ADDRESS or parsed.path != '/':
+        raise RuntimeError('DSH returned an unexpected browser address.')
+    source = ('ObjC.import("AppKit");\n'
+              '$.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(' + json.dumps(address) + '));\n')
+    result = subprocess.run(['/usr/bin/osascript', '-l', 'JavaScript', '-'], input=source, text=True,
+                            capture_output=True, timeout=10)
+    if result.returncode or result.stdout.strip() != 'true':
+        raise RuntimeError('macOS did not open the dedicated DSH browser URL.')
+    print('Opened the dedicated DSH host.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open'))
+    action = parser.parse_args().action
+    os.umask(0o077)
+    RUNTIME.mkdir(parents=True, exist_ok=True)
+    if RUNTIME.is_symlink() or stat.S_IMODE(RUNTIME.stat().st_mode) != 0o700 or RUNTIME.stat().st_uid != os.getuid():
+        raise RuntimeError('The runtime directory must be owned by the current user with mode 0700.')
+    with (RUNTIME / 'host.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action in ('stop', 'restart'):
+            stop()
+        if action in ('start', 'restart'):
+            return start()
+        if action == 'open':
+            open_browser()
+        return status() if action == 'status' else 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (KeyError, OSError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

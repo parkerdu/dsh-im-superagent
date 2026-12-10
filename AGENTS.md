@@ -1,0 +1,117 @@
+# 本地真实 DSH 插件运行与同端口重启规范
+
+本工作树以 DingTalk-only 模式运行真实 DeepSeek Harness Web 宿主。固定监听 `127.0.0.1:3082`。在本机打开 <http://127.0.0.1:3082/>，从宿主侧栏进入 **Superagent**，首个 Tab 为 **钉钉消息**。面板没有独立网页路径。新浏览器先运行 `scripts/dsh-im-superagent open` 完成 DSH 登录，浏览器随后回到固定根 URL。
+
+## 专用目录
+
+| 路径 | 用途 |
+| --- | --- |
+| `~/.dsh/data/dsh-im-superagent/state` | `stateDir`，包含 `orchestrator.sqlite` |
+| `~/.dsh/data/dsh-im-superagent/memory` | `memoryDir`，保存实际接收后生成的记忆 |
+| `~/.dsh/data/dsh-im-superagent/runtime` | 运行目录，权限 `0700` |
+| `runtime/dsh-home/profiles/im-superagent/cordis.patch.yml` | 独立 DSH 配置，权限 `0600`。同目录的 `package.json` 将 bundle 链接到本工作树 |
+| `runtime/runtime-host` | 专用 DSH 安装，版本固定为 `0.2.1-alpha.2` |
+| `runtime/host.json`、`runtime/host-*.log` | 实际宿主 PID 记录和每次启动的本机私有日志，权限 `0600` |
+| `~/.dsh/data/dsh-im-superagent/approval-secret` | 操作者审批密钥，权限 `0600`。配置中仅保存其 SHA-256 十六进制摘要 |
+
+`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub、飞书和模型适配器。保留真实 DWS 监听及本地归档。接受真实入站、自动起草和 Markdown 投影是不同的验收项，当前无模型配置只运行前者及无需模型的本地处理。
+
+## 首次配置
+
+在特性工作树根目录执行以下命令。已经存在的专用 profile 和审批密钥应沿用。使用符合 `package.json` 要求的 Node.js、pnpm，以及已登录的本机 `dws`。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+(
+  set -eu
+  umask 077
+  dsh_im_root="$HOME/.dsh/data/dsh-im-superagent"
+  mkdir -p "$dsh_im_root/state" "$dsh_im_root/memory" "$dsh_im_root/runtime/runtime-host"
+  npm install --prefix "$dsh_im_root/runtime/runtime-host" --cache "$dsh_im_root/runtime/npm-cache" \
+    --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.1-alpha.2
+  export DSH_HOME="$dsh_im_root/runtime/dsh-home"
+  export DSH_TELEMETRY_DISABLED=1
+  dsh_im_cli="$dsh_im_root/runtime/runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js"
+  node "$dsh_im_cli" --profile im-superagent --from-default-profile web --dump-config >/dev/null
+  node "$dsh_im_cli" plugin --profile im-superagent add "link:$PWD"
+  python3 - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import stat
+
+root = Path.home() / '.dsh/data/dsh-im-superagent'
+secret = root / 'approval-secret'
+try:
+    fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+except FileExistsError:
+    pass
+else:
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(secrets.token_hex(32) + '\n')
+if secret.is_symlink() or not secret.is_file() or stat.S_IMODE(secret.stat().st_mode) != 0o600:
+    raise SystemExit('Approval secret must be a local regular file with mode 0600.')
+value = secret.read_text().strip()
+if len(value) != 64 or any(ch not in '0123456789abcdefABCDEF' for ch in value):
+    raise SystemExit('Approval secret must encode 32 bytes as hexadecimal.')
+digest = hashlib.sha256(value.encode()).hexdigest()
+cli = shutil.which('dws')
+if not cli:
+    raise SystemExit('Put the local dws on PATH.')
+patch = root / 'runtime/dsh-home/profiles/im-superagent/cordis.patch.yml'
+if [line for line in patch.read_text().splitlines() if line.strip() and not line.startswith('#')] != ['[]']:
+    raise SystemExit('Preserve the existing dedicated profile patch.')
+patch.write_text(f'''- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 3082
+- id: web-runtime
+  config:
+    printUrl: false
+    openBrowser: false
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-pi-ai
+  disabled: true
+- id: dsh-superagent-github
+  disabled: true
+- id: dsh-superagent-feishu
+  disabled: true
+- id: dsh-superagent
+  config:
+    stateDir: {json.dumps(str(root / 'state'))}
+    memoryDir: {json.dumps(str(root / 'memory'))}
+    dingtalkEnabled: true
+    dingtalkCli: {json.dumps(cli)}
+    dingtalkApprovalDigest: "{digest}"
+''')
+patch.chmod(0o600)
+PY
+)
+```
+
+## 启停和只读核验
+
+```sh
+scripts/dsh-im-superagent start
+scripts/dsh-im-superagent status
+scripts/dsh-im-superagent stop
+# 代码或启动入口变更后，用本工作树重新构建并在同一端口和目录重启。
+pnpm check && scripts/dsh-im-superagent restart
+```
+
+命令检查 PID 的进程启动时间、所有者、启动命令和实际监听地址后再发停止信号。端口冲突时保留现有进程。保持同一个 `stateDir` 和 `memoryDir`。首轮持久化验收分别记录停前和重启后的 PID、监听地址、状态和 SQLite `PRAGMA quick_check`，比对 SQLite inode 与记忆目录原有文件。原始宿主日志留在本机。
+
+用 `dws auth status --readonly` 和 `dws profile list` 核对当前登录。处理输出时只保留认证布尔值、退出码和 profile 匹配结果。真实 `all-direct` 和 `at-me` 进程各通过 DWS ready 后，`GET /orchestrator/api/dingtalk/status` 才会进入 `connected`。核对 `historyIncomplete` 和 `reason`，如实报告补历史失败或断流。`GET /orchestrator/api/dingtalk/conversations` 验证本地会话列表，两条 GET 都使用 `X-Orchestrator-Request: 1`。验收记录只保留连接状态、查询窗口和数量。会话为零时单独标明真实入站尚未观察到，也检查是否已有 Markdown。
+
+## 人工解锁与发信
+
+Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环解锁端点的负、正 HTTP 状态和 Cookie 属性布尔值。审批密钥从本机文件读入进程内存，记录不含密钥、Cookie 值、proof 或浏览器登录凭据。
+
+获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。进入 **钉钉消息 → 钉钉账号 → 解锁发送**，在本机面板输入受保护的审批密钥，再核对被授权的收件目标和正文。刷新页面或重启后重新解锁。始终使用同一个 `127.0.0.1:3082` origin。
