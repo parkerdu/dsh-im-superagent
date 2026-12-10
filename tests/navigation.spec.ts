@@ -50,6 +50,18 @@ it('reopens the page this tab showed last, and DingTalk for a route that no long
   sessionStorage.setItem('dsh-superagent/route', '{')
   expect(initialLocation().route).toEqual({ page: 'dingtalk' })
 })
+it('migrates an unversioned active Overview while retaining valid history and the saved Settings group', () => {
+  sessionStorage.setItem('dsh-superagent/route', JSON.stringify({
+    route: { page: 'overview' }, stack: [{ page: 'source' }, { page: 'overview' }], group: 'prompts',
+  }))
+  expect(initialLocation()).toEqual({ route: { page: 'dingtalk' }, stack: [{ page: 'source' }, { page: 'overview' }], group: 'prompts' })
+  expect(parseRoute({ page: 'overview' })).toEqual({ page: 'overview' })
+  remember({ route: { page: 'overview' }, stack: [] })
+  expect(JSON.parse(sessionStorage.getItem('dsh-superagent/route')!)).toEqual({
+    version: 1, route: { page: 'overview' }, stack: [],
+  })
+  expect(initialLocation().route).toEqual({ page: 'overview' })
+})
 it('reads each page a tab remembered with the parameters it takes, and leaves out what it does not know', () => {
   expect(parseRoute({ page: 'trigger', query: { filter: 'nope', trigger: 'e1' } })).toEqual({ page: 'trigger' })
   expect(parseRoute({ page: 'trigger', id: 'github:1', query: { trigger: 'e1', filter: 'recent' } }))

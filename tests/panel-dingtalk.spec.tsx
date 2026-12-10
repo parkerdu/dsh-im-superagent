@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
 import { account, dm, fixture, reply } from './fixtures/dingtalk.ts'
-import { all, at, click, field, find, mount, remount, settle, tab, text, type, usePanel } from './fixtures/panel.tsx'
+import { all, click, field, find, mount, remount, settle, tab, text, type, usePanel } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
 
 usePanel()
@@ -28,17 +28,23 @@ const update = async () => {
 }
 const modalButton = (label: string) => find(label, '[role="dialog"] button')
 
-it('opens DingTalk on a fresh route, keeps Overview second, and restores a saved Overview route', async () => {
+it.each(['fresh', 'legacy Overview'])('opens DingTalk on %s, keeps Overview second, and restores an explicit Overview selection', async initial => {
+  const routeKey = 'dsh-superagent/route'
+  if (initial === 'legacy Overview') sessionStorage.setItem(routeKey, JSON.stringify({ route: { page: 'overview' }, stack: [] }))
   await mount(en)
+  expect(JSON.parse(sessionStorage.getItem(routeKey)!)).toMatchObject({ version: 1, route: { page: 'dingtalk' } })
+  expect(server.requests.some(request => request.path === 'overview')).toBe(false)
   expect(tab('DingTalk').getAttribute('aria-selected')).toBe('true')
   expect(all('[role="tab"]').slice(0, 2).map(element => element.textContent)).toEqual(['DingTalk', 'Overview'])
   expect(all('.dt-page--chat-workspace')).toHaveLength(1)
   await click(tab('Overview'))
   expect(all('.dt-page--chat-workspace')).toHaveLength(0)
-  at({ page: 'overview' })
+  expect(JSON.parse(sessionStorage.getItem(routeKey)!)).toMatchObject({ version: 1, route: { page: 'overview' } })
+  const overviewReads = server.requests.filter(request => request.path === 'overview').length
+  expect(overviewReads).toBeGreaterThan(0)
   await remount(en)
   expect(tab('Overview').getAttribute('aria-selected')).toBe('true')
-  expect(server.requests.some(request => request.path === 'overview')).toBe(true)
+  expect(server.requests.filter(request => request.path === 'overview').length).toBeGreaterThan(overviewReads)
 })
 
 it('uses four independent buttons, sends a plain edited draft and preserves input through a refresh', async () => {
@@ -49,6 +55,10 @@ it('uses four independent buttons, sends a plain edited draft and preserves inpu
   const editor = field<HTMLTextAreaElement>(zh['ding.editText'])
   await type(editor, 'New **plain** text')
   await update()
+  expect(editor.value).toBe('New **plain** text')
+  await click(action(zh.close))
+  expect(text()).toContain(zh['ding.confirmClose'])
+  await click(modalButton(zh.cancel))
   expect(editor.value).toBe('New **plain** text')
   await click(action(zh['ding.revert']))
   expect(editor.value).toBe('Initial review text')
@@ -69,6 +79,9 @@ it('disables sends while offline, prompts for new context, and retries only a de
   await update()
   expect(action(zh['ding.send']).disabled).toBe(true)
   expect(action(zh['ding.correct']).disabled).toBe(false)
+  await click(action(zh['ding.edit']))
+  expect(action(zh['ding.sendEdited']).disabled).toBe(true)
+  await click(action(zh.cancel))
   expect((field<HTMLTextAreaElement>(zh['ding.compose']).closest('form')!.querySelector('[type=submit]') as HTMLButtonElement).disabled).toBe(true)
   f.dws.loggedIn = true
   await vi.waitFor(() => expect(f.service.status().connectionState).toBe('connected'))
@@ -80,6 +93,9 @@ it('disables sends while offline, prompts for new context, and retries only a de
   await click(old.querySelector<HTMLButtonElement>('button.dt-btn-primary')!)
   expect(text()).toContain(zh['ding.confirmStale'])
   expect(f.dws.send).not.toHaveBeenCalled()
+  await click(modalButton(zh.cancel))
+  expect(f.dws.send).not.toHaveBeenCalled()
+  await click(old.querySelector<HTMLButtonElement>('button.dt-btn-primary')!)
   f.dws.send.mockResolvedValueOnce(reply('failed'))
   await click(modalButton(zh.confirm))
   expect(text()).toContain(zh['ding.sendFailed'])

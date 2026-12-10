@@ -47,13 +47,16 @@ export function parseRoute(value: unknown): Route | undefined {
 }
 
 const ROUTE_KEY = 'dsh-superagent/route'
+const ROUTE_VERSION = 1
 export interface Location { route: Route; stack: Route[]; group?: SettingsGroup | undefined }
 export const lastSettingsGroup = ({ route, group }: Location): SettingsGroup => route.page === 'settings' ? route.query.group
   : group ?? 'source'
 export function initialLocation(): Location {
   try {
-    const stored = JSON.parse(sessionStorage.getItem(ROUTE_KEY) ?? 'null') as { route?: unknown; stack?: unknown; group?: unknown } | null
-    const route = parseRoute(stored?.route)
+    const stored = JSON.parse(sessionStorage.getItem(ROUTE_KEY) ?? 'null') as { version?: unknown; route?: unknown; stack?: unknown; group?: unknown } | null
+    const saved = parseRoute(stored?.route)
+    // Before the route format was versioned, the panel saved Overview as its HOME on mount.
+    const route = stored?.version === undefined && saved?.page === 'overview' ? HOME : saved
     const stack = Array.isArray(stored?.stack) ? stored.stack as unknown[] : []
     if (route) return { route, stack: stack.flatMap(item => parseRoute(item) ?? []), group: pick(SETTINGS_GROUPS, stored?.group) }
   } catch (error) {
@@ -63,5 +66,5 @@ export function initialLocation(): Location {
   return { route: HOME, stack: [] }
 }
 export function remember(location: Location): void {
-  try { sessionStorage.setItem(ROUTE_KEY, JSON.stringify(location)) } catch (failure) { void failure /* Route memory is a convenience. */ }
+  try { sessionStorage.setItem(ROUTE_KEY, JSON.stringify({ version: ROUTE_VERSION, ...location })) } catch (failure) { void failure /* Route memory is a convenience. */ }
 }

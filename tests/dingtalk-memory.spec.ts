@@ -78,6 +78,7 @@ it('serializes extraction and commit, runs corrections before queued observation
   const edited = f.draft(group.id)
   await f.service.send(edited.id, { profile: account.profile, revision: edited.revision, text: 'Different reply' })
   f.service.correct(original.id, account.profile, original.revision, 'Prefer the title')
+  expect(f.service.jobsSummary()).toMatchObject({ running: 1, queued: 4 })
   gate.resolve()
   await f.service.idle()
   expect(peak).toBe(1)

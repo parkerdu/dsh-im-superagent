@@ -479,12 +479,13 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-jobs li { display: flex; align-items: center; gap: 4px; padding: 4px 0; border-top: 1px solid var(--ding-line); }
 .ding-jobs li > div { flex: 1; display: grid; }
 @container (width < 1180px) {
-  .ding-inspector { position: absolute; inset: 0 0 28px auto; width: min(360px, 100%); z-index: 4; box-shadow: var(--dsw-elevation-prominent, -8px 0 24px #0002); }
+  .ding-inspector { position: absolute; grid-area: auto; inset: 0 0 28px auto; width: min(360px, 100%); box-sizing: border-box; z-index: 4; box-shadow: var(--dsw-elevation-prominent, -8px 0 24px #0002); }
 }
 @container (width < 768px) {
   .dt-page.dt-page--chat-workspace { padding: 6px; }
   .ding-workspace { grid-template-columns: 38px minmax(0, 1fr); }
   .ding-rail { padding-inline: 0; }
+  .ding-rail-button .ding-counter { inset-inline-end: 0; }
   .ding-conversations, .ding-chat { grid-area: 1 / 2; border-inline-end: 0; }
   .ding-workspace[data-chat=true] .ding-conversations, .ding-no-chat { display: none; }
   .ding-chat-head .ding-back { display: inline-flex; }

@@ -175,6 +175,15 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
     else if (follow.current) feed.scrollTop = feed.scrollHeight
     else setNewBelow(true)
   }, [latestActivity, older])
+  useEffect(() => {
+    const feed = scroller.current
+    if (!feed || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (follow.current) feed.scrollTop = feed.scrollHeight
+    })
+    observer.observe(feed)
+    return () => observer.disconnect()
+  }, [])
   const jump = (target: string, type: 'message' | 'draft') => {
     const node = Array.from(scroller.current?.querySelectorAll<HTMLElement>(`[data-${type}-id]`) ?? [])
       .find(item => item.dataset[type === 'message' ? 'messageId' : 'draftId'] === target)

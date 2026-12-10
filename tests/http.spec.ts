@@ -6,6 +6,9 @@ import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
+import type { MemoryInput } from '../src/dingtalk/memory.ts'
+import type { JobView } from '../src/dingtalk/types.ts'
+import { account, dm, fixture } from './fixtures/dingtalk.ts'
 
 type Handler = (req: unknown, res: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
@@ -95,4 +98,41 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
   expect(await call('PUT', 'settings/executor', { value, revision: 0 })).toEqual({ status: 400,
     body: { error: `Request exceeds ${128 * 1024} bytes` } })
   expect(saves).toEqual([])
+})
+
+it('retries one failed DingTalk memory job through the same-origin API while the following job remains committed', async () => {
+  let attempts = 0
+  const f = await fixture(async (kind, payload) => {
+    if (kind === 'draft') return { text: 'Review text' }
+    const { sourceId } = payload as MemoryInput
+    if (sourceId === 'bad' && ++attempts === 1) throw new Error('Mock extraction failure')
+    return { entries: [{ file: 'notes', key: 'source', text: sourceId }] }
+  })
+  try {
+    const call = serve({ store: f.store, dingtalk: f.service })
+    f.ingest('bad')
+    f.ingest('good')
+    await f.service.idle()
+    const query = new URLSearchParams({ profile: account.profile, conversation: dm.id })
+    const view = () => call('GET', `memory/overview?${query}`)
+    const first = await view()
+    expect(first).toMatchObject({ status: 200, body: { jobs: expect.arrayContaining([
+      expect.objectContaining({ state: 'failed' }), expect.objectContaining({ state: 'committed' }),
+    ]) } })
+    const jobs = first.body.jobs as JobView[]
+    const failed = jobs.find(job => job.state === 'failed')!
+    const committed = jobs.find(job => job.state === 'committed')!
+    const retry = `memory/jobs/${failed.id}/retry`
+    expect(await call('POST', retry, {})).toMatchObject({ status: 400 })
+    expect(await call('POST', retry, { profile: 'corp:other' })).toMatchObject({ status: 409 })
+    expect(await call('POST', retry, { profile: account.profile }, { origin: 'http://example.test' })).toMatchObject({ status: 403 })
+    expect(await call('POST', retry, { profile: account.profile })).toEqual({ status: 200, body: { retried: true } })
+    await f.service.idle()
+    expect((await view()).body.jobs).toEqual(expect.arrayContaining([
+      committed, expect.objectContaining({ id: failed.id, state: 'committed' }),
+    ]))
+    expect(await call('POST', retry, { profile: account.profile })).toMatchObject({ status: 409 })
+    expect(attempts).toBe(2)
+    expect(f.dws.send).not.toHaveBeenCalled()
+  } finally { await f.close() }
 })
