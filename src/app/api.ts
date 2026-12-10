@@ -9,6 +9,8 @@ import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
 
+import type { ChatPage, Conversation, DingTalkStatus, Draft, ManualInput, MemoryView, RevisionInput, SendInput, SendResult } from '../dingtalk/types.ts'
+
 export const TICKET_FILTERS = ['open', 'person', 'working', 'idle', 'ended'] as const
 export const THREAD_FILTERS = ['subscribed', 'evaluating', 'recent', 'all'] as const
 export type TicketFilter = typeof TICKET_FILTERS[number]
@@ -18,6 +20,21 @@ interface Paged { offset?: number; limit?: number }
 type Delivery = 'injected' | 'pending'
 
 export interface Api {
+  'GET dingtalk/status': { response: DingTalkStatus }
+  'POST dingtalk/status/refresh': { response: DingTalkStatus }
+  'GET dingtalk/pending': { response: { count: number } }
+  'GET dingtalk/conversations': { query?: { q?: string }; response: { profile: string; items: Conversation[] } }
+  'GET dingtalk/conversations/:id/messages': { query: { profile: string; before?: number }; response: ChatPage }
+  'POST dingtalk/conversations/:id/mark': { body: { profile: string; pinned?: boolean; read?: boolean }; response: { updated: true } }
+  'POST dingtalk/conversations/:id/send': { body: ManualInput; response: SendResult }
+  'POST dingtalk/drafts/:id/send': { body: SendInput; response: SendResult }
+  'POST dingtalk/drafts/:id/correct': { body: RevisionInput & { correctionFeedback: string }; response: Draft }
+  'POST dingtalk/drafts/:id/dismiss': { body: RevisionInput; response: { revision: number; expiresAt: number } }
+  'POST dingtalk/drafts/:id/restore': { body: RevisionInput; response: Draft }
+  'POST dingtalk/drafts/:id/regenerate': { body: RevisionInput; response: Draft }
+  'GET memory/overview': { query: { profile: string; conversation: string }; response: MemoryView }
+  'GET memory/jobs': { response: { queued: number; running: number; failed: number } }
+  'POST memory/jobs/:id/retry': { body: { profile: string }; response: { retried: true } }
   'GET state': { response: StateView }
   'GET overview': { response: OverviewView }
   'GET search': { query: { q: string }; response: SearchView }

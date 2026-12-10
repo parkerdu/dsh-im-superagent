@@ -1,0 +1,626 @@
+import { createHash } from 'node:crypto'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
+import { incoming, type Connection, type Delivery, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
+import { Memory, priority, type Generate, type MemoryInput } from './memory.ts'
+import type { Account, ChatMessage, ChatPage, Conversation, DingTalkStatus, Draft, JobView, ManualInput, MemoryView,
+  SendInput, SendResult, SendState } from './types.ts'
+
+const OVERLAP = 120_000
+const UNDO = 5000
+const reviewStates = "'pending_review', 'stale_pending', 'send_failed'"
+const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+const textSchema = z.string().max(24_000).refine(value => !!value.trim() && !value.includes('\0'))
+interface SendRow {
+  key: string; profile: string; conversation: string; clientId: string; draftId: string | null
+  text: string; replyTo: string | null; state: SendState; messageId: string | null
+}
+interface DraftRow { value: string; cutoff: number; expired: number | null; previousState: Draft['state'] | null }
+interface JobRow extends JobView { input: string; draftId: string | null }
+
+/** A structured review, connectivity, or missing-record error for the panel. */
+export class DingTalkError extends Error {
+  constructor(readonly status: 400 | 404 | 409 | 503, readonly code: 'missing' | 'conflict' | 'stale' | 'offline' | 'undo_expired') {
+    super(code)
+  }
+}
+const conflict = () => new DingTalkError(409, 'conflict')
+const missing = () => new DingTalkError(404, 'missing')
+
+/** Personal IM archive, review state, and durable jobs. This service has no core reply or outbox dependency. */
+export class DingTalk {
+  private statusValue: DingTalkStatus
+  private readonly lifetime = new AbortController()
+  private watcher?: AbortController
+  private listening?: Promise<void>
+  private stopping?: Promise<void>
+  private memoryRun?: Promise<void>
+  private draftRun?: Promise<void>
+  private readonly sends = new Set<Promise<SendResult>>()
+  private readonly descriptions = new Map<string, { at: number; task: Promise<void> }>()
+  private memory?: Memory
+  private enabled = false
+
+  constructor(private readonly db: DatabaseSync, private readonly atomic: <T>(work: () => T) => T,
+    private readonly dws: Connection | undefined, private readonly generate: Generate, private readonly memoryPath?: string,
+    private readonly now: () => number = Date.now, private readonly reconnectMs = 2000,
+    private readonly report: (error: unknown) => void = () => {}, private readonly selectedProfile?: string, expectedDws = !!dws) {
+    this.statusValue = { loggedIn: false, connectionState: 'disconnected', reason: dws ? 'signed_out' : expectedDws ? 'cli_unavailable' : 'disabled' }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dt_profile (profile TEXT PRIMARY KEY, account TEXT NOT NULL, checkpoint INTEGER, lastEvent INTEGER);
+      CREATE TABLE IF NOT EXISTS dt_active (id INTEGER PRIMARY KEY CHECK(id = 1), profile TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS dt_conversation (
+        profile TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, peerId TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0, readSeq INTEGER NOT NULL DEFAULT 0, members INTEGER, muted INTEGER, PRIMARY KEY(profile, id)
+      );
+      CREATE TABLE IF NOT EXISTS dt_message (
+        seq INTEGER PRIMARY KEY, profile TEXT NOT NULL, id TEXT NOT NULL, conversation TEXT NOT NULL, at INTEGER NOT NULL,
+        own INTEGER NOT NULL, mentioned INTEGER NOT NULL, senderId TEXT NOT NULL, text TEXT NOT NULL,
+        clientId TEXT, value TEXT NOT NULL, raw TEXT, UNIQUE(profile, id), UNIQUE(profile, clientId)
+      );
+      CREATE INDEX IF NOT EXISTS dt_message_chat ON dt_message(profile, conversation, at, seq);
+      CREATE TABLE IF NOT EXISTS dt_thread (profile TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(profile, conversation, id));
+      CREATE TABLE IF NOT EXISTS dt_draft (
+        id TEXT PRIMARY KEY, profile TEXT NOT NULL, conversation TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
+        cutoff INTEGER NOT NULL, expired INTEGER, previousState TEXT, value TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS dt_draft_chat ON dt_draft(profile, conversation, state);
+      CREATE TABLE IF NOT EXISTS dt_send (
+        key TEXT PRIMARY KEY, profile TEXT NOT NULL, conversation TEXT NOT NULL, clientId TEXT NOT NULL, draftId TEXT,
+        text TEXT NOT NULL, replyTo TEXT, state TEXT NOT NULL, messageId TEXT, UNIQUE(profile, clientId)
+      );
+      CREATE INDEX IF NOT EXISTS dt_send_message ON dt_send(profile, messageId);
+      CREATE TABLE IF NOT EXISTS dt_job (
+        seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, profile TEXT NOT NULL, conversation TEXT NOT NULL,
+        kind TEXT NOT NULL, state TEXT NOT NULL, priority INTEGER NOT NULL, at INTEGER NOT NULL,
+        version INTEGER, input TEXT NOT NULL, draftId TEXT
+      );
+      UPDATE dt_job SET state = 'queued' WHERE state = 'running';
+      UPDATE dt_send SET state = 'delivery_unknown' WHERE state = 'sending';
+    `)
+    this.atomic(() => {
+      for (const row of this.rows<DraftRow>("SELECT value, cutoff FROM dt_draft WHERE state = 'sending'")) {
+        this.put({ ...this.draftValue(row), state: 'delivery_unknown' })
+      }
+    })
+    const profile = this.selectedProfile || this.one<{ profile: string }>('SELECT profile FROM dt_active WHERE id = 1')?.profile
+    const saved = profile && this.one<{ account: string; lastEvent: number | null }>('SELECT account, lastEvent FROM dt_profile WHERE profile = ?', profile)
+    if (saved) this.statusValue = { ...this.statusValue, account: JSON.parse(saved.account) as Account, lastEventAt: saved.lastEvent ?? undefined }
+  }
+
+  private rows<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as unknown as T[] }
+  private one<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined }
+  private run(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).run(...args) }
+  private get memories() { return this.memory ??= new Memory(this.memoryPath, this.generate) }
+
+  status() { return this.statusValue }
+  async checkLogin(): Promise<boolean> {
+    if (!this.dws) return false
+    try {
+      const { account, loggedIn } = await this.dws.account()
+      if (this.lifetime.signal.aborted) return false
+      if (account) this.atomic(() => {
+        this.run('INSERT INTO dt_profile(profile, account) VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET account = excluded.account',
+          account.profile, JSON.stringify(account))
+        this.run('INSERT INTO dt_active VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET profile = excluded.profile', account.profile)
+      })
+      const accountChanged = account && this.statusValue.account?.profile !== account.profile
+      const lastEvent = accountChanged ? this.one<{ lastEvent: number | null }>('SELECT lastEvent FROM dt_profile WHERE profile = ?', account.profile)?.lastEvent
+        : this.statusValue.lastEventAt
+      this.statusValue = { account: account ?? this.statusValue.account, loggedIn,
+        connectionState: loggedIn ? 'reconnecting' : 'disconnected', lastEventAt: lastEvent ?? undefined,
+        ...(loggedIn ? {} : { reason: 'signed_out' }) }
+      return loggedIn
+    } catch {
+      this.statusValue = { ...this.statusValue, loggedIn: false, connectionState: 'disconnected', reason: 'cli_unavailable' }
+      return false
+    }
+  }
+
+  start() {
+    if (this.enabled || this.lifetime.signal.aborted) return
+    this.enabled = true
+    this.kick()
+    this.listen(this.statusValue.loggedIn)
+  }
+  refresh() {
+    if (this.enabled && this.dws) {
+      if (this.statusValue.loggedIn) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting' }
+      this.watcher?.abort()
+    }
+    return this.status()
+  }
+  private listen(checked: boolean) {
+    if (!this.dws || this.lifetime.signal.aborted) return
+    this.listening = this.watch(checked).catch(this.report)
+  }
+  private async watch(checked: boolean) {
+    const signal = this.lifetime.signal
+    while (!signal.aborted) {
+      const attempt = this.watcher = new AbortController()
+      const local = AbortSignal.any([signal, attempt.signal])
+      const loggedIn = checked ? this.statusValue.loggedIn : await this.checkLogin()
+      checked = false
+      const account = this.statusValue.account
+      if (loggedIn && account && !local.aborted) await this.connect(account, attempt, local)
+      if (signal.aborted) break
+      await delay(this.reconnectMs, undefined, { signal }).catch(() => {})
+    }
+  }
+  private async connect(account: Account, attempt: AbortController, signal: AbortSignal) {
+    const dws = this.dws!
+    const start = this.now()
+    const previous = this.one<{ checkpoint: number | null }>('SELECT checkpoint FROM dt_profile WHERE profile = ?', account.profile)?.checkpoint
+    if (previous == null) this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', start, account.profile)
+    const ready = new Set<StreamKind>()
+    let fullyReady: () => void = () => {}
+    const both = new Promise<void>(resolve => { fullyReady = resolve })
+    const intake = (item: Incoming) => {
+      if (signal.aborted) return
+      try { this.ingest(account, item) } catch (error) { this.report(error); attempt.abort() }
+    }
+    const streams = (['all-direct', 'at-me'] as const).map(kind =>
+      dws.stream(account, kind, signal, () => {
+        ready.add(kind)
+        if (ready.size === 2) fullyReady()
+      }, raw => {
+        const item = incoming(raw, account, kind)
+        if (item) intake(item)
+      }).finally(() => attempt.abort()))
+    const ended = Promise.allSettled(streams)
+    await Promise.race([both, ended])
+    let caughtUp = false
+    let from = previous == null ? undefined : Math.max(0, previous - OVERLAP)
+    if (!signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'connected', reason: undefined }
+    while (!signal.aborted && !caughtUp) {
+      const checkpoint = this.now()
+      try {
+        while (from !== undefined && from < checkpoint && !signal.aborted) {
+          const until = Math.min(checkpoint, from + 6 * 60 * 60_000)
+          await dws.catchUp(account, this.targets(account.profile), from, until, signal, intake)
+          if (signal.aborted) break
+          this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', until, account.profile)
+          from = until
+        }
+        if (signal.aborted) break
+        caughtUp = true
+        this.run('UPDATE dt_profile SET checkpoint = ? WHERE profile = ?', checkpoint, account.profile)
+        this.statusValue = { ...this.statusValue, reason: undefined }
+      } catch {
+        if (signal.aborted) break
+        this.statusValue = { ...this.statusValue, reason: 'catchup_failed' }
+        await delay(10_000, undefined, { signal }).catch(() => {})
+      }
+    }
+    await ended
+    // Keep the last verified history boundary. A stream can stop reporting before its process exits.
+    if (!this.lifetime.signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting' }
+  }
+
+  private targets(profile: string): HistoryTarget[] {
+    return this.rows<HistoryTarget>('SELECT id, kind, title, peerId FROM dt_conversation WHERE profile = ?', profile).map(row => ({
+      ...row, receipts: this.rows<{ messageId: string }>(`SELECT messageId FROM dt_send WHERE profile=? AND conversation=?
+        AND state='delivery_unknown' AND messageId IS NOT NULL`, profile, row.id).map(send => send.messageId),
+      threads: this.rows<{ id: string }>('SELECT id FROM dt_thread WHERE profile = ? AND conversation = ?', profile, row.id).map(thread => thread.id),
+    }))
+  }
+  private profile(expected?: string) {
+    const active = this.statusValue.account?.profile
+    if (expected !== undefined && expected !== active) throw conflict()
+    return active
+  }
+  private requireProfile(expected: string) {
+    const profile = this.profile(expected)
+    if (!profile) throw missing()
+    return profile
+  }
+  private conversation(profile: string, id: string) {
+    const row = this.one<Conversation>('SELECT id, kind, title, peerId FROM dt_conversation WHERE profile = ? AND id = ?', profile, id)
+    if (!row) throw missing()
+    return row
+  }
+  private draftValue(row: DraftRow): Draft { return JSON.parse(row.value) as Draft }
+  private requireDraft(profile: string, id: string, revision: number) {
+    const row = this.one<DraftRow>('SELECT value, cutoff, expired, previousState FROM dt_draft WHERE profile = ? AND id = ?', profile, id)
+    if (!row) throw missing()
+    const draft = this.draftValue(row)
+    if (draft.revision !== revision) throw conflict()
+    return { draft, row }
+  }
+  private put(draft: Draft) {
+    this.run('UPDATE dt_draft SET value = ?, state = ?, at = ? WHERE id = ?', JSON.stringify(draft), draft.state, draft.at, draft.id)
+  }
+  private message(profile: string, id: string): ChatMessage | undefined {
+    const row = this.one<{ value: string }>('SELECT value FROM dt_message WHERE profile = ? AND id = ?', profile, id)
+    return row && JSON.parse(row.value) as ChatMessage
+  }
+  private persistMessage(profile: string, message: ChatMessage, raw?: unknown) {
+    return this.run(`INSERT INTO dt_message(profile,id,conversation,at,own,mentioned,senderId,text,clientId,value,raw)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, profile, message.id, message.conversation, message.at, Number(message.own),
+    Number(message.mentioned), message.senderId, message.text, message.clientMsgId ?? null, JSON.stringify(message), raw === undefined ? null : JSON.stringify(raw))
+  }
+
+  ingest(account: Account, item: Incoming): void {
+    const { profile } = account
+    const { conversation, message, raw } = item
+    this.atomic(() => {
+      const sent = this.one<SendRow>(`SELECT * FROM dt_send WHERE profile = ? AND conversation = ?
+        AND (clientId = ? OR key = ? OR messageId = ?) LIMIT 1`,
+      profile, conversation.id, message.clientMsgId ?? null, message.clientMsgId ?? null, message.id)
+      if (sent) {
+        if (sent.state !== 'sent') this.delivered(account, sent, message.id, message.at, raw)
+        return
+      }
+      if (conversation.kind === 'group' && !message.mentioned && !message.own) return
+      if (message.threadId) this.run('INSERT OR IGNORE INTO dt_thread VALUES (?, ?, ?)', profile, conversation.id, message.threadId)
+      if (message.own) return
+      this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId) VALUES(?,?,?,?,?)
+        ON CONFLICT(profile,id) DO UPDATE SET title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END`,
+      profile, conversation.id, conversation.kind, conversation.title, conversation.peerId ?? null)
+      const inserted = this.persistMessage(profile, message, raw)
+      if (!inserted.changes) return
+      const sequence = Number(inserted.lastInsertRowid)
+      this.run('UPDATE dt_profile SET lastEvent = MAX(COALESCE(lastEvent, 0), ?) WHERE profile = ?', this.now(), profile)
+      if (this.statusValue.account?.profile === profile) this.statusValue = { ...this.statusValue, lastEventAt: this.now() }
+      for (const row of this.rows<DraftRow>(`SELECT value, cutoff FROM dt_draft WHERE profile = ? AND conversation = ? AND state IN (${reviewStates})`, profile, conversation.id)) {
+        const draft = this.draftValue(row)
+        if (sequence > row.cutoff && message.at >= (this.message(profile, draft.replyTo)?.at ?? 0)) {
+          this.put({ ...draft, state: draft.state === 'send_failed' ? draft.state : 'stale_pending', staleNewMsgCount: draft.staleNewMsgCount + 1 })
+        }
+      }
+      this.enqueue('observation', profile, message, conversation, 0)
+      const draft: Draft = { id: hash(profile, message.id), conversation: conversation.id, replyTo: message.id, revision: 1, state: 'generating',
+        text: '', originalText: '', at: message.at, staleNewMsgCount: 0 }
+      this.run('INSERT INTO dt_draft(id,profile,conversation,state,at,cutoff,value) VALUES(?,?,?,?,?,?,?)',
+        draft.id, profile, conversation.id, draft.state, draft.at, sequence, JSON.stringify(draft))
+    })
+    this.kick()
+    if (conversation.kind === 'group' && !message.own && this.message(profile, message.id)) this.describe(account, conversation)
+  }
+
+  private describe(account: Account, conversation: Incoming['conversation']) {
+    const dws = this.dws
+    if (!dws?.describe || this.lifetime.signal.aborted) return
+    const key = JSON.stringify([account.profile, conversation.id])
+    if (this.now() - (this.descriptions.get(key)?.at ?? -Infinity) < 600_000) return
+    const task = dws.describe(account, conversation, this.lifetime.signal).then(details => {
+      if (this.lifetime.signal.aborted) return
+      this.run('UPDATE dt_conversation SET title=?,members=?,muted=? WHERE profile=? AND id=?',
+        details.title === conversation.id ? this.conversation(account.profile, conversation.id).title : details.title,
+        details.members ?? null, details.muted === undefined ? null : Number(details.muted), account.profile, conversation.id)
+    }).catch(() => { /* The archived conversation remains usable while metadata is unavailable. */ })
+    this.descriptions.set(key, { at: this.now(), task })
+  }
+
+  private context(profile: string, conversation: string) {
+    const rows = this.rows<{ value: string }>('SELECT value FROM dt_message WHERE profile = ? AND conversation = ? ORDER BY at DESC, seq DESC LIMIT 24', profile, conversation)
+    let left = 12_000
+    return rows.map(row => {
+      const { id, at, sender, senderId, text, own } = JSON.parse(row.value) as ChatMessage
+      const cut = text.slice(0, Math.min(left, 2500))
+      left -= cut.length
+      return { id, at, sender, senderId, text: cut, own }
+    }).reverse()
+  }
+  private participants(profile: string, conversation: string) {
+    return this.rows<{ senderId: string }>(`SELECT DISTINCT senderId FROM dt_message WHERE profile = ? AND conversation = ? AND own = 0`, profile, conversation)
+      .map(row => row.senderId)
+  }
+  private enqueue(kind: MemoryInput['kind'], profile: string, message: ChatMessage, peer: Pick<Conversation, 'id' | 'kind' | 'title'>,
+    revision: number, details: Pick<MemoryInput, 'originalDraft' | 'correctionFeedback' | 'editedText'> = {}, draftId?: string) {
+    const id = hash(kind, profile, draftId ?? message.id, String(revision))
+    const input: MemoryInput = { kind, account: profile, conversation: peer.id, participants: this.participants(profile, peer.id),
+      sourceId: message.id, sourceAt: kind === 'observation' ? message.at : this.now(), revision,
+      peerInfo: { id: message.senderId, name: message.sender, kind: peer.kind },
+      conversationContext: this.context(profile, peer.id), ...details }
+    this.run(`INSERT OR IGNORE INTO dt_job(id,profile,conversation,kind,state,priority,at,input,draftId)
+      VALUES(?,?,?,?,'queued',?,?,?,?)`, id, profile, peer.id, kind, priority[kind], this.now(), JSON.stringify(input), draftId ?? null)
+    return id
+  }
+
+  pending() {
+    const profile = this.profile()
+    const count = profile ? this.one<{ count: number }>(`SELECT COUNT(*) AS count FROM dt_draft WHERE profile = ? AND state IN (${reviewStates})`, profile)?.count ?? 0 : 0
+    return { count }
+  }
+  conversations(search = '') {
+    const profile = this.profile()
+    if (!profile) return { profile: '', items: [] as Conversation[] }
+    const query = search.trim().slice(0, 200)
+    const rows = this.rows<Conversation & { mention: number; pin: number; mutedFlag: number | null; memberCount: number | null }>(`
+      SELECT c.id,c.kind,c.title,c.peerId,c.pinned AS pin,c.muted AS mutedFlag,c.members AS memberCount,
+        (SELECT COUNT(*) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.own=0 AND m.seq>c.readSeq) AS unreadCount,
+        (SELECT COUNT(*) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})) AS pendingDraftCount,
+        EXISTS(SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.mentioned=1 AND m.seq>c.readSeq) AS mention,
+        MAX(COALESCE((SELECT MAX(at) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id),0),
+          COALESCE((SELECT MAX(at) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})),0)) AS updatedAt,
+        COALESCE((SELECT json_extract(value, '$.text') FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates}) ORDER BY at DESC LIMIT 1),
+          (SELECT text FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id ORDER BY at DESC, seq DESC LIMIT 1),'') AS preview
+      FROM dt_conversation c WHERE c.profile=? AND (?='' OR instr(lower(c.title), lower(?))>0 OR EXISTS
+        (SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND instr(lower(m.text),lower(?))>0))
+      ORDER BY pin DESC,updatedAt DESC,c.id`, profile, query, query, query)
+    return { profile, items: rows.map(({ pin, mention, mutedFlag, memberCount, ...row }) => ({
+      ...row, pinned: !!pin, hasMentionMe: !!mention,
+      ...(mutedFlag === null ? {} : { muted: !!mutedFlag }), ...(memberCount === null ? {} : { members: memberCount }),
+    })) }
+  }
+  mark(id: string, profile: string, pinned?: boolean, read = true) {
+    this.requireProfile(profile)
+    this.conversation(profile, id)
+    if (read) this.run(`UPDATE dt_conversation SET readSeq = COALESCE((SELECT MAX(seq) FROM dt_message WHERE profile = ? AND conversation = ?),0)
+      WHERE profile = ? AND id = ?`, profile, id, profile, id)
+    if (pinned !== undefined) this.run('UPDATE dt_conversation SET pinned = ? WHERE profile = ? AND id = ?', Number(pinned), profile, id)
+    return { updated: true as const }
+  }
+  messages(id: string, expected: string, before?: number): ChatPage {
+    const profile = this.requireProfile(expected)
+    this.conversation(profile, id)
+    const page = this.rows<{ seq: number; value: string }>(`SELECT seq,value FROM dt_message WHERE profile = ? AND conversation = ?
+      AND (? IS NULL OR (at, seq) < (SELECT at,seq FROM dt_message WHERE profile = ? AND conversation = ? AND seq = ?))
+      ORDER BY at DESC,seq DESC LIMIT 61`, profile, id, before ?? null, profile, id, before ?? null)
+    const drafts = before === undefined ? this.rows<DraftRow>(`SELECT value, cutoff FROM dt_draft WHERE profile = ? AND conversation = ?
+      AND state NOT IN ('sent','dismissed') ORDER BY at`, profile, id).map(row => this.draftValue(row)) : []
+    const manualSends = before === undefined ? this.rows<{ clientMsgId: string; state: SendState }>(
+      "SELECT clientId AS clientMsgId,state FROM dt_send WHERE profile = ? AND conversation = ? AND draftId IS NULL AND state != 'sent'", profile, id) : []
+    return { profile, conversation: id, messages: page.slice(0, 60).reverse().map(row => JSON.parse(row.value) as ChatMessage), drafts,
+      earlierCursor: page.length > 60 ? page[59]!.seq : null, manualSends }
+  }
+
+  private readyAccount(expected: string) {
+    this.requireProfile(expected)
+    if (!this.dws || this.statusValue.connectionState !== 'connected') throw new DingTalkError(503, 'offline')
+    return this.statusValue.account!
+  }
+  send(id: string, input: SendInput) {
+    const account = this.readyAccount(input.profile)
+    const row = this.atomic(() => {
+      const { draft, row: stored } = this.requireDraft(account.profile, id, input.revision)
+      if (draft.state !== 'pending_review' && draft.state !== 'stale_pending' && draft.state !== 'send_failed') throw conflict()
+      const staleNewMsgCount = this.newer(account.profile, draft.conversation, stored.cutoff, this.message(account.profile, draft.replyTo)?.at)
+      if ((draft.staleNewMsgCount || staleNewMsgCount) && !input.forceSendIfStale) throw new DingTalkError(409, 'stale')
+      const text = textSchema.parse(input.text ?? draft.submittedText ?? draft.text)
+      const key = hash('draft-send', account.profile, draft.id, String(draft.revision), text)
+      const row = this.claimSend({ key, profile: account.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo: draft.replyTo })
+      this.put({ ...draft, staleNewMsgCount, submittedText: text, state: 'sending' })
+      return row
+    })
+    return this.deliver(account, row)
+  }
+  manual(id: string, input: ManualInput) {
+    const account = this.readyAccount(input.profile)
+    const text = textSchema.parse(input.text)
+    const row = this.atomic(() => {
+      this.conversation(account.profile, id)
+      if (input.replyToMsgId && this.message(account.profile, input.replyToMsgId)?.conversation !== id) throw missing()
+      const key = hash('manual-send', account.profile, input.clientMsgId)
+      const prior = this.one<SendRow>('SELECT * FROM dt_send WHERE key = ?', key)
+      if (prior && (prior.text !== input.text || prior.conversation !== id || prior.replyTo !== (input.replyToMsgId ?? null))) throw conflict()
+      if (prior && prior.state !== 'send_failed') return prior
+      const unresolved = this.one<SendRow>(`SELECT * FROM dt_send WHERE profile=? AND conversation=? AND draftId IS NULL
+        AND text=? AND replyTo IS ? AND state='delivery_unknown' LIMIT 1`, account.profile, id, text, input.replyToMsgId ?? null)
+      if (unresolved) return unresolved
+      return this.claimSend({ key, profile: account.profile, conversation: id, clientId: input.clientMsgId,
+        draftId: null, text, replyTo: input.replyToMsgId ?? null })
+    })
+    // A repeated request can observe the original claim, but only its owner starts the subprocess.
+    return 'claimed' in row ? this.deliver(account, row) : Promise.resolve({ state: row.state })
+  }
+  private claimSend(input: Omit<SendRow, 'state' | 'messageId'>): SendRow & { claimed: true } {
+    const { key, profile, conversation, clientId, draftId, text, replyTo } = input
+    const result = this.run(`INSERT INTO dt_send VALUES(?,?,?,?,?,?,?,'sending',NULL) ON CONFLICT(key) DO UPDATE
+      SET state = 'sending', messageId = NULL WHERE state = 'send_failed'`, key, profile, conversation, clientId, draftId, text, replyTo)
+    if (!result.changes) throw conflict()
+    return { ...input, state: 'sending', messageId: null, claimed: true }
+  }
+  private deliver(account: Account, row: SendRow) {
+    const task = this.submit(account, row).finally(() => { this.sends.delete(task); this.kick() })
+    this.sends.add(task)
+    return task
+  }
+  private async submit(account: Account, row: SendRow): Promise<SendResult> {
+    const target = this.conversation(row.profile, row.conversation)
+    let result: Delivery
+    try { result = await this.dws!.send(account, target, row.text, row.key, row.replyTo ?? undefined) }
+    catch { result = { state: 'unknown' } }
+    return this.atomic(() => {
+      const saved = this.one<SendRow>('SELECT * FROM dt_send WHERE key = ?', row.key)!
+      if (saved.state === 'sent') return { state: 'sent' }
+      if (result.state === 'delivered') {
+        this.delivered(account, row, result.id, this.now())
+        return { state: 'sent' }
+      }
+      const state = result.state === 'failed' ? 'send_failed' : 'delivery_unknown'
+      this.run('UPDATE dt_send SET state=?,messageId=? WHERE key=?', state, result.id ?? null, row.key)
+      if (row.draftId) {
+        const stored = this.one<DraftRow>('SELECT value, cutoff FROM dt_draft WHERE id=?', row.draftId)
+        if (stored) {
+          const draft = this.draftValue(stored)
+          this.put({ ...draft, state, staleNewMsgCount: this.newer(row.profile, row.conversation, stored.cutoff,
+            this.message(row.profile, draft.replyTo)?.at) })
+        }
+      }
+      return { state }
+    })
+  }
+  private delivered(account: Account, row: SendRow, id: string, at: number, raw?: unknown) {
+    const stored = row.draftId && this.one<DraftRow>('SELECT value, cutoff FROM dt_draft WHERE id=?', row.draftId)
+    const draft = stored ? this.draftValue(stored) : undefined
+    const edited = !!draft && draft.originalText !== row.text
+    this.run("UPDATE dt_send SET state='sent',messageId=? WHERE key=?", id, row.key)
+    this.persistMessage(row.profile, {
+      id, conversation: row.conversation, clientMsgId: row.clientId, sender: account.name,
+      senderId: account.openId ?? account.userId, at, text: row.text, own: true, mentioned: false,
+      ...(row.replyTo ? { replyTo: row.replyTo } : {}), ...(draft ? { draftId: draft.id, edited } : {}),
+    }, raw)
+    if (draft) {
+      const peer = this.conversation(row.profile, row.conversation)
+      const source = this.message(row.profile, draft.replyTo)
+      const jobId = edited && source ? this.enqueue('edited', row.profile, source, peer, draft.revision,
+        { originalDraft: draft.originalText, editedText: row.text }, draft.id) : draft.jobId
+      this.put({ ...draft, state: 'sent', jobId })
+    }
+  }
+
+  correct(id: string, expected: string, revision: number, feedback: string) {
+    const profile = this.requireProfile(expected)
+    const result = this.atomic(() => {
+      const { draft } = this.requireDraft(profile, id, revision)
+      if (!['pending_review', 'stale_pending', 'send_failed'].includes(draft.state)) throw conflict()
+      const source = this.message(profile, draft.replyTo)!
+      const jobId = this.enqueue('correction', profile, source, this.conversation(profile, draft.conversation),
+        revision, { originalDraft: draft.originalText, correctionFeedback: textSchema.parse(feedback) }, draft.id)
+      const updated: Draft = { ...draft, state: 'regenerating', jobId }
+      this.put(updated)
+      return updated
+    })
+    this.kick()
+    return result
+  }
+  dismiss(id: string, expected: string, revision: number) {
+    const profile = this.requireProfile(expected)
+    return this.atomic(() => {
+      const { draft } = this.requireDraft(profile, id, revision)
+      if (!['pending_review', 'stale_pending', 'send_failed', 'generation_failed', 'generating', 'regenerating'].includes(draft.state)) throw conflict()
+      const expiresAt = this.now() + UNDO
+      const updated: Draft = { ...draft, revision: revision + 1, state: 'dismissed' }
+      this.put(updated)
+      this.run('UPDATE dt_draft SET expired=?, previousState=? WHERE id=?', expiresAt, draft.state, id)
+      return { revision: updated.revision, expiresAt }
+    })
+  }
+  restore(id: string, expected: string, revision: number) {
+    const profile = this.requireProfile(expected)
+    const result = this.atomic(() => {
+      const { draft, row } = this.requireDraft(profile, id, revision)
+      if (draft.state !== 'dismissed') throw conflict()
+      if (row.expired === null || this.now() >= row.expired) throw new DingTalkError(409, 'undo_expired')
+      const source = this.message(profile, draft.replyTo)
+      const newer = this.newer(profile, draft.conversation, row.cutoff, source?.at ?? 0)
+      const state = row.previousState === 'pending_review' && newer ? 'stale_pending' : row.previousState ?? 'pending_review'
+      const updated: Draft = { ...draft, state, staleNewMsgCount: newer, revision: revision + 1 }
+      this.run('UPDATE dt_draft SET expired=NULL,previousState=NULL WHERE id=?', id)
+      this.put(updated)
+      return updated
+    })
+    this.kick()
+    return result
+  }
+  regenerate(id: string, expected: string, revision: number) {
+    const profile = this.requireProfile(expected)
+    const result = this.atomic(() => {
+      const { draft } = this.requireDraft(profile, id, revision)
+      if (!['pending_review', 'stale_pending', 'generation_failed', 'send_failed'].includes(draft.state)) throw conflict()
+      const updated: Draft = { ...draft, state: 'generating', submittedText: undefined, revision: revision + 1 }
+      this.put(updated)
+      return updated
+    })
+    this.kick()
+    return result
+  }
+
+  memoryView(id: string, expected: string): MemoryView {
+    const profile = this.requireProfile(expected)
+    this.conversation(profile, id)
+    const memory = this.memories
+    return { ...memory.snapshot({ account: profile, conversation: id, participants: this.participants(profile, id) }, 48_000),
+      baseDir: memory.root, jobs: this.rows<JobView>(`SELECT id,kind,state,at,version FROM dt_job WHERE profile=? AND conversation=?
+        ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, priority DESC, seq DESC LIMIT 50`, profile, id) }
+  }
+  jobsSummary() {
+    const profile = this.profile()
+    const counts = profile ? this.rows<{ state: string; count: number }>(
+      "SELECT state,COUNT(*) AS count FROM dt_job WHERE profile=? AND state!='committed' GROUP BY state", profile) : []
+    return { queued: counts.find(row => row.state === 'queued')?.count ?? 0,
+      running: counts.find(row => row.state === 'running')?.count ?? 0, failed: counts.find(row => row.state === 'failed')?.count ?? 0 }
+  }
+  retry(id: string, expected: string) {
+    const profile = this.requireProfile(expected)
+    if (!this.run("UPDATE dt_job SET state='queued' WHERE id=? AND profile=? AND state='failed'", id, profile).changes) throw conflict()
+    this.kick()
+    return { retried: true as const }
+  }
+  private kick() {
+    if (!this.enabled || this.lifetime.signal.aborted) return
+    if (!this.memoryRun) this.memoryRun = Promise.resolve().then(() => this.drainMemory()).catch(this.report)
+      .finally(() => { this.memoryRun = undefined; this.kickDraft() })
+    this.kickDraft()
+  }
+  private kickDraft() {
+    if (!this.enabled || this.lifetime.signal.aborted || this.draftRun) return
+    this.draftRun = Promise.resolve().then(() => this.drainDrafts()).catch(this.report).finally(() => { this.draftRun = undefined })
+  }
+  private async drainMemory() {
+    while (!this.lifetime.signal.aborted) {
+      const job = this.one<JobRow>("SELECT * FROM dt_job WHERE state='queued' ORDER BY priority DESC,seq LIMIT 1")
+      if (!job) return
+      this.run("UPDATE dt_job SET state='running' WHERE id=?", job.id)
+      try {
+        const version = await this.memories.apply(job.id, JSON.parse(job.input) as MemoryInput, this.lifetime.signal)
+        this.run("UPDATE dt_job SET state='committed',version=? WHERE id=?", version, job.id)
+        this.kickDraft()
+      } catch (error) {
+        this.run('UPDATE dt_job SET state=? WHERE id=?', this.lifetime.signal.aborted ? 'queued' : 'failed', job.id)
+        // Chat/model payloads and validator values stay out of the host log.
+        if (!this.lifetime.signal.aborted) this.report(new Error('DingTalk memory job failed'))
+      }
+    }
+  }
+  private newer(profile: string, id: string, cutoff: number, at = 0) {
+    return this.one<{ count: number }>('SELECT COUNT(*) AS count FROM dt_message WHERE profile=? AND conversation=? AND own=0 AND seq>? AND at>=?', profile, id, cutoff, at)?.count ?? 0
+  }
+  private async drainDrafts() {
+    while (!this.lifetime.signal.aborted) {
+      const row = this.one<DraftRow & { profile: string; correction: string | null }>(`
+        SELECT d.value,d.profile,d.cutoff,j.input AS correction FROM dt_draft d
+        LEFT JOIN dt_job j ON j.id=json_extract(d.value,'$.jobId')
+        WHERE d.state='generating' OR (d.state='regenerating' AND j.state='committed') ORDER BY d.state DESC,d.at LIMIT 1`)
+      if (!row) return
+      const draft = this.draftValue(row)
+      const source = this.message(row.profile, draft.replyTo)
+      const context = this.context(row.profile, draft.conversation)
+      const participant = this.participants(row.profile, draft.conversation)
+      const cutoff = this.one<{ seq: number }>('SELECT COALESCE(MAX(seq),0) AS seq FROM dt_message WHERE profile=? AND conversation=?', row.profile, draft.conversation)?.seq ?? row.cutoff
+      const correction = row.correction ? (JSON.parse(row.correction) as MemoryInput).correctionFeedback : undefined
+      try {
+        const scope = { account: row.profile, conversation: draft.conversation, participants: participant }
+        const snapshot = this.snapshotForDraft(scope, row.correction !== null)
+        const text = z.object({ text: textSchema }).strict().parse(await this.generate('draft', {
+          source, context, memory: snapshot, ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}),
+        }, this.lifetime.signal)).text
+        if (this.lifetime.signal.aborted) return
+        this.atomic(() => {
+          const current = this.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
+          if (!current || this.draftValue(current).revision !== draft.revision || this.draftValue(current).state !== draft.state) return
+          const staleNewMsgCount = this.newer(row.profile, draft.conversation, cutoff, source?.at)
+          const memorySources = [snapshot.memoryMd ? 'memory.md' : '', snapshot.peopleMd ? 'people.md' : '', ...snapshot.notes.map(note => note.path)].filter(Boolean)
+          this.put({ ...draft, at: this.now(), state: staleNewMsgCount ? 'stale_pending' : 'pending_review', staleNewMsgCount,
+            revision: draft.state === 'regenerating' ? draft.revision + 1 : draft.revision, text, originalText: text, submittedText: undefined,
+            memory: { version: snapshot.version, sources: memorySources, sourceIds: snapshot.sourceIds } })
+          this.run('UPDATE dt_draft SET cutoff=? WHERE id=?', cutoff, draft.id)
+        })
+      } catch {
+        if (this.lifetime.signal.aborted) return
+        const current = this.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
+        if (current && this.draftValue(current).revision === draft.revision && this.draftValue(current).state === draft.state) {
+          this.put({ ...draft, state: 'generation_failed' })
+        }
+      }
+    }
+  }
+  private snapshotForDraft(scope: Parameters<Memory['snapshot']>[0], requireCommitted: boolean) {
+    try { return this.memories.snapshot(scope, 9000) }
+    catch (error) {
+      if (requireCommitted) throw error
+      return { version: 0, memoryMd: '', peopleMd: '', notes: [], sourceIds: [] }
+    }
+  }
+  async idle() { await Promise.allSettled([this.memoryRun, this.draftRun]); await this.draftRun }
+  stop() { return this.stopping ??= this.shutdown() }
+  private async shutdown() {
+    this.enabled = false
+    this.lifetime.abort()
+    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
+    this.memory?.close()
+  }
+}

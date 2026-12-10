@@ -1,0 +1,349 @@
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { z } from 'zod'
+import type { Account, ChatMessage, Conversation } from './types.ts'
+
+export type StreamKind = 'all-direct' | 'at-me'
+export type Delivery = { state: 'delivered'; id: string } | { state: 'failed' | 'unknown'; id?: string }
+type Target = Pick<Conversation, 'id' | 'kind' | 'peerId'>
+export interface HistoryTarget extends Target { title: string; threads: string[]; receipts?: string[] }
+export interface Incoming {
+  conversation: Pick<Conversation, 'id' | 'kind' | 'title' | 'peerId'>
+  message: ChatMessage
+  raw: unknown
+}
+export interface Connection {
+  account(): Promise<{ account?: Account; loggedIn: boolean }>
+  stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void): Promise<void>
+  catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, event: (item: Incoming) => void): Promise<void>
+  describe?(account: Account, target: Target, signal: AbortSignal): Promise<{ title: string; members?: number; muted?: boolean }>
+  send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery>
+}
+
+function processFor(cli: string, args: string[], cwd: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const child = spawn(cli, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  let error: Error | undefined
+  let force: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    child.stdin.destroy()
+    child.kill('SIGTERM')
+    force = setTimeout(() => child.kill('SIGKILL'), 2000)
+    force.unref()
+  }
+  child.stdin.on('error', () => { /* The exit and receipt decide delivery when the child closes its input. */ })
+  child.on('error', cause => { error = cause })
+  const done = new Promise<{ code: number | null; error?: Error }>(resolve => child.once('close', code => {
+    clearTimeout(force)
+    signal.removeEventListener('abort', stop)
+    resolve({ code, error })
+  }))
+  signal.addEventListener('abort', stop, { once: true })
+  return { child, done, stop }
+}
+
+const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
+  ? value as Record<string, unknown> : {}
+const str = (...values: unknown[]): string => values.find(value => typeof value === 'string' && value.length > 0) as string ?? ''
+const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
+const iso = (time: number) => new Date(time).toISOString()
+const seconds = (time: number) => iso(Math.floor(time / 1000) * 1000).replace('.000Z', 'Z')
+const parse = (value: string): unknown => { try { return JSON.parse(value) } catch { return undefined } }
+const unwrap = (value: unknown) => {
+  const row = record(value)
+  return row.data && !Array.isArray(row.data) ? record(row.data) : row
+}
+function timestamp(...values: unknown[]): number {
+  for (const value of values) {
+    if (typeof value !== 'string' && typeof value !== 'number' || value === '') continue
+    const number = Number(value)
+    const text = String(value)
+    const time = Number.isFinite(number) ? number < 1e11 ? number * 1000 : number
+      : Date.parse(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(text) ? text.replace(' ', 'T') + '+08:00' : text)
+    if (Number.isFinite(time) && time > 0 && time < 8.64e15) return time
+  }
+  return 0
+}
+
+const profileSchema = z.string().regex(/^[^:\s,]+:[^:\s,]+$/)
+const profiles = z.object({ currentProfile: profileSchema.optional(), profiles: z.array(z.object({
+  profile: profileSchema.optional(), corpId: z.string().optional(), userId: z.string(), userName: z.string().optional(),
+  corpName: z.string().optional(), isCurrent: z.boolean().optional(), openDingTalkId: z.string().optional(),
+})) })
+
+const directEvent = 'user_im_message_receive_o2o_all'
+const mentionEvent = 'user_im_message_receive_at'
+
+export function incoming(value: unknown, account: Account, scope: StreamKind | HistoryTarget, verifiedMention = false): Incoming | undefined {
+  const row = record(value)
+  const realtime = typeof scope === 'string'
+  const kind = realtime ? scope === 'all-direct' ? 'dm' : 'group' : scope.kind
+  if (realtime && row.type !== (scope === 'all-direct' ? directEvent : mentionEvent)) return
+  const type = String(row.conversationType ?? row.chatType ?? row.conversation_type ?? '').toLowerCase()
+  const senderType = str(row.senderType, row.sender_type, record(row.sender).type).toLowerCase()
+  if (['bot', 'robot', 'system'].includes(senderType)) return
+  if (kind === 'dm' && ['group', '2'].includes(type) || kind === 'group' && (row.singleChat === true || ['dm', 'direct', 'single', '1'].includes(type))) return
+  const sender = record(row.sender)
+  const senderId = str(row.sender_open_dingtalk_id, row.senderOpenDingTalkId, row.senderOpenDingtalkId, row.senderOpenId,
+    sender.openDingTalkId, sender.openDingtalkId, row.senderId)
+  const senderUserId = str(row.senderUserId, row.sender_user_id, sender.userId)
+  const id = str(row.message_id, row.openMessageId, row.openMsgId, row.messageId)
+  const conversationId = str(row.conversation_id, row.openConversationId, row.openconversation_id, row.conversationId, realtime ? undefined : scope.id)
+  if (!id || !conversationId || !senderId || (!realtime && conversationId !== scope.id)) return
+  const clientMsgId = str(row.clientMsgId, row.client_msg_id, row.idempotencyKey, row.uuid)
+  const matchedReceipt = !realtime && scope.receipts?.includes(id)
+  const own = matchedReceipt || row.isSelfLoop === true || row.is_self_loop === true || row.isSelf === true || row.isSender === true ||
+    senderId === account.openId || senderId === account.userId || senderUserId === account.userId
+  if (!realtime && kind === 'dm' && !own && !clientMsgId && (scope.peerId ? senderId !== scope.peerId
+    : !account.openId && !senderUserId)) return
+  const body = record(row.content)
+  const nestedBody = typeof row.content === 'string' ? record(parse(row.content)) : body
+  const mentionedIds = [row.atOpenDingTalkIds, row.atOpendingtalkIds, row.at_open_dingtalk_ids, row.atUserIds, row.at_users,
+    row.atUsers, nestedBody.atOpenDingTalkIds, nestedBody.atOpendingtalkIds, nestedBody.atUserIds,
+    row.atUsersInfo, row.atUserList].flatMap(list)
+    .map(person => typeof person === 'string' ? person : str(record(person).openDingTalkId, record(person).userId))
+  const mentioned = kind === 'group' && (realtime || verifiedMention || row.isAtMe === true || row.atMe === true || row.is_at_me === true ||
+    mentionedIds.includes(account.userId) || (!!account.openId && mentionedIds.includes(account.openId)))
+  // Own traffic is only used to reconcile local durable sends. Group history needs positive proof of a personal mention.
+  if (kind === 'group' && !mentioned && !own && !clientMsgId) return
+  const at = timestamp(row.create_time, row.createTime, row.createdAt, row.event_time, row.timestamp, row.time, row.sendTime)
+  if (!at) return
+  const name = str(row.sender, row.senderNick, row.senderName, sender.name, sender.nick, senderId)
+  const title = kind === 'dm' ? str(!realtime && scope.title !== scope.id ? scope.title : undefined, name)
+    : str(row.conversationTitle, row.conversation_title, row.conversationName, row.chatName, realtime ? undefined : scope.title, conversationId)
+  const quoted = record(row.quoted_message ?? row.quotedMessage)
+  const replyTo = str(quoted.message_id, quoted.messageId, quoted.openMessageId, row.referenceOpenMessageId, row.replyTo)
+  const threadId = str(row.threadId, row.thread_id, row.openConvThreadId)
+  return {
+    conversation: { id: conversationId, kind, title, ...(kind === 'dm' ? { peerId: realtime ? senderId : scope.peerId ?? senderId } : {}) },
+    message: { id, conversation: conversationId, sender: name, senderId, at, own, mentioned,
+      text: str(body.text, body.content, row.text, row.content), ...(replyTo ? { replyTo } : {}),
+      ...(threadId ? { threadId } : {}), ...(clientMsgId ? { clientMsgId } : {}) },
+    raw: value,
+  }
+}
+
+/** Runs the DWS read, event stream, and explicitly requested personal send contracts. */
+export class Dws implements Connection {
+  private readonly openIds = new Map<string, string>()
+
+  constructor(private readonly cli: string, private readonly cwd: string, private readonly signal: AbortSignal, private readonly selected?: string) {}
+
+  private async run(args: string[], signal = this.signal, body?: string) {
+    const timed = AbortSignal.any([signal, AbortSignal.timeout(65_000)])
+    const { child, done, stop } = processFor(this.cli, args, this.cwd, timed)
+    const chunks: Buffer[] = [], errors: Buffer[] = []
+    let bytes = 0, errorBytes = 0, truncated = false
+    child.stdout.on('data', (part: Buffer) => {
+      bytes += part.length
+      if (bytes <= 32 * 1024 * 1024) chunks.push(part)
+      else if (!truncated) { truncated = true; stop() }
+    })
+    child.stderr.on('data', (part: Buffer) => {
+      if ((errorBytes += part.length) <= 64 * 1024) errors.push(part)
+    })
+    child.stdin.end(body)
+    const result = await done
+    return { ...result, value: parse(Buffer.concat(chunks).toString()), diagnostic: parse(Buffer.concat(errors).toString()), truncated }
+  }
+  private async query(args: string[], signal?: AbortSignal) {
+    const result = await this.run(args, signal)
+    const envelope = record(result.value)
+    if (result.error || result.truncated || result.code !== 0 || !result.value || envelope.ok === false ||
+      envelope.success === false || envelope.status === 'error') throw new Error('dws read failed')
+    return unwrap(result.value)
+  }
+
+  async account() {
+    const requested = this.selected?.trim()
+    const exact = requested ? profileSchema.parse(requested) : undefined
+    const rows = profiles.parse(await this.query([...(exact ? ['--profile', exact] : []), 'profile', 'list', '-f', 'json']))
+    const id = (row: typeof rows.profiles[number]) => row.profile ?? (row.corpId ? `${row.corpId}:${row.userId}` : '')
+    const active = rows.profiles.find(item => item.isCurrent)
+    const profile = exact ?? rows.currentProfile ?? (active ? id(active) : undefined)
+    const selected = rows.profiles.find(row => id(row) === profile)
+    if (!selected || !profile) return { loggedIn: false }
+    const auth = await this.query(['--profile', profile, 'auth', 'status', '--readonly', '-f', 'json'])
+    const authUser = str(auth.user_id, auth.userId)
+    const authCorp = str(auth.corp_id, auth.corpId)
+    if (authUser && authUser !== selected.userId || authCorp && authCorp !== profile.split(':')[0]) return { loggedIn: false }
+    const loggedIn = auth.authenticated === true && (auth.token_valid !== false || auth.refresh_token_valid === true)
+    const openId = str(auth.openDingTalkId, auth.open_dingtalk_id, selected.openDingTalkId, this.openIds.get(profile))
+      || (loggedIn ? await this.openIdentity(profile, selected.userId) : '')
+    const account: Account = { profile, userId: selected.userId, name: selected.userName || selected.userId,
+      org: selected.corpName ?? '', ...(openId ? { openId } : {}) }
+    return { account, loggedIn }
+  }
+
+  private async openIdentity(profile: string, userId: string) {
+    // auth status identifies the active user by staff ID. Resolve their exact
+    // open ID when possible so history never mistakes an outgoing DM for intake.
+    try {
+      const result = await this.query(['--profile', profile, 'contact', 'get', '--ids', userId, '-f', 'json'],
+        AbortSignal.any([this.signal, AbortSignal.timeout(4000)]))
+      const pending: unknown[] = [result]
+      while (pending.length) {
+        const value = pending.pop()
+        const row = record(value)
+        const id = str(row.openDingTalkId, row.openDingtalkId, row.open_dingtalk_id)
+        if (str(row.userId, row.userid, row.user_id, row.staffId) === userId && id) {
+          this.openIds.set(profile, id)
+          return id
+        }
+        const children = Array.isArray(value) ? value : Object.values(row)
+        for (const child of children) if (child && typeof child === 'object') pending.push(child)
+      }
+    } catch { /* Known direct peers and server-proven group mentions remain usable. */ }
+    return ''
+  }
+
+  async stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void) {
+    // This shortcut always emits flattened NDJSON. Keep its stdin open until shutdown so EOF cannot terminate the consumer.
+    const { child, done, stop } = processFor(this.cli, ['--profile', account.profile, 'event', '+listen-im', '--kind', kind, '-f', 'ndjson'], this.cwd, signal)
+    const out = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    const err = createInterface({ input: child.stderr, crlfDelay: Infinity })
+    const startup = setTimeout(stop, 45_000)
+    let prepared = false
+    const buffered: unknown[] = []
+    out.on('line', line => {
+      const row = line.length <= 2 * 1024 * 1024 ? parse(line) : undefined
+      if (!row) return
+      if (prepared) event(row)
+      else if (buffered.length < 256) buffered.push(row)
+      else stop()
+    })
+    err.on('line', line => {
+      if (prepared || !/^\[event\] ready(?:\s|$)/.test(line)) return
+      prepared = true
+      clearTimeout(startup)
+      ready()
+      for (const row of buffered.splice(0)) event(row)
+    })
+    try { await done } finally { clearTimeout(startup); out.close(); err.close() }
+  }
+
+  async catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, emit: (item: Incoming) => void) {
+    const failures: unknown[] = []
+    const query = (args: string[]) => this.query(['--profile', account.profile, 'chat', ...args, '-f', 'json'], signal)
+    const route = new Map(targets.map(target => [target.id, target]))
+    const mentions = new Map<string, Set<string>>()
+    const admitted = (value: unknown, target: HistoryTarget, threadId?: string) => {
+      const row = record(value)
+      const id = str(row.messageId, row.openMessageId, row.openMsgId, row.message_id)
+      const item = incoming(threadId ? { ...row, threadId } : value, account, target, mentions.get(target.id)?.has(id))
+      if (item && item.message.at >= from && item.message.at < until) emit(item)
+    }
+    // The CLI's projected history omits mention targets. Its targeted mention
+    // read proves scope even when the projected message has no mention fields.
+    try {
+      const result = await query(['message', 'list-mentions', '--start', iso(from), '--end', iso(until), '--page-all'])
+      const data = record(result.result ?? result)
+      if (Array.isArray(data.conversationMessagesList)) {
+        for (const group of list(data.conversationMessagesList)) {
+          const row = record(group)
+          const id = str(row.openConversationId, row.conversationId)
+          if (!id || (row.singleChat !== false && route.get(id)?.kind !== 'group')) continue
+          const target = route.get(id) ?? { id, kind: 'group' as const, title: str(row.title, row.conversationName, id), threads: [] }
+          route.set(id, target)
+          const ids = new Set<string>()
+          mentions.set(id, ids)
+          for (const value of list(row.messages)) {
+            const message = record(value)
+            const key = str(message.openMessageId, message.messageId, message.openMsgId)
+            if (!key) continue
+            ids.add(key)
+            const thread = str(message.threadId, message.openConvThreadId)
+            if (thread && !target.threads.includes(thread)) target.threads.push(thread)
+            admitted(value, target)
+          }
+        }
+      }
+      if (!Array.isArray(data.conversationMessagesList) || result.complete === false || data.hasMore === true) throw new Error('dws mention history incomplete')
+    } catch (error) { failures.push(error) }
+    // Discover active direct conversations, including a new peer encountered during the gap.
+    try {
+      const result = await query(['+recent-conversations', '--start', seconds(from), '--end', seconds(until + 999), '--total-timeout', '55'])
+      for (const value of list(result.conversations)) {
+        const row = record(value)
+        const id = str(row.conversationId, row.openConversationId)
+        if (!id || row.type !== 'direct' || route.has(id)) continue
+        route.set(id, { id, kind: 'dm', title: str(row.name, id), peerId: str(row.peerOpenDingTalkId, row.openDingTalkId) || undefined, threads: [] })
+      }
+      if (result.complete === false) throw new Error('dws conversation discovery incomplete')
+    } catch (error) { failures.push(error) }
+    for (const target of route.values()) {
+      if (signal.aborted) break
+      const seen = new Set(target.threads)
+      try {
+        const flags = target.kind === 'dm' && !target.peerId ? ['--conversation-id', target.id] : targetFlags(target)
+        const history = await query(['+chat-messages', ...flags, '--start', iso(from), '--end', iso(until),
+          '--order', 'asc', '--page-all', '--limit', '100', '--no-reactions'])
+        for (const value of list(history.messages ?? history.items)) {
+          const thread = record(value)
+          const threadId = str(thread.threadId, thread.openConvThreadId)
+          if (threadId && target.kind === 'group') seen.add(threadId)
+          admitted(value, target)
+        }
+        if (history.complete === false || history.hasMore === true || list(history.failures).length) throw new Error('dws history incomplete')
+      } catch (error) { failures.push(error) }
+      for (const thread of seen) {
+        if (target.kind !== 'group' || signal.aborted) break
+        try {
+          let token = ''
+          const visited = new Set<string>()
+          for (let page = 0; ; page++) {
+            if (page === 100) throw new Error('dws thread history exceeded page budget')
+            const replies = await query(['+thread-replies', '--group', target.id, '--thread-id', thread,
+              ...(token ? ['--page-token', token] : ['--time', iso(until)]), '--limit', '100', '--no-reactions'])
+            const rows = list(replies.replies ?? replies.messages ?? replies.items)
+            for (const value of rows) admitted(value, target, thread)
+            if (list(replies.failures).length || replies.paginationKnown === false) throw new Error('dws thread history incomplete')
+            if (replies.hasMore !== true) {
+              if (replies.complete === false) throw new Error('dws thread history incomplete')
+              break
+            }
+            const next = record(replies.nextPage)
+            const cursor = next.nextCursor
+            if (typeof cursor !== 'string' && typeof cursor !== 'number') throw new Error('dws thread cursor missing')
+            if (timestamp(cursor) < from) break
+            token = String(cursor)
+            if (visited.has(token)) throw new Error('dws thread cursor repeated')
+            visited.add(token)
+          }
+        } catch (error) { failures.push(error) }
+      }
+    }
+    if (failures.length && !signal.aborted) throw new Error('dws catch-up incomplete')
+  }
+
+  async describe(account: Account, target: Target, signal: AbortSignal) {
+    const output = await this.query(['--profile', account.profile, 'chat', '+conversation-info', ...targetFlags(target), '-f', 'json'], signal)
+    const row = record(output.result ?? output)
+    const id = str(row.openConversationId, row.conversationId)
+    if (id && id !== target.id) throw new Error('dws returned a different conversation')
+    const members = Number(row.memberCount ?? row.totalMemberCount ?? row.memberSize)
+    const muted = row.muted ?? row.doNotDisturb ?? row.isMuted
+    return { title: str(row.title, row.conversationName, row.name, target.id),
+      ...(Number.isSafeInteger(members) && members >= 0 ? { members } : {}),
+      ...(typeof muted === 'boolean' ? { muted } : {}) }
+  }
+
+  async send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery> {
+    const flags = replyTo ? [...(target.kind === 'group' ? targetFlags(target) : []), '--message-id', replyTo, '--content', '-']
+      : [...targetFlags(target), '--msg-type', 'text', '--text', '-']
+    const args = ['--profile', account.profile, 'chat', replyTo ? '+messages-reply' : '+messages-send', '--as', 'user',
+      ...flags, '--body-stdin', '--ai-tag=false', '--idempotency-key', key, '--wait-delivery', '-f', 'json', '--yes']
+    const result = await this.run(args, this.signal, text)
+    const receipt = unwrap(result.value)
+    const failure = record(record(result.diagnostic ?? result.value).error)
+    const details = record(failure.details)
+    const status = str(receipt.deliveryStatus, details.deliveryStatus).toLowerCase()
+    const id = str(receipt.openMessageId, receipt.messageId, details.openMessageId)
+    if (result.code === 0 && status === 'delivered' && id && (!receipt.idempotencyKey || receipt.idempotencyKey === key)) return { state: 'delivered', id }
+    // An exit code or timeout is ambiguous once the subprocess could have performed the write.
+    if (status === 'failed' || status === 'rejected' || ((failure.execution_started === false || failure.executionStarted === false) && status !== 'unknown') || result.error) return { state: 'failed' }
+    return { state: 'unknown', ...(id ? { id } : {}) }
+  }
+}
+
+const targetFlags = (target: Target) => target.kind === 'group' ? ['--group', target.id] : ['--open-dingtalk-id', target.peerId ?? '']

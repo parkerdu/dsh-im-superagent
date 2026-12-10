@@ -22,6 +22,7 @@ import type { TextCache } from './cache.ts'
 import type { LinkTarget, ViewHost } from './views/records.ts'
 import type { Variable } from './execution-environment.ts'
 import { policyHistory } from './settings-history.ts'
+import { DingTalkError, type DingTalk } from '../dingtalk/service.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
@@ -30,6 +31,7 @@ import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 
 export interface HttpHost {
   readonly store: Store
+  readonly dingtalk?: DingTalk
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
   readonly sources: SourceRegistry
@@ -47,6 +49,7 @@ export interface HttpHost {
   readonly deployment: Deployment
   readonly setupProblem?: SetupProblem | undefined
   readonly feishuProblem?: SetupProblem | undefined
+  readonly githubProblem?: SetupProblem | undefined
   configured(): boolean
   links(): LinkTarget
   ticketEnvironment(ticket: Ticket): Variable[]
@@ -84,6 +87,7 @@ function failure(error: unknown): [number, Record<string, unknown>] {
     return [400, { error: `Invalid settings: ${issues.map(issue => issue.path).join(', ')}`, issues }]
   }
   if (error instanceof SetupError) return [400, { error: error.message, setup: error.problem }]
+  if (error instanceof DingTalkError) return [error.status, { error: error.code, dingtalkCode: error.code }]
   if (error instanceof RouteError) return [error.status, { error: error.message }]
   if (error instanceof UserError) return [error.missing ? 404 : 400, { error: error.message, code: error.code, values: error.values }]
   if (error instanceof SettingsConflict || error instanceof PromptConflict) return [409, { error: error.message }]
@@ -98,7 +102,7 @@ function setupView(runtime: HttpHost) {
   const resolved = runtime.configured() ? runtime.deployment : undefined
   return {
     machine: machineView(runtime.machine), problem: runtime.setupProblem ?? null, feishuProblem: runtime.feishuProblem ?? null,
-    accounts: resolved ? { repository: resolved.repository, agent: resolved.github.login, feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null } : null,
+    accounts: resolved ? { repository: resolved.repository, agent: resolved.github?.login ?? '', feishu: resolved.feishu ? { appId: resolved.feishu.appId, brand: resolved.feishu.brand, botId: resolved.feishu.botId, name: resolved.feishu.name } : null } : null,
   }
 }
 /** Build the `/orchestrator/api/state` response consumed by the management panel and `scripts/dsh-superagent status` (`docs/006-deployment.md`). */
@@ -110,7 +114,7 @@ export function stateView(runtime: HttpHost) {
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links() })
 const setupState = (runtime: HttpHost): SetupState => ({ deployment: runtime.configured() ? runtime.deployment : undefined,
-  problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem })
+  problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem, githubProblem: runtime.githubProblem })
 export type StateView = ReturnType<typeof stateView>
 /** Builds a ticket's detail view; `environment` is empty while waiting for setup because it requires the resolved deployment. */
 function ticketPage(runtime: HttpHost, id: string) {
@@ -146,13 +150,63 @@ const count = z.coerce.number().int().nonnegative()
 const PromptsQuery = z.object({ revision: count.optional(), offset: count.default(0) })
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
+const Profile = z.string().min(1).max(512)
+const ClientMessageId = z.string().min(8).max(128)
+const Revision = z.object({ profile: Profile, revision: z.number().int().positive() })
+const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().positive().optional() })
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
 function routes(runtime: HttpHost): Routes {
   const { store } = runtime
+  const ding = () => {
+    if (!runtime.dingtalk) throw new RouteError(404, 'DingTalk workspace unavailable')
+    return runtime.dingtalk
+  }
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
   return {
+    'GET dingtalk/status': () => runtime.dingtalk?.status() ?? { loggedIn: false, connectionState: 'disconnected', reason: 'disabled' },
+    'POST dingtalk/status/refresh': () => ding().refresh(),
+    'GET dingtalk/pending': () => runtime.dingtalk?.pending() ?? { count: 0 },
+    'GET dingtalk/conversations': ({ query }) => ding().conversations(query.q),
+    'GET dingtalk/conversations/:id/messages': ({ params, query }) => {
+      const { profile, before } = ChatQuery.parse(query)
+      return ding().messages(params.id, profile, before)
+    },
+    'POST dingtalk/conversations/:id/mark': async ({ params, body }) => {
+      const value = z.object({ profile: Profile, pinned: z.boolean().optional(), read: z.boolean().optional() }).parse(await body())
+      return ding().mark(params.id, value.profile, value.pinned, value.read)
+    },
+    'POST dingtalk/conversations/:id/send': async ({ params, body }) => ding().manual(params.id, z.object({
+      profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().min(1).optional(),
+    }).parse(await body())),
+    'POST dingtalk/drafts/:id/send': async ({ params, body }) => ding().send(params.id,
+      Revision.extend({ text: z.string().optional(), forceSendIfStale: z.boolean().optional() }).parse(await body())),
+    'POST dingtalk/drafts/:id/correct': async ({ params, body }) => {
+      const { profile, revision, correctionFeedback } = Revision.extend({ correctionFeedback: z.string() }).parse(await body())
+      return ding().correct(params.id, profile, revision, correctionFeedback)
+    },
+    'POST dingtalk/drafts/:id/dismiss': async ({ params, body }) => {
+      const { profile, revision } = Revision.parse(await body())
+      return ding().dismiss(params.id, profile, revision)
+    },
+    'POST dingtalk/drafts/:id/restore': async ({ params, body }) => {
+      const { profile, revision } = Revision.parse(await body())
+      return ding().restore(params.id, profile, revision)
+    },
+    'POST dingtalk/drafts/:id/regenerate': async ({ params, body }) => {
+      const { profile, revision } = Revision.parse(await body())
+      return ding().regenerate(params.id, profile, revision)
+    },
+    'GET memory/overview': ({ query }) => {
+      const { profile, conversation } = z.object({ profile: Profile, conversation: z.string().min(1) }).parse(query)
+      return ding().memoryView(conversation, profile)
+    },
+    'GET memory/jobs': () => runtime.dingtalk?.jobsSummary() ?? { queued: 0, running: 0, failed: 0 },
+    'POST memory/jobs/:id/retry': async ({ params, body }) => {
+      const { profile } = z.object({ profile: Profile }).parse(await body())
+      return ding().retry(params.id, profile)
+    },
     'GET state': () => stateView(runtime),
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
       executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem),

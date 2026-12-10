@@ -93,7 +93,12 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work`. Back it up before upgrades |
+| `dingtalkEnabled`, `dingtalkCli` | no | Enable the personal DingTalk listener and review workspace. Enabled by default. The CLI is `dws` on PATH by default |
+| `dingtalkProfile` | no | Exact `corpId:userId` from `dws profile list -f json`. When empty, the workbench uses the current profile |
+| `memoryDir` | no | Absolute path for the versioned DingTalk memory and its ledger. Defaults to `~/.dsh/data/dsh-im-superagent/memory` |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
+
+For a DingTalk-only deployment, sign in to `dws` and open **DingTalk** in the Superagent panel. Direct messages and personal mentions enter the local review queue. The configured assessment model, or the host's default model, drafts replies and proposes memory updates from the selected conversation. Each chat has a separate memory scope. Use the inspector to read committed snapshots and retry failed memory jobs. For an unconfirmed delivery, check the original DingTalk conversation before composing another message.
 
 After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 

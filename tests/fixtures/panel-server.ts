@@ -12,6 +12,7 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   ThreadRow, TicketPageView,
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
+import { DingTalkError, type DingTalk } from '../../src/dingtalk/service.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
@@ -85,6 +86,7 @@ export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000
 
 type Settings = ReturnType<typeof SettingsSchema.parse>
 export interface PanelServer {
+  dingtalk?: DingTalk
   joined?: Record<string, string>; joining?: Record<string, string>
   joinError?: string
   settings: Settings; revisions: Record<string, number>
@@ -277,7 +279,7 @@ function initial(): PanelServer {
 }
 
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }
+class Refusal { constructor(readonly status: 400 | 404 | 409 | 500 | 503, readonly body: Record<string, unknown>) {} }
 const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
 type Query<K extends keyof Api> = Api[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof Api> = Api[K] extends { body: infer B } ? B : undefined
@@ -290,7 +292,30 @@ const ticketOf = (id: string) =>
   [...server.tickets.open, ...server.person, ...server.tickets.ended].find(ticket => ticket.id === id) ?? server.ticketDetails[id]
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
 
+const noDingTalk = () => refuse(404, 'DingTalk workspace unavailable')
 const ROUTES: { [K in keyof Api]: Route<K> } = {
+  'GET dingtalk/status': { answer: () => server.dingtalk?.status() ?? { loggedIn: false, connectionState: 'disconnected', reason: 'disabled' } },
+  'POST dingtalk/status/refresh': { answer: () => server.dingtalk?.refresh() ?? noDingTalk() },
+  'GET dingtalk/pending': { answer: () => server.dingtalk?.pending() ?? { count: 0 } },
+  'GET dingtalk/conversations': { query: ['q'], answer: ({ query }) => server.dingtalk?.conversations(query.q) ?? { profile: '', items: [] } },
+  'GET dingtalk/conversations/:id/messages': { query: ['profile', 'before'], answer: ({ params, query }) =>
+    server.dingtalk?.messages(params.id, query.profile!, query.before ? Number(query.before) : undefined) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/mark': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.mark(params.id, body.profile, body.pinned, body.read) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/send': { body: true, answer: ({ params, body }) => server.dingtalk?.manual(params.id, body) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/send': { body: true, answer: ({ params, body }) => server.dingtalk?.send(params.id, body) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/correct': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.correct(params.id, body.profile, body.revision, body.correctionFeedback) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/dismiss': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.dismiss(params.id, body.profile, body.revision) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/restore': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.restore(params.id, body.profile, body.revision) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/regenerate': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.regenerate(params.id, body.profile, body.revision) ?? noDingTalk() },
+  'GET memory/overview': { query: ['profile', 'conversation'], answer: ({ query }) =>
+    server.dingtalk?.memoryView(query.conversation!, query.profile!) ?? noDingTalk() },
+  'GET memory/jobs': { answer: () => server.dingtalk?.jobsSummary() ?? { running: 0, queued: 0, failed: 0 } },
+  'POST memory/jobs/:id/retry': { body: true, answer: ({ params, body }) => server.dingtalk?.retry(params.id, body.profile) ?? noDingTalk() },
   'GET state': { answer: stateView },
   'GET overview': { answer: overviewView },
   'GET search': { query: ['q'], answer: async ({ query }) => {
@@ -442,7 +467,12 @@ export function usePanelServer(cleanup: () => void) {
       server.requests.push({ path: decodeURIComponent(`${path}${address.search}`), method, ...body === undefined ? {} : { body } })
       const route = match(method, path.split('/'))
       if (!route) return new Reply({ error: 'Unknown operation' }, 404)
-      const answer = await run(route.key, route.params, address.searchParams, body)
+      let answer
+      try { answer = await run(route.key, route.params, address.searchParams, body) }
+      catch (error) {
+        if (!(error instanceof DingTalkError)) throw error
+        answer = refuse(error.status, error.code, { dingtalkCode: error.code })
+      }
       return answer instanceof Refusal ? new Reply(answer.body, answer.status) : new Reply(answer, 200)
     }))
   })

@@ -15,7 +15,7 @@ export interface UserFailure { code: UserErrorCode; values: Record<string, strin
  */
 export class ApiError extends Error {
   constructor(message: string, readonly status: number,
-    readonly details: { issues?: { path: string; message: string }[]; setup?: SetupProblem; user?: UserFailure; unreachable?: boolean } = {}) {
+    readonly details: { issues?: { path: string; message: string }[]; setup?: SetupProblem; user?: UserFailure; unreachable?: boolean; dingtalkCode?: string } = {}) {
     super(message)
   }
   get issues() { return this.details.issues ?? [] }
@@ -43,7 +43,7 @@ async function api<T>(messages: ApiMessages, path: string, method: string, body?
   try { value = text ? JSON.parse(text) : {} } catch { value = undefined }
   if (!response.ok) {
     const failure = (value ?? {}) as { error?: unknown; issues?: unknown; setup?: SetupProblem; code?: unknown
-      values?: Record<string, string> }
+      values?: Record<string, string>; dingtalkCode?: string }
     const issues = Array.isArray(failure.issues) ? failure.issues as { path: string; message: string }[] : []
     const user = isUserError(failure.code) ? { code: failure.code, values: failure.values ?? {} } : undefined
     // dsh-superagent always responds with a body; an empty 404 comes from the DSH web server when dsh-superagent routes are unmounted during startup or restart.
@@ -51,7 +51,7 @@ async function api<T>(messages: ApiMessages, path: string, method: string, body?
     const message = failure.setup ? messages.setup(failure.setup) : user ? messages.user(user)
       : typeof failure.error === 'string' ? failure.error : !text && status === 404 ? messages.notRunning
       : status >= 500 ? messages.serverError(status) : messages.requestFailed(status)
-    throw new ApiError(message, status, { issues, ...failure.setup ? { setup: failure.setup } : {}, ...user ? { user } : {},
+    throw new ApiError(message, status, { issues, dingtalkCode: failure.dingtalkCode, ...failure.setup ? { setup: failure.setup } : {}, ...user ? { user } : {},
       ...text ? {} : { unreachable: true } })
   }
   return value as T

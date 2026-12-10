@@ -1,0 +1,280 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import { Dws } from '../src/dingtalk/dws.ts'
+import { DingTalk } from '../src/dingtalk/service.ts'
+import type { Generate } from '../src/dingtalk/memory.ts'
+import { Store } from '../src/app/store.ts'
+import { startRuntime } from './fixtures/host.ts'
+import { account, dm, event, fixture, group, historical, reply } from './fixtures/dingtalk.ts'
+
+const cleanup: (() => Promise<void> | void)[] = []
+afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
+const open = async (generate?: Generate) => {
+  const f = await fixture(generate)
+  cleanup.push(f.close)
+  return f
+}
+
+it('persists raw input before model requests, scopes both streams, and never sends on intake', async () => {
+  const generate = vi.fn<Generate>(async task => {
+    expect(f.store.db.prepare('SELECT raw FROM dt_message WHERE id=?').get('private')).toMatchObject({
+      raw: expect.stringContaining('"message_id":"private"'),
+    })
+    return task === 'draft' ? { text: 'Original' } : { entries: [] }
+  })
+  const f = await open(generate)
+  f.ingest('private')
+  f.ingest('private')
+  f.ingest('ordinary-group', { target: group, mention: false })
+  f.ingest('own', { own: true })
+  f.ingest('mentioned', { target: group })
+  await f.service.idle()
+  expect(f.dws.stream.mock.calls.map(([, stream]) => stream)).toEqual(['all-direct', 'at-me'])
+  expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['private'])
+  expect(f.service.messages(group.id, account.profile).messages.map(item => item.id)).toEqual(['mentioned'])
+  expect(f.service.pending().count).toBe(2)
+  expect(f.store.db.prepare('SELECT count(*) AS count FROM effect').get()).toMatchObject({ count: 0 })
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(generate.mock.calls.map(([kind]) => kind).sort()).toEqual(['draft', 'draft', 'observation', 'observation'])
+})
+
+it('reconnects both streams, backfills with overlap, and deduplicates recovered/live messages per profile', async () => {
+  const f = await open()
+  f.ingest('dup')
+  const start = f.time()
+  f.advance(10 * 60_000)
+  f.dws.catchUp.mockImplementation(async (_account, _targets, _from, upTo, _signal, received) => {
+    received(historical('dup', start))
+    received(historical('missing', upTo - 1))
+    f.dws.listeners.get('all-direct')!.receive(event('missing', { at: upTo - 1 }))
+  })
+  f.dws.listeners.get('at-me')!.end()
+  await vi.waitFor(() => expect(f.dws.catchUp).toHaveBeenCalled())
+  const [selected, targets, from, until] = f.dws.catchUp.mock.calls[0]!
+  expect(selected.profile).toBe(account.profile)
+  expect(targets.map(target => target.id)).toEqual([dm.id])
+  expect(from).toBe(start - 120_000)
+  expect(until).toBe(f.time())
+  expect(f.dws.stream.mock.calls.map(([, kind]) => kind)).toEqual(['all-direct', 'at-me', 'all-direct', 'at-me'])
+  expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['dup', 'missing'])
+  expect(f.dws.send).not.toHaveBeenCalled()
+  f.dws.current = { ...account, userId: 'other', profile: 'corp:other' }
+  f.service.refresh()
+  await vi.waitFor(() => expect(f.service.status().account?.profile).toBe('corp:other'))
+  f.ingest('dup')
+  expect(f.service.messages(dm.id, 'corp:other').messages.map(item => item.id)).toEqual(['dup'])
+  expect(() => f.service.messages(dm.id, account.profile)).toThrow('conflict')
+})
+
+it('atomically claims revisions, retries explicit failures, records a single edited send, and rejects unknown retries across restarts', async () => {
+  const f = await open()
+  f.ingest('r1')
+  await f.service.idle()
+  const { id, revision } = f.draft()
+  const input = { profile: account.profile, revision, text: '重写\n **literal**' }
+  f.dws.send.mockResolvedValueOnce(reply('failed'))
+  await expect(f.service.send(id, input)).resolves.toEqual({ state: 'send_failed' })
+  f.dws.send.mockResolvedValueOnce(reply('delivered', 'accepted'))
+  const first = f.service.send(id, input)
+  expect(() => f.service.send(id, input)).toThrow('conflict')
+  await expect(first).resolves.toEqual({ state: 'sent' })
+  expect(f.dws.send.mock.calls[0]?.[3]).toEqual(f.dws.send.mock.calls[1]?.[3])
+  expect(f.dws.send.mock.calls[1]?.slice(2, 3)).toEqual([input.text])
+  f.service.ingest(account, { ...historical('accepted', f.time()), message: { ...historical('accepted', f.time()).message, own: true } })
+  const sent = f.service.messages(dm.id, account.profile).messages.filter(item => item.own)
+  expect(sent).toEqual([expect.objectContaining({ id: 'accepted', text: input.text, draftId: id, edited: true })])
+  const jobs = f.store.db.prepare("SELECT input FROM dt_job WHERE kind = 'edited'").all()
+  expect(jobs).toHaveLength(1)
+  expect(JSON.parse(String(jobs[0]!.input))).toMatchObject({ originalDraft: 'Initial review text', editedText: input.text })
+  f.ingest('r2')
+  await f.service.idle()
+  const unknown = f.draft()
+  f.dws.send.mockResolvedValueOnce(reply('unknown'))
+  await expect(f.service.send(unknown.id, { profile: account.profile, revision: unknown.revision })).resolves.toEqual({ state: 'delivery_unknown' })
+  await f.service.stop()
+  const store = new Store(f.db)
+  const second = new DingTalk(store.db, action => store.atomic(action), f.dws, async () => ({}), f.memory)
+  cleanup.push(async () => { await second.stop(); store.close() })
+  await second.checkLogin()
+  second.start()
+  await vi.waitFor(() => expect(second.status().connectionState).toBe('connected'))
+  expect(second.messages(dm.id, account.profile).drafts).toContainEqual(expect.objectContaining({ state: 'delivery_unknown' }))
+  expect(() => second.send(unknown.id, { profile: account.profile, revision: unknown.revision })).toThrow('conflict')
+  expect(f.dws.send).toHaveBeenCalledTimes(3)
+})
+
+it('requires stale confirmation, rejects stale revisions, and protects a manual send by durable client ID', async () => {
+  const f = await open()
+  f.ingest('m1')
+  await f.service.idle()
+  const { id, revision } = f.draft()
+  f.advance(1000)
+  f.ingest('m2')
+  await f.service.idle()
+  const input = { profile: account.profile, revision }
+  expect(() => f.service.send(id, input)).toThrow('stale')
+  expect(() => f.service.send(id, { ...input, revision: revision - 1, forceSendIfStale: true })).toThrow('conflict')
+  await f.service.send(id, { ...input, forceSendIfStale: true })
+  const manual = { profile: account.profile, text: '(literal) 手发', clientMsgId: 'manual-1234' }
+  f.dws.send.mockResolvedValueOnce(reply('unknown'))
+  const first = f.service.manual(dm.id, manual)
+  await expect(f.service.manual(dm.id, manual)).resolves.toEqual({ state: 'sending' })
+  await expect(first).resolves.toEqual({ state: 'delivery_unknown' })
+  await expect(f.service.manual(dm.id, manual)).resolves.toEqual({ state: 'delivery_unknown' })
+  await expect(f.service.manual(dm.id, { ...manual, clientMsgId: 'new-window-id' })).resolves.toEqual({ state: 'delivery_unknown' })
+  expect(f.dws.send).toHaveBeenCalledTimes(2)
+  expect(() => f.service.manual(dm.id, { ...manual, text: 'replace' })).toThrow('conflict')
+})
+
+it('keeps correction ahead of model regeneration, isolates failed memory, and closes with a five-second undo', async () => {
+  const generate = vi.fn<Generate>(async (kind, input) => {
+    if (kind === 'observation') return { entries: [{ file: 'people', key: 'style', text: 'Observation' }] }
+    if (kind === 'correction' && generate.mock.calls.filter(([task]) => task === kind).length === 1) throw new Error('mock memory failure')
+    if (kind === 'correction') return { entries: [{ file: 'people', key: 'style', text: 'Prefer a short answer.' }] }
+    return { text: JSON.stringify(input).includes('Prefer a short answer.') ? 'Short answer.' : 'Long draft.' }
+  })
+  const f = await open(generate)
+  f.ingest('initial')
+  await f.service.idle()
+  const draft = f.draft()
+  const correction = f.service.correct(draft.id, account.profile, draft.revision, 'Too wordy. Keep it short.')
+  expect(correction.state).toBe('regenerating')
+  await f.service.idle()
+  expect(f.service.memoryView(dm.id, account.profile).jobs.find(item => item.kind === 'correction')?.state).toBe('failed')
+  expect(f.draft().state).toBe('regenerating')
+  expect(f.service.retry(correction.jobId!, account.profile)).toEqual({ retried: true })
+  await f.service.idle()
+  expect(f.draft()).toMatchObject({ revision: draft.revision + 1, state: 'pending_review', text: 'Short answer.',
+    memory: { sources: ['people.md'] } })
+  const next = f.draft()
+  const dismissed = f.service.dismiss(next.id, account.profile, next.revision)
+  expect(dismissed.expiresAt - f.time()).toBe(5000)
+  expect(f.service.messages(dm.id, account.profile).drafts).toEqual([])
+  f.advance(4999)
+  const restored = f.service.restore(next.id, account.profile, dismissed.revision)
+  expect(restored).toMatchObject({ text: next.text, state: 'pending_review' })
+  const again = f.service.dismiss(restored.id, account.profile, restored.revision)
+  f.advance(5000)
+  expect(() => f.service.restore(restored.id, account.profile, again.revision)).toThrow('undo_expired')
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(f.service.memoryView(dm.id, account.profile).jobs.filter(item => item.kind === 'correction')).toHaveLength(1)
+})
+
+function mockCli() {
+  const directory = mkdtempSync(join(tmpdir(), 'dws-mock-'))
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
+  const executable = join(directory, 'dws')
+  const script = [
+    '#!/usr/bin/env node',
+    'const fs = require("node:fs")',
+    'const args = process.argv.slice(2)',
+    'const has = flag => args.includes(flag)',
+    'const get = flag => args[args.indexOf(flag) + 1]',
+    'const print = value => console.log(JSON.stringify(value))',
+    'const log = value => fs.appendFileSync("calls.jsonl", JSON.stringify(value) + "\\n")',
+    "if (has('listen-im') || has('+listen-im')) {",
+    "  const close = () => { log({ ended: get('--kind') }); process.exit(0) }",
+    "  process.on('SIGTERM', close); process.stdin.on('end', close); process.stdin.resume()",
+    '  log({ args }); console.log("invalid NDJSON");',
+    "  const kind = get('--kind')",
+    "  print({ type: kind === 'all-direct' ? 'user_im_message_receive_o2o_all' : 'user_im_message_receive_at', conversation_id: kind, message_id: kind, sender: 'Alice', sender_open_dingtalk_id: 'D-alice', content: 'mock', timestamp: Date.now() })",
+    '  console.error("[event] ready event_count=1"); setInterval(() => {}, 1000);',
+    '} else if (has("--wait-delivery")) {',
+    '  const body = fs.readFileSync(0, "utf8"); log({ args, body });',
+    '  if (body === "unknown") { print({ data: { deliveryStatus: "unknown", openMessageId: "maybe" } }); process.exitCode = 8 }',
+    '  else if (body === "failed") { console.error(JSON.stringify({ error: { execution_started: false } })); process.exitCode = 8 }',
+    "  else print({ ok: true, data: { deliveryStatus: 'delivered', openMessageId: 'receipt', idempotencyKey: get('--idempotency-key') } });",
+    '} else {',
+    '  log({ args });',
+    "  if (has('profile')) print({ currentProfile: 'corp:me', profiles: [{ profile: 'corp:me', userId: 'me', userName: 'Operator', openDingTalkId: 'D-self', isCurrent: true }, { profile: 'corp:other', userId: 'other', openDingTalkId: 'D-other' }] });",
+    "  else if (has('status')) print({ authenticated: true, token_valid: true });",
+    "  else if (has('list-mentions')) print({ complete: true, result: { conversationMessagesList: [{ singleChat: false, openConversationId: 'group-1', messages: [{ openMessageId: 'mention', senderOpenDingTalkId: 'D-alice', timestamp: 1767225601000, threadId: 'topic', content: 'mention' }] }] } });",
+    "  else if (has('+recent-conversations')) print({ complete: true, conversations: [] });",
+    "  else if (has('+conversation-info')) print({ result: { openConversationId: get('--group'), title: 'Mock group name', memberCount: 4, muted: true } });",
+    "  else if (has('+chat-messages')) print({ complete: true, messages: [ { messageId: 'history', conversationId: 'direct-1', senderId: 'D-alice', createTime: '2026-01-01T00:00:01Z', text: 'from other' }, { messageId: 'outside', conversationId: 'group-1', senderId: 'D-alice', createTime: '2026-01-01T00:00:01Z', text: 'no mention' } ] });",
+    "  else if (has('+thread-replies')) print({ complete: true, replies: [{ messageId: 'mention', senderId: 'D-alice', atUserIds: ['me'], createTime: '2026-01-01T00:00:01Z', text: 'thread' }] });",
+    '  else process.exitCode = 2;',
+    '}',
+  ].join('\n')
+  writeFileSync(executable, script, { mode: 0o700 })
+  const calls = (cwd = directory) => readFileSync(join(cwd, 'calls.jsonl'), 'utf8').trim().split('\n').map(line =>
+    JSON.parse(line) as { args?: string[]; body?: string; ended?: string })
+  return { directory, executable, calls }
+}
+
+it('uses stable argument arrays, stderr ready, flattened NDJSON, SIGTERM, scoped history, and plain-text send and reply', async () => {
+  const cli = mockCli()
+  const controller = new AbortController()
+  cleanup.push(() => controller.abort())
+  const dws = new Dws(cli.executable, cli.directory, controller.signal, 'corp:me')
+  const ready = vi.fn(), receive = vi.fn()
+  const selected = await dws.account()
+  expect(selected).toMatchObject({ loggedIn: true, account: { profile: 'corp:me' } })
+  const active = new Dws(cli.executable, cli.directory, controller.signal)
+  await expect(active.account()).resolves.toMatchObject({ account: { profile: 'corp:me' } })
+  const chosen = new Dws(cli.executable, cli.directory, controller.signal, 'corp:other')
+  await expect(chosen.account()).resolves.toMatchObject({ account: { profile: 'corp:other' } })
+  const listener = new AbortController()
+  cleanup.push(() => listener.abort())
+  const streams = [dws.stream(account, 'all-direct', listener.signal, ready, receive), dws.stream(account, 'at-me', listener.signal, ready, receive)]
+  await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(2))
+  expect(ready).toHaveBeenCalledTimes(2)
+  listener.abort()
+  await Promise.all(streams)
+  expect(cli.calls().flatMap(value => value.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
+  const from = Date.parse('2026-01-01T00:00:00Z')
+  const collected: string[] = []
+  await dws.catchUp(account, [{ ...dm, threads: [] }, { ...group, threads: ['topic'] }], from, from + 60_000,
+    controller.signal, item => collected.push(item.message.id))
+  expect(collected).toEqual(['mention', 'history', 'mention'])
+  const text = '--literal \n AI拟稿 remains only when actually typed by the user'
+  await expect(dws.send(account, dm, text, 'key1')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+  await expect(dws.send(account, group, 'failed', 'key2')).resolves.toEqual({ state: 'failed' })
+  await expect(dws.send(account, group, 'unknown', 'key3', 'reference')).resolves.toEqual({ state: 'unknown', id: 'maybe' })
+  await expect(dws.send(account, dm, 'quote', 'key4', 'ref-dm')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+  const calls = cli.calls()
+  expect(calls).toContainEqual({ args: ['--profile', 'corp:me', 'auth', 'status', '--readonly', '-f', 'json'] })
+  expect(calls.some(call => call.args?.includes('+thread-replies'))).toBe(true)
+  expect(calls.some(call => call.args?.includes('+chat-messages'))).toBe(true)
+  const sends = calls.filter(call => call.body !== undefined)
+  expect(sends).toMatchObject([
+    { args: expect.arrayContaining(['--as', 'user', '--open-dingtalk-id', 'D-alice', '--msg-type', 'text', '--body-stdin', '--ai-tag=false', '--wait-delivery', '--idempotency-key', 'key1']), body: text },
+    { args: expect.arrayContaining(['--group', group.id, '+messages-send']), body: 'failed' },
+    { args: expect.arrayContaining(['--group', group.id, '+messages-reply', '--message-id', 'reference']), body: 'unknown' },
+    { args: expect.arrayContaining(['+messages-reply', '--message-id', 'ref-dm', '--wait-delivery']), body: 'quote' },
+  ])
+  expect(sends.every(call => call.args?.[0] === '--profile' && call.args[1] === 'corp:me')).toBe(true)
+})
+
+it('starts a runtime, both streams, and its ordinary effects without a GitHub repository or push account', async () => {
+  const cli = mockCli()
+  const host = await startRuntime(store => {
+    store.saveSettings({ ...store.settings(), sources: {} })
+  }, { cli: cli.executable, memoryDir: join(cli.directory, 'memory') })
+  cleanup.push(host.stop)
+  const { runtime } = host
+  expect(runtime.configured()).toBe(true)
+  expect(runtime.deployment.github).toBeUndefined()
+  expect(runtime.health.runtime?.state).toBe('ready')
+  runtime.effects.enqueue('notice', 'mock-check', { value: { from: 'test' }, summary: 'mock' })
+  await runtime.effects.idle('notice')
+  expect(runtime.effects.pending('notice', 'mock-check')).toBe(false)
+  await vi.waitFor(() => expect(runtime.dingtalk.status().connectionState).toBe('connected'), { timeout: 6000 })
+  await vi.waitFor(() => expect(runtime.dingtalk.pending().count).toBe(2), { timeout: 3000 })
+  await vi.waitFor(async () => {
+    expect((await host.api('GET', 'dingtalk/conversations')).body).toMatchObject({ profile: account.profile,
+      items: expect.arrayContaining([expect.objectContaining({ id: 'at-me', title: 'Mock group name', members: 4, muted: true })]) })
+  }, { timeout: 3000 })
+  const profile = encodeURIComponent(account.profile)
+  const chat = await host.api('GET', `dingtalk/conversations/all-direct/messages?profile=${profile}`)
+  const [draft] = chat.body.drafts as { id: string; revision: number }[]
+  expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision + 1 }))
+    .toMatchObject({ status: 409, body: { dingtalkCode: 'conflict' } })
+  expect(cli.calls(host.directory).filter(call => call.args?.includes('+listen-im'))).toHaveLength(2)
+  expect(cli.calls(host.directory).some(call => call.body)).toBe(false)
+  expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision }))
+    .toMatchObject({ status: 200, body: { state: 'sent' } })
+  expect(cli.calls(host.directory).filter(call => call.body).map(call => call.body)).toEqual(['Mock review text'])
+}, 12_000)
