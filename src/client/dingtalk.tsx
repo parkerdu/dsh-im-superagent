@@ -21,6 +21,7 @@ const failureKey = (error: unknown) => {
     if (error.details.dingtalkCode === 'approval_invalid') return 'ding.error.approvalInvalid'
     if (error.details.dingtalkCode === 'stale') return 'ding.error.stale'
     if (error.details.dingtalkCode === 'undo_expired') return 'ding.error.undo'
+    if (error.details.dingtalkCode === 'peer_id_required') return 'ding.error.peerIdRequired'
     if (error.status === 409) return 'ding.error.conflict'
     if (error.status === 503 || error.status === 0) return 'ding.error.offline'
   }
@@ -414,7 +415,7 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
         if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
         setNewBelow(false)
       }}>{t('ding.latest')}</Button>}
-      <Composer profile={profile} id={id} connected={connected} entry={composer} setEntry={setComposer} refresh={refresh} unlock={unlock}
+      <Composer profile={profile} conversation={selected} connected={connected} entry={composer} setEntry={setComposer} refresh={refresh} unlock={unlock}
         reported={page?.manualSends ?? []} />
       {undo && <div className="ding-undo" role="status">{t('ding.dismissed')}
         <Button size="sm" variant="outline" onClick={() => void restore()}>{t('ding.undo')}</Button></div>}
@@ -557,17 +558,25 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
   </article>
 }
 
-function Composer({ profile, id, connected, entry, setEntry, refresh, reported, unlock }: {
-  profile: string; id: string; connected: boolean; entry: ComposeEntry; setEntry: (change: SetStateAction<ComposeEntry>) => void
+function Composer({ profile, conversation, connected, entry, setEntry, refresh, reported, unlock }: {
+  profile: string; conversation: Conversation; connected: boolean; entry: ComposeEntry; setEntry: (change: SetStateAction<ComposeEntry>) => void
   refresh: () => Promise<void>; reported: { clientMsgId: string; state: SendState }[]; unlock: () => void
 }) {
   const { t, call } = usePanel()
+  const { id, kind, peerId } = conversation
   const { text, clientId, attempt, quote } = entry
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
   const [resetting, setResetting] = useState(false)
   const busy = useRef(false)
   const state = attempt === undefined || attempt === 'sending' ? attempt : reported.find(item => item.clientMsgId === clientId)?.state ?? attempt
-  const disabled = !connected || !text.trim() || state === 'sending' || state === 'delivery_unknown'
+  const replyToMsgId = quote?.conversation === id && !quote.displayOnly && quote.id.trim() ? quote.id : undefined
+  const needsPeer = kind === 'dm' && !peerId?.trim() && !replyToMsgId
+  const peerError = error === 'ding.error.peerIdRequired'
+  const blockedForPeer = needsPeer || peerError
+  const disabled = !connected || blockedForPeer || !text.trim() || state === 'sending' || state === 'delivery_unknown'
+  useEffect(() => {
+    setError(current => current === 'ding.error.peerIdRequired' ? undefined : current)
+  }, [peerId, replyToMsgId])
   const send = async () => {
     if (disabled || busy.current) return
     busy.current = true
@@ -576,7 +585,7 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
     setEntry({ ...entry, clientId: requestId, attempt: 'sending' })
     let submitted = false
     try {
-      const body = { profile, text, clientMsgId: requestId, replyToMsgId: quote?.id }
+      const body = { profile, text, clientMsgId: requestId, replyToMsgId }
       const { grant } = await call('POST dingtalk/conversations/:id/approval', { id, body })
       submitted = true
       const result = await call('POST dingtalk/conversations/:id/send', { id, body: { ...body, grant } })
@@ -586,6 +595,9 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
       if (key === 'ding.error.approvalRequired') {
         setEntry({ ...entry, clientId: requestId, attempt: undefined })
         unlock()
+      } else if (key === 'ding.error.peerIdRequired') {
+        setEntry({ ...entry, clientId: requestId, attempt: undefined })
+        setError(key)
       } else {
         const definite = !submitted || (error instanceof ApiError && [400, 403, 404, 409, 503].includes(error.status))
         setEntry({ ...entry, clientId: requestId, attempt: definite ? 'send_failed' : 'delivery_unknown' })
@@ -594,6 +606,9 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
     } finally { await refresh(); busy.current = false }
   }
   return <form className="ding-composer" onSubmit={event => { event.preventDefault(); void send() }}>
+    {blockedForPeer && <div className="ding-banner" role={peerError ? 'alert' : 'status'}>
+      <strong>{t('ding.peerIdRequiredTitle')}</strong><span>{t('ding.error.peerIdRequired')}</span>
+    </div>}
     {quote && <div className="ding-compose-quote"><span>{quote.sender} · {quote.text}</span><Button size="sm" title={t('close')}
       aria-label={t('close')} icon={<Icon name="close" />} disabled={state === 'sending' || state === 'delivery_unknown'}
       onClick={() => setEntry({ ...entry, clientId: '', attempt: undefined, quote: undefined })} /></div>}
@@ -604,11 +619,11 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() }
       }} />
     <div className="ding-compose-foot">
-      <small>{t('ding.composeHint')}</small>
-      <Button disabled={disabled} type="submit" size="sm" variant="primary" title={!connected ? t('ding.error.offline') : undefined}>{t(state === 'send_failed' ? 'ding.retrySend'
+      <small>{(!connected || !blockedForPeer) && t('ding.composeHint')}</small>
+      <Button disabled={disabled} type="submit" size="sm" variant="primary" title={!connected ? t('ding.error.offline') : blockedForPeer ? t('ding.peerIdRequiredTitle') : undefined}>{t(state === 'send_failed' ? 'ding.retrySend'
         : state === 'sending' ? 'ding.state.sending' : 'ding.manualSend')}</Button>
     </div>
-    {(error || state === 'send_failed' || state === 'delivery_unknown') && <p className="dt-error" role="alert">
+    {((error && !peerError) || state === 'send_failed' || state === 'delivery_unknown') && <p className="dt-error" role="alert">
       {t(state === 'delivery_unknown' ? 'ding.sendUnknown' : error ?? 'ding.sendFailed')}
       {state === 'delivery_unknown' && <Button size="sm" onClick={() => setResetting(true)}>{t('ding.newMessage')}</Button>}
     </p>}

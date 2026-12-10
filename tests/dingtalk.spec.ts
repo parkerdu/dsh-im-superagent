@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -217,6 +217,20 @@ function mockCli() {
     JSON.parse(line) as { args?: string[]; body?: string; ended?: string; pid?: number })
   return { directory, executable, calls }
 }
+
+it('rejects empty direct and group send targets before starting any DWS subprocess', async () => {
+  const cli = mockCli()
+  const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
+  for (const peerId of [undefined, '', ' \t\u00a0']) {
+    await expect(dws.send(account, { ...dm, peerId }, 'Mock direct', 'blank-dm')).resolves.toEqual({ state: 'failed' })
+  }
+  await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'blank-reference', ' \t')).resolves.toEqual({ state: 'failed' })
+  await expect(dws.send(account, { ...group, id: ' ' }, 'Mock group', 'blank-group')).resolves.toEqual({ state: 'failed' })
+  expect(existsSync(join(cli.directory, 'calls.jsonl'))).toBe(false)
+  await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'valid-reference', 'reference')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+  expect(cli.calls()).toEqual([{ args: expect.arrayContaining(['+messages-reply', '--message-id', 'reference']), body: 'Mock quote' }])
+  expect(cli.calls()[0]?.args).not.toContain('--open-dingtalk-id')
+})
 
 it('uses stable argument arrays, stderr ready, flattened NDJSON, SIGTERM, scoped history, and plain-text send and reply', async () => {
   const cli = mockCli()

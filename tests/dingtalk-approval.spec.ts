@@ -3,11 +3,12 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { registerHttp, type HttpHost } from '../src/app/http.ts'
+import { PanelApproval } from '../src/dingtalk/approval.ts'
 import type { Generate, MemoryInput } from '../src/dingtalk/memory.ts'
 import { normalizeOutbound } from '../src/dingtalk/text.ts'
-import { account, dm, fixture, group, panelSecret, reply } from './fixtures/dingtalk.ts'
+import { account, dm, event, fixture, group, historical, panelSecret, reply } from './fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const finish of cleanup.splice(0).reverse()) await finish() })
@@ -70,6 +71,91 @@ it('requires operator bootstrap and both session credentials on real HTTP approv
   expect(await f.post(`${draft}/approval`, review, { ...auth, origin: 'http://localhost:1234' })).toMatchObject({ status: 403 })
   expect(await f.post(`${draft}/send`, review, auth)).toMatchObject({ status: 403, body: { dingtalkCode: 'approval_invalid' } })
   expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it.each([null, '', ' \t\u00a0'])('requires a peer or an archived reference on outbound HTTP routes (stored peer %j)', async peerId => {
+  const f = await httpFixture()
+  const auth = await f.unlock()
+  using issue = vi.spyOn(PanelApproval.prototype, 'issue')
+  const profile = account.profile
+  const id = 'directory-direct'
+  const path = `conversations/${id}`
+  const target = { id, kind: 'dm' as const, title: 'Directory direct', updatedAt: f.time(), ...(peerId === null ? {} : { peerId }) }
+  const input = { profile, text: 'Synthetic manual text', clientMsgId: 'directory-client-1' }
+  const rejected = { status: 400, body: { error: 'peer_id_required', dingtalkCode: 'peer_id_required' } }
+  const readState = () => f.store.db.prepare('SELECT readSeq FROM dt_conversation WHERE profile=? AND id=?').get(profile, id)
+  const sendCount = () => f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_send').get()
+  f.dws.directory.mockResolvedValue([target])
+  expect(await f.post('conversations/refresh', { profile })).toMatchObject({ status: 200, body: { count: 1 } })
+  const history = { ...historical('display-only', f.time() - 1000).message, conversation: id }
+  f.dws.recentMessages.mockResolvedValue([history])
+  expect(await f.post(`${path}/messages/refresh`, { profile })).toMatchObject({ status: 200, body: { count: 1 } })
+  expect(await f.request('GET', `dingtalk/${path}/messages?profile=${profile}`)).toMatchObject({ status: 200, body: {
+    messages: [expect.objectContaining({ id: history.id, displayOnly: true })], drafts: [],
+  } })
+  expect(f.dws.recentMessages.mock.calls[0]?.[1]).toMatchObject({ id, peerId })
+  expect(readState()).toEqual({ readSeq: 0 })
+  for (const action of ['approval', 'send']) {
+    for (const replyToMsgId of [undefined, '', ' \t', 'unknown', 'b', history.id]) {
+      expect(await f.post(`${path}/${action}`, { ...input, replyToMsgId }, auth)).toMatchObject(rejected)
+    }
+  }
+
+  // Preserve an archived reference while recreating the legacy missing-peer row.
+  const receive = (messageId: string) => f.dws.listeners.get('all-direct')!.receive({ ...event(messageId, { at: f.time() }),
+    conversation_id: id, sender_open_dingtalk_id: 'D-mock-directory-peer' })
+  receive('archived-reference')
+  await f.service.idle()
+  const draft = f.draft(id)
+  const draftPath = `drafts/${draft.id}`
+  f.store.db.prepare('UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=?').run(peerId, profile, id)
+  f.store.db.prepare("UPDATE dt_draft SET value=json_remove(value, '$.replyTo') WHERE id=?").run(draft.id)
+  const review = { profile, revision: draft.revision }
+  for (const action of ['approval', 'send']) {
+    expect(await f.post(`${draftPath}/${action}`, review, auth)).toMatchObject(rejected)
+    expect(await f.post(`${draftPath}/${action}`, { ...review, text: 'Synthetic edit' }, auth)).toMatchObject(rejected)
+  }
+  expect(issue).not.toHaveBeenCalled()
+  expect(sendCount()).toEqual({ count: 0 })
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(f.draft(id).state).toBe('pending_review')
+
+  const read = async () => (await f.request('GET', 'dingtalk/conversations')).body
+  expect(await f.post('conversations/refresh', { profile })).toMatchObject({ status: 200 })
+  expect(await f.post(`${path}/messages/refresh`, { profile })).toMatchObject({ status: 200 })
+  expect(await f.request('GET', `dingtalk/${path}/messages?profile=${profile}`)).toMatchObject({ status: 200 })
+  expect(await read()).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id, unreadCount: 1 })]) })
+  expect(readState()).toEqual({ readSeq: 0 })
+  expect(await f.post(`${path}/mark`, { profile })).toMatchObject({ status: 200 })
+  expect(await read()).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id, unreadCount: 0 })]) })
+  expect(readState()!.readSeq).toBeGreaterThan(0)
+
+  const send = async (route: string, body: object) => {
+    const approval = await f.post(`${route}/approval`, body, auth)
+    expect(approval).toMatchObject({ status: 200, body: { grant: expect.any(String) } })
+    expect(await f.post(`${route}/send`, { ...body, grant: approval.body.grant }, auth))
+      .toMatchObject({ status: 200, body: { state: 'sent' } })
+  }
+  await send(path, { ...input, replyToMsgId: 'archived-reference' })
+  f.store.db.prepare("UPDATE dt_draft SET value=json_set(value, '$.replyTo', ?) WHERE id=?").run('archived-reference', draft.id)
+  await send(draftPath, { ...review, text: 'Synthetic quoted edit' })
+  const direct = { ...input, clientMsgId: 'directory-client-2' }
+  const storePeer = f.store.db.prepare('UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=?')
+  storePeer.run('D-mock-directory-peer', profile, id)
+  const approval = await f.post(`${path}/approval`, direct, auth)
+  expect(approval).toMatchObject({ status: 200, body: { grant: expect.any(String) } })
+  const outbound = { ...direct, grant: approval.body.grant }
+  storePeer.run(peerId, profile, id)
+  expect(await f.post(`${path}/send`, outbound, auth)).toMatchObject(rejected)
+  expect(sendCount()).toEqual({ count: 2 })
+  expect(f.dws.send).toHaveBeenCalledTimes(2)
+  f.advance(1000)
+  receive('peer-backfill')
+  await f.service.idle()
+  expect(await f.post(`${path}/send`, outbound, auth)).toMatchObject({ status: 200, body: { state: 'sent' } })
+  expect(f.dws.send.mock.calls.map(([, target, , , quote]) => [target.id, target.peerId, quote])).toEqual([
+    [id, peerId, 'archived-reference'], [id, peerId, 'archived-reference'], [id, 'D-mock-directory-peer', undefined],
+  ])
 })
 
 it('binds one short-lived approval to session, profile, target, reference, normalized text, mode, ID and revision', async () => {

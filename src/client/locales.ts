@@ -93,6 +93,7 @@ const TEXT = {
   'ding.confirmNewMessage': ['保留上一条消息的待确认记录并开始写新消息？', 'Keep the previous delivery record and start a new message?'],
   'ding.compose': ['输入人工消息', 'Write a message'],
   'ding.composeHint': ['Enter 发送 · Shift+Enter 换行', 'Enter to send · Shift+Enter for a new line'],
+  'ding.peerIdRequiredTitle': ['缺少单聊对端 ID', 'Recipient ID missing'],
   'ding.closeInspector': ['关闭记忆检查器', 'Close memory inspector'],
   'ding.memory': ['记忆检查器', 'Memory inspector'],
   'ding.selectMemory': ['选择会话以查看相关记忆', 'Select a conversation to inspect its memory'],
@@ -127,6 +128,7 @@ const TEXT = {
   'ding.error.conflict': ['拟稿或会话已在别处更新。已刷新状态，请重新确认。', 'The draft or conversation changed elsewhere. Review the latest state.'],
   'ding.error.undo': ['撤销时间已过', 'The undo window has expired'],
   'ding.error.offline': ['钉钉未连接，发送暂停。', 'DingTalk is offline. Sending is paused.'],
+  'ding.error.peerIdRequired': ['收到对方消息补齐 ID 后即可发送，也可以选择一条支持引用的已有消息回复。', 'Send once an incoming message from this contact supplies their ID, or quote an existing message that supports replies.'],
   'ding.error.request': ['操作未完成，请刷新状态。', 'The request could not be completed. Refresh to check its state.'],
   // Shared
   title: ['Superagent', 'Superagent'],

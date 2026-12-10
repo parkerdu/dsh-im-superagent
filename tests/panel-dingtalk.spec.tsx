@@ -203,6 +203,69 @@ it('sends manual text explicitly and renders unknown delivery without any retry 
   expect(all('.ding-composer button').some(button => button.textContent === zh['ding.retrySend'])).toBe(false)
 })
 
+it.each([['Chinese', zh], ['English', en]] as const)('blocks click and Enter without a DM peer and shows the %s explanation', async (_locale, dictionary) => {
+  const f = await fixture(undefined, dws => dws.directory.mockResolvedValue([
+    { id: dm.id, kind: 'dm', title: dm.title, peerId: ' \t', updatedAt: Date.now() },
+  ]))
+  close = f.close
+  server.dingtalk = f.service
+  await mount(dictionary)
+  await click(all('.ding-conversation')[0]!)
+  const composer = field<HTMLTextAreaElement>(dictionary['ding.compose']!)
+  const send = find(dictionary['ding.manualSend']!, '.ding-composer button') as HTMLButtonElement
+  await type(composer, 'Retained synthetic text')
+  expect(send.disabled).toBe(true)
+  expect(send.title).toBe(dictionary['ding.peerIdRequiredTitle'])
+  const hint = all('.ding-composer [role="status"]')[0]!
+  expect(hint.querySelector('strong')?.textContent).toBe(dictionary['ding.peerIdRequiredTitle'])
+  expect(hint.textContent).toContain(dictionary['ding.error.peerIdRequired'])
+  await click(send)
+  await act(async () => { composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  await settle()
+  expect(composer.value).toBe('Retained synthetic text')
+  expect(all('[role="dialog"]')).toHaveLength(0)
+  expect(server.requests.some(({ path }) => /\/(?:approval|send|unlock)$/.test(path))).toBe(false)
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it('localizes a server-side peer change and restores the retained Composer with a quote or a live peer', async () => {
+  const f = await chat()
+  const composer = field<HTMLTextAreaElement>(zh['ding.compose'])
+  const send = find(zh['ding.manualSend'], '.ding-composer button') as HTMLButtonElement
+  const message = 'Retained through the peer change'
+  await type(composer, message)
+  expect(send.disabled).toBe(false)
+  expect(server.requests.some(({ path }) => path === `dingtalk/conversations/${dm.id}/mark`)).toBe(true)
+  const conversations = f.service.conversations()
+  const staleList = vi.spyOn(f.service, 'conversations').mockReturnValue(conversations)
+  f.store.db.prepare('UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=?').run(' \t', account.profile, dm.id)
+  await click(send)
+  expect(all('.ding-composer [role="alert"]')[0]?.textContent).toContain(zh['ding.error.peerIdRequired'])
+  expect(send.disabled).toBe(true)
+  expect(composer.value).toBe(message)
+  expect(server.requests.filter(({ path }) => path.endsWith('/approval'))).toHaveLength(1)
+  expect(server.requests.filter(({ path }) => path.endsWith('/send'))).toHaveLength(0)
+  expect(f.dws.send).not.toHaveBeenCalled()
+  staleList.mockRestore()
+  await update()
+  expect(send.disabled).toBe(true)
+  await click(zh['ding.reply'])
+  expect(send.disabled).toBe(false)
+  expect(text()).not.toContain(zh['ding.error.peerIdRequired'])
+  await click(find(zh.close, '.ding-compose-quote button'))
+  expect(send.disabled).toBe(true)
+  expect(composer.value).toBe(message)
+  f.advance(1000)
+  f.ingest('peer-backfill')
+  await f.service.idle()
+  await update()
+  expect(send.disabled).toBe(false)
+  expect(text()).not.toContain(zh['ding.error.peerIdRequired'])
+  expect(composer.value).toBe(message)
+  await click(send)
+  expect(f.dws.send.mock.calls.map(([, target, text, , quote]) => [target.peerId, text, quote])).toEqual([[dm.peerId, message, undefined]])
+})
+
 it('opens the shared unlock dialog for a manual send and preserves the text without an error after Cancel', async () => {
   const f = await chat(false)
   const message = 'Keep this message until sending is unlocked'

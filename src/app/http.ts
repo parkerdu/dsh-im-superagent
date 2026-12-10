@@ -158,7 +158,7 @@ const Profile = z.string().min(1).max(512)
 const ClientMessageId = z.string().min(8).max(128)
 const Revision = z.object({ profile: Profile, revision: z.number().int().positive() })
 const DraftSend = Revision.extend({ text: z.string().optional(), forceSendIfStale: z.boolean().optional() }).strict()
-const ManualSend = z.object({ profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().min(1).optional() }).strict()
+const ManualSend = z.object({ profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().optional() }).strict()
 const Grant = z.string().max(128).optional()
 const PanelCookie = 'dsh-dingtalk-panel'
 const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().refine(value => value !== 0).optional() })

@@ -115,6 +115,7 @@ pnpm check && scripts/dsh-im-superagent restart
 ## 本机模型开关
 
 默认启动及同端口重启关闭模型。仅在 Owner 已批准模型及对话数据的处理范围、且专用 DSH profile 已通过受保护的 DSH 凭据存储配置对应凭据时，才使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
+`--enable-local-llm` 会读取并解析 `~/.dsh/settings.yaml`，生成权限为 `0600` 的专用配置时省略 provider 的内联 `apiKey` 和 `headers`，建议在源配置中使用 DSH 凭据引用。
 
 恢复关闭使用 `scripts/dsh-im-superagent restart`。默认启动会清除专用 patch 的默认模型覆盖并禁用模型适配器，保留宿主依赖的默认模型选择器。通过本机 `GET /orchestrator/api/models` 核对可路由 provider 数量为零，验收只记录数量。
 

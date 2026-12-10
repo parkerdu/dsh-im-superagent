@@ -311,11 +311,14 @@ export class DingTalk {
       if (conversation.kind === 'group' && !message.mentioned && !message.own) return false
       if (message.threadId) this.run('INSERT OR IGNORE INTO dt_thread VALUES (?, ?, ?)', profile, conversation.id, message.threadId)
       if (message.own) return false
+      const storedPeer = conversation.kind === 'dm'
+        ? this.one<{ peerId: string | null }>('SELECT peerId FROM dt_conversation WHERE profile = ? AND id = ?', profile, conversation.id)?.peerId
+        : null
       this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId) VALUES(?,?,?,?,?)
         ON CONFLICT(profile,id) DO UPDATE SET directoryOnly = 0,
           title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END,
-          peerId = COALESCE(peerId, excluded.peerId)`,
-      profile, conversation.id, conversation.kind, conversation.title, conversation.peerId ?? null)
+          peerId = COALESCE(excluded.peerId, peerId)`,
+      profile, conversation.id, conversation.kind, conversation.title, storedPeer?.trim() ? storedPeer : conversation.peerId?.trim() || null)
       const inserted = this.persistMessage(profile, message, raw)
       if (!inserted.changes) return false
       const sequence = Number(inserted.lastInsertRowid)
@@ -533,24 +536,32 @@ export class DingTalk {
       ? this.draftSend(account, id, input as SendInput).binding : this.manualSend(account, id, input as ManualInput).binding))
   }
 
+  private outboundReference(profile: string, id: string, replyTo?: string | null) {
+    const target = this.conversation(profile, id)
+    const source = replyTo?.trim() ? this.message(profile, replyTo) : undefined
+    if (source?.conversation === id) return source
+    if (target.kind === 'dm' && !target.peerId?.trim()) throw new DingTalkError(400, 'peer_id_required')
+    if (replyTo != null) throw missing()
+  }
+
   private draftSend(account: Account, id: string, input: SendInput) {
     const { draft, row: stored } = this.requireDraft(account.profile, id, input.revision)
     if (draft.state !== 'pending_review' && draft.state !== 'stale_pending' && draft.state !== 'send_failed') throw conflict()
-    const staleNewMsgCount = this.newer(account.profile, draft.conversation, stored.cutoff, this.message(account.profile, draft.replyTo)?.at)
+    const source = this.outboundReference(account.profile, draft.conversation, draft.replyTo?.trim() ? draft.replyTo : null)
+    const replyTo = source?.id ?? null
+    const staleNewMsgCount = this.newer(account.profile, draft.conversation, stored.cutoff, source?.at)
     const incomplete = !!this.statusValue.historyIncomplete || this.statusValue.reason === 'catchup_failed'
     if ((draft.staleNewMsgCount || staleNewMsgCount || incomplete) && !input.forceSendIfStale) throw new DingTalkError(409, 'stale')
     const text = textSchema.parse(input.text ?? draft.submittedText ?? draft.text)
     const mode = input.text !== undefined || (!!draft.submittedText && text !== normalizeOutbound(draft.originalText)) ? 'edit' : 'send'
-    const binding = JSON.stringify([mode, account.profile, draft.conversation, draft.replyTo, sha256(text), id, draft.revision,
+    const binding = JSON.stringify([mode, account.profile, draft.conversation, replyTo, sha256(text), id, draft.revision,
       !!input.forceSendIfStale, staleNewMsgCount, incomplete, input.text !== undefined])
-    return { draft, staleNewMsgCount, text, binding }
+    return { draft, staleNewMsgCount, text, replyTo, binding }
   }
 
   private manualSend(account: Account, id: string, input: ManualInput) {
-    this.conversation(account.profile, id)
-    if (input.replyToMsgId && this.message(account.profile, input.replyToMsgId)?.conversation !== id) throw missing()
+    const replyTo = this.outboundReference(account.profile, id, input.replyToMsgId)?.id ?? null
     const text = textSchema.parse(input.text)
-    const replyTo = input.replyToMsgId ?? null
     const binding = JSON.stringify(['manual', account.profile, id, replyTo, sha256(text), input.clientMsgId])
     return { text, replyTo, binding }
   }
@@ -559,10 +570,10 @@ export class DingTalk {
     const session = this.#approval.session(auth)
     const account = this.readyAccount(input.profile)
     const row = this.atomic(() => {
-      const { draft, staleNewMsgCount, text, binding } = this.draftSend(account, id, input)
+      const { draft, staleNewMsgCount, text, replyTo, binding } = this.draftSend(account, id, input)
       this.#approval.consume(session, grant, binding)
       const key = hash('draft-send', account.profile, draft.id, String(draft.revision), text)
-      const row = this.claimSend({ key, profile: account.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo: draft.replyTo })
+      const row = this.claimSend({ key, profile: account.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo })
       this.put({ ...draft, staleNewMsgCount, submittedText: text, state: 'sending' })
       return row
     })
@@ -618,7 +629,7 @@ export class DingTalk {
         if (stored) {
           const draft = this.draftValue(stored)
           this.put({ ...draft, state, staleNewMsgCount: this.newer(row.profile, row.conversation, stored.cutoff,
-            this.message(row.profile, draft.replyTo)?.at) })
+            row.replyTo ? this.message(row.profile, row.replyTo)?.at : undefined) })
         }
       }
       return { state }
@@ -636,7 +647,7 @@ export class DingTalk {
     }, raw)
     if (draft) {
       const peer = this.conversation(row.profile, row.conversation)
-      const source = this.message(row.profile, draft.replyTo)
+      const source = row.replyTo ? this.message(row.profile, row.replyTo) : undefined
       const jobId = edited && source ? this.enqueue('edited', row.profile, source, peer, draft.revision,
         { originalDraft: draft.originalText, editedText: row.text }, draft.id) : draft.jobId
       this.put({ ...draft, state: 'sent', jobId })

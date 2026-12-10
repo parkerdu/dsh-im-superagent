@@ -342,7 +342,7 @@ export class Dws implements Connection {
       const kind = row.conversationType === 'group' ? 'group' : row.conversationType === 'direct' ? 'dm' : undefined
       if (!id || !kind || entries.has(id)) continue
       // The directory's owner field is not the direct peer. Only use an explicit peer ID.
-      const peerId = kind === 'dm' ? str(row.peerOpenDingTalkId, row.peerOpenDingtalkId) : ''
+      const peerId = kind === 'dm' ? str(row.peerOpenDingTalkId, row.peerOpenDingtalkId).trim() : ''
       entries.set(id, { id, kind, title: str(row.name, row.title, id),
         updatedAt: timestamp(row.lastMsgCreateAt, row.createAt), ...(peerId ? { peerId } : {}) })
     }
@@ -374,6 +374,8 @@ export class Dws implements Connection {
   }
 
   async send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery> {
+    if (replyTo !== undefined && !replyTo.trim()) return { state: 'failed' }
+    if (!replyTo && !(target.kind === 'group' ? target.id : target.peerId)?.trim()) return { state: 'failed' }
     const flags = replyTo ? [...(target.kind === 'group' ? targetFlags(target) : []), '--message-id', replyTo, '--content', '-']
       : [...targetFlags(target), '--msg-type', 'text', '--text', '-']
     const args = ['--profile', account.profile, 'chat', replyTo ? '+messages-reply' : '+messages-send', '--as', 'user',
