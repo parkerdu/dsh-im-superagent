@@ -229,6 +229,8 @@ export class Dws implements Connection {
   async catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, emit: (item: Incoming) => void) {
     const failures: unknown[] = []
     const query = (args: string[]) => this.query(['--profile', account.profile, 'chat', ...args, '-f', 'json'], signal)
+    // The CLI excludes the upper boundary. Keep the local window inclusive at millisecond precision.
+    const end = iso(until + 1)
     const route = new Map(targets.map(target => [target.id, target]))
     const mentions = new Map<string, Set<string>>()
     const admitted = (value: unknown, target: HistoryTarget, threadId?: string) => {
@@ -240,7 +242,7 @@ export class Dws implements Connection {
     // The CLI's projected history omits mention targets. Its targeted mention
     // read proves scope even when the projected message has no mention fields.
     try {
-      const result = await query(['message', 'list-mentions', '--start', iso(from), '--end', iso(until), '--page-all'])
+      const result = await query(['message', 'list-mentions', '--start', iso(from), '--end', end, '--page-all'])
       const data = record(result.result ?? result)
       if (Array.isArray(data.conversationMessagesList)) {
         for (const group of list(data.conversationMessagesList)) {
@@ -266,7 +268,7 @@ export class Dws implements Connection {
     } catch (error) { failures.push(error) }
     // Discover active direct conversations, including a new peer encountered during the gap.
     try {
-      const result = await query(['+recent-conversations', '--start', seconds(from), '--end', seconds(until + 999), '--total-timeout', '55'])
+      const result = await query(['+recent-conversations', '--start', seconds(from), '--end', seconds(until + 1000), '--total-timeout', '55'])
       for (const value of list(result.conversations)) {
         const row = record(value)
         const id = str(row.conversationId, row.openConversationId)
@@ -280,7 +282,7 @@ export class Dws implements Connection {
       const seen = new Set(target.threads)
       try {
         const flags = target.kind === 'dm' && !target.peerId ? ['--conversation-id', target.id] : targetFlags(target)
-        const history = await query(['+chat-messages', ...flags, '--start', iso(from), '--end', iso(until),
+        const history = await query(['+chat-messages', ...flags, '--start', iso(from), '--end', end,
           '--order', 'asc', '--page-all', '--limit', '100', '--no-reactions'])
         for (const value of list(history.messages ?? history.items)) {
           const thread = record(value)
@@ -298,7 +300,7 @@ export class Dws implements Connection {
           for (let page = 0; ; page++) {
             if (page === 100) throw new Error('dws thread history exceeded page budget')
             const replies = await query(['+thread-replies', '--group', target.id, '--thread-id', thread,
-              ...(token ? ['--page-token', token] : ['--time', iso(until)]), '--limit', '100', '--no-reactions'])
+              ...(token ? ['--page-token', token] : ['--time', end]), '--limit', '100', '--no-reactions'])
             const rows = list(replies.replies ?? replies.messages ?? replies.items)
             for (const value of rows) admitted(value, target, thread)
             if (list(replies.failures).length || replies.paginationKnown === false) throw new Error('dws thread history incomplete')

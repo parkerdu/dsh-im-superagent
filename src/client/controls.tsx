@@ -180,8 +180,9 @@ function trapTab(event: globalThis.KeyboardEvent, dialog: HTMLElement) {
   }
 }
 /** Accessible modal dialog with focus trapping, Escape/backdrop dismissal, and focus restoration. */
-export function Modal({ open, onClose, title, closeLabel, description, footer, className, children }: {
+export function Modal({ open, onClose, title, closeLabel, description, footer, className, initialFocusId, children }: {
   open: boolean; onClose: () => void; title: string; closeLabel: string; description?: string; footer?: ReactNode; className?: string
+  initialFocusId?: string
   children?: ReactNode
 }) {
   const dialog = useRef<HTMLDivElement>(null)
@@ -191,14 +192,16 @@ export function Modal({ open, onClose, title, closeLabel, description, footer, c
   useEffect(() => {
     if (!open) return
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-    dialog.current?.focus()
+    const initialFocus = initialFocusId ? document.getElementById(initialFocusId) : null
+    if (initialFocus && dialog.current?.contains(initialFocus)) initialFocus.focus()
+    else dialog.current?.focus()
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') close.current()
       else if (event.key === 'Tab' && dialog.current) trapTab(event, dialog.current)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown); opener?.focus() }
-  }, [open])
+  }, [open, initialFocusId])
   if (!open) return null
   return createPortal(<div className="dt-modal-root" role="presentation">
     <div className="dt-modal-mask" aria-hidden="true" onClick={onClose} />

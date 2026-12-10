@@ -19,7 +19,9 @@ const UNDO = 5000
 const HISTORY_SLICE = 6 * 60 * 60_000
 const reviewStates = "'pending_review', 'stale_pending', 'send_failed'"
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
-const textSchema = z.string().max(24_000).refine(value => !value.includes('\0')).transform(normalizeOutbound).refine(value => !!value.trim())
+const inputText = z.string().max(24_000).refine(value => !value.includes('\0'))
+const textSchema = inputText.transform(normalizeOutbound).refine(value => !!value.trim())
+const feedbackSchema = inputText.refine(value => !!value.trim())
 interface SendRow {
   key: string; profile: string; conversation: string; clientId: string; draftId: string | null
   text: string; replyTo: string | null; state: SendState; messageId: string | null
@@ -39,6 +41,7 @@ export class DingTalk {
   private stopping?: Promise<void>
   private memoryRun?: Promise<void>
   private recovery?: Promise<void>
+  private readonly projectionRetries = new Set<Promise<void>>()
   private draftRun?: Promise<void>
   private readonly sends = new Set<Promise<SendResult>>()
   private readonly descriptions = new Map<string, { at: number; task: Promise<void> }>()
@@ -560,7 +563,7 @@ export class DingTalk {
       if (!['pending_review', 'stale_pending', 'send_failed'].includes(draft.state)) throw conflict()
       const source = this.message(profile, draft.replyTo)!
       const jobId = this.enqueue('correction', profile, source, this.conversation(profile, draft.conversation),
-        revision, { originalDraft: draft.originalText, correctionFeedback: textSchema.parse(feedback) }, draft.id)
+        revision, { originalDraft: draft.originalText, correctionFeedback: feedbackSchema.parse(feedback) }, draft.id)
       const updated: Draft = { ...draft, state: 'regenerating', jobId }
       this.put(updated)
       return updated
@@ -636,15 +639,24 @@ export class DingTalk {
   async retryProjection(conversation: string, expected: string, id: string) {
     const profile = this.requireProfile(expected)
     this.conversation(profile, conversation)
-    if (!this.memories.projections({ account: profile, conversation }).some(issue => issue.id === id)) throw missing()
-    await this.recoverMemory()
+    const task = this.memories.retryProjection({ account: profile, conversation }, id, this.lifetime.signal).then(found => {
+      if (!found) throw missing()
+      this.reconcileProjection(id)
+      this.kickDraft()
+    }).finally(() => this.projectionRetries.delete(task))
+    this.projectionRetries.add(task)
+    await task
     return { retried: true as const }
+  }
+
+  private reconcileProjection(id: string) {
+    const version = this.memories.version(id)
+    if (version !== undefined) this.run("UPDATE dt_job SET state='committed',version=? WHERE id=? AND state='blocked'", version, id)
   }
 
   private reconcileProjections() {
     for (const { id } of this.rows<{ id: string }>("SELECT id FROM dt_job WHERE state='blocked'")) {
-      const version = this.memories.version(id)
-      if (version !== undefined) this.run("UPDATE dt_job SET state='committed',version=? WHERE id=?", version, id)
+      this.reconcileProjection(id)
     }
     this.kickDraft()
   }
@@ -734,12 +746,13 @@ export class DingTalk {
       return { version: 0, memoryMd: '', peopleMd: '', notes: [], sourceIds: [] }
     }
   }
-  async idle() { await Promise.allSettled([this.memoryRun, this.draftRun, this.recovery]); await this.draftRun }
+  async idle() { await Promise.allSettled([this.memoryRun, this.draftRun, this.recovery, ...this.projectionRetries]); await this.draftRun }
   stop() { return this.stopping ??= this.shutdown() }
   private async shutdown() {
     this.enabled = false
     this.lifetime.abort()
-    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
+    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, ...this.projectionRetries,
+      ...this.sends, ...[...this.descriptions.values()].map(value => value.task)])
     this.memory?.close()
   }
 }

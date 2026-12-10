@@ -176,6 +176,7 @@ function mockCli() {
     'const get = flag => has(flag) ? args[args.indexOf(flag) + 1] : undefined',
     'const print = value => console.log(JSON.stringify(value))',
     'const timeline = fs.existsSync("timeline.json") ? JSON.parse(fs.readFileSync("timeline.json", "utf8")) : null',
+    'const inWindow = row => Date.parse(get("--start")) <= row.createTime && row.createTime < Date.parse(get("--end"))',
     'const log = value => fs.appendFileSync("calls.jsonl", JSON.stringify(value) + "\\n")',
     "if (has('listen-im') || has('+listen-im')) {",
     "  const close = () => { log({ ended: get('--kind') }); process.exit(0) }",
@@ -194,12 +195,16 @@ function mockCli() {
     '  log({ args });',
     "  if (has('profile')) print({ currentProfile: 'corp:me', profiles: [{ profile: 'corp:me', userId: 'me', userName: 'Operator', openDingTalkId: 'D-self', isCurrent: true }, { profile: 'corp:other', userId: 'other', openDingTalkId: 'D-other' }] });",
     "  else if (has('status')) print({ authenticated: true, token_valid: true });",
-    "  else if (timeline && has('list-mentions')) print({ complete: true, result: { conversationMessagesList: [] } });",
+    "  else if (timeline && has('list-mentions')) print({ complete: true, result: { conversationMessagesList: (timeline.mentions || []).map(group => ({ ...group, messages: group.messages.filter(inWindow) })) } });",
     "  else if (has('list-mentions')) print({ complete: true, result: { conversationMessagesList: [{ singleChat: false, openConversationId: 'group-1', messages: [{ openMessageId: 'mention', senderOpenDingTalkId: 'D-alice', timestamp: 1767225601000, threadId: 'topic', content: 'mention' }] }] } });",
     "  else if (has('+recent-conversations')) print({ complete: true, conversations: [] });",
     "  else if (has('+conversation-info')) print({ result: { openConversationId: get('--group'), title: 'Mock group name', memberCount: 4, muted: true } });",
-    "  else if (timeline && has('+chat-messages')) print({ complete: true, messages: timeline.history[get('--group') || get('--open-dingtalk-id')] || [] });",
-    "  else if (timeline && has('+thread-replies')) print(timeline.replies[get('--thread-id')]?.[get('--page-token') || 'first'] || { complete: true, replies: [] });",
+    "  else if (timeline && has('+chat-messages')) print({ complete: true, messages: (timeline.history[get('--group') || get('--open-dingtalk-id')] || []).filter(inWindow) });",
+    "  else if (timeline && has('+thread-replies')) {",
+    "    const page = timeline.replies[get('--thread-id')]?.[get('--page-token') || 'first'] || { complete: true, replies: [] };",
+    "    const cursor = get('--time') ? Date.parse(get('--time')) : Number(get('--page-token'));",
+    "    print({ ...page, replies: page.replies.filter(row => row.createTime < cursor) });",
+    '  }',
     "  else if (has('+chat-messages')) print({ complete: true, messages: [ { messageId: 'history', conversationId: 'direct-1', senderId: 'D-alice', createTime: '2026-01-01T00:00:01Z', text: 'from other' }, { messageId: 'outside', conversationId: 'group-1', senderId: 'D-alice', createTime: '2026-01-01T00:00:01Z', text: 'no mention' } ] });",
     "  else if (has('+thread-replies')) print({ complete: true, replies: [{ messageId: 'mention', senderId: 'D-alice', atUserIds: ['me'], createTime: '2026-01-01T00:00:01Z', text: 'thread' }] });",
     '  else process.exitCode = 2;',
@@ -302,9 +307,9 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
       .toEqual(['all-direct', 'all-direct', 'at-me', 'at-me'])
     expect(calls.flatMap(call => call.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
     expect(calls.findLast(call => call.args?.includes('+chat-messages') && call.args.includes(dm.peerId))?.args).toEqual(
-      expect.arrayContaining(['--profile', account.profile, '--start', new Date(oldest).toISOString(), '--end', new Date(now).toISOString()]))
+      expect.arrayContaining(['--profile', account.profile, '--start', new Date(oldest).toISOString(), '--end', new Date(now + 1).toISOString()]))
     expect(calls.findLast(call => call.args?.includes('+thread-replies') && call.args.includes('--time'))?.args).toEqual(
-      expect.arrayContaining(['--profile', account.profile, '--group', group.id, '--thread-id', 'seeded-topic', '--time', new Date(now).toISOString()]))
+      expect.arrayContaining(['--profile', account.profile, '--group', group.id, '--thread-id', 'seeded-topic', '--time', new Date(now + 1).toISOString()]))
     expect(calls.findLast(call => call.args?.includes('--page-token'))?.args).toEqual(
       expect.arrayContaining(['+thread-replies', '--thread-id', 'seeded-topic', '--page-token', String(now - 1)]))
     const archived = service.messages(group.id, account.profile).messages
@@ -314,6 +319,34 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
     expect(calls.some(call => call.args?.includes('--wait-delivery'))).toBe(false)
   }, { timeout: 6000 })
 }, 15_000)
+
+it('archives both edges of adjacent closed history slices from the half-open DWS adapter without duplicate IDs', async () => {
+  const cli = mockCli()
+  const f = await open()
+  const signal = new AbortController().signal
+  const dws = new Dws(cli.executable, cli.directory, signal)
+  const readyAt = f.time()
+  const targets = [{ ...dm, threads: [] }, { ...group, threads: ['boundary-thread'] }]
+  const aroundBoundary = (prefix: string, target: typeof dm | typeof group) => [-1, 0, 1].map(offset => ({
+    messageId: `${prefix}:${offset}`, conversationId: target.id, senderId: dm.peerId, createTime: readyAt + offset, text: 'Synthetic history',
+    ...(prefix === 'thread' ? { atUserIds: [account.userId] } : {}),
+  }))
+  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
+    history: { [dm.peerId]: aroundBoundary('direct', dm) },
+    mentions: [{ singleChat: false, openConversationId: group.id, messages: aroundBoundary('mention', group) }],
+    replies: { 'boundary-thread': { first: { complete: true, replies: aroundBoundary('thread', group) } } },
+  }))
+  const collect = (from: number, until: number) => dws.catchUp(account, targets, from, until, signal, item => f.service.ingest(account, item))
+  const ids = (target: typeof dm | typeof group) => f.service.messages(target.id, account.profile).messages.map(message => message.id)
+
+  await collect(readyAt - 1, readyAt)
+  expect(ids(dm)).toEqual(['direct:-1', 'direct:0'])
+  expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0'])
+  await collect(readyAt, readyAt + 1)
+  expect(ids(dm)).toEqual(['direct:-1', 'direct:0', 'direct:1'])
+  expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0', 'mention:1', 'thread:1'])
+  expect(f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_message').get()).toEqual({ count: 9 })
+})
 
 it('starts a runtime, both streams, and its ordinary effects without a GitHub repository or push account', async () => {
   const cli = mockCli()

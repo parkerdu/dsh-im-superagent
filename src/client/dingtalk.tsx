@@ -58,6 +58,8 @@ function UnlockPanel({ close }: { close: () => void }) {
   const [error, setError] = useState(false)
   const [secret, setSecret] = useState('')
   const inputId = useId()
+  const formId = useId()
+  const cancel = () => { if (!busy.current) close() }
   const unlock = async () => {
     if (busy.current) return
     busy.current = true
@@ -71,13 +73,15 @@ function UnlockPanel({ close }: { close: () => void }) {
     } catch { setError(true) }
     finally { busy.current = false; setBusy(false) }
   }
-  return <Modal open title={t('ding.unlock')} closeLabel={t('close')} onClose={() => { if (!busy.current) close() }}>
-    <form className="ding-entry" onSubmit={event => { event.preventDefault(); void unlock() }}>
+  return <Modal open title={t('ding.unlock')} closeLabel={t('close')} initialFocusId={inputId} onClose={cancel} footer={<>
+    <Button onClick={cancel} disabled={unlocking}>{t('cancel')}</Button>
+    <Button form={formId} type="submit" variant="primary" disabled={unlocking || !secret.trim()}>{t('ding.unlock')}</Button>
+  </>}>
+    <form id={formId} className="ding-entry" onSubmit={event => { event.preventDefault(); void unlock() }}>
       <label htmlFor={inputId}>{t('ding.approvalSecret')}</label>
-      <input id={inputId} type="password" className="dt-input" autoComplete="off" value={secret} maxLength={128}
+      <Input id={inputId} type="password" autoFocus autoComplete="off" value={secret} maxLength={128}
         onChange={event => setSecret(event.target.value)} />
       {error && <p className="dt-error" role="alert">{t('ding.error.approvalSecret')}</p>}
-      <div className="ding-draft-actions"><Button type="submit" variant="primary" disabled={unlocking || !secret.trim()}>{t('ding.unlock')}</Button></div>
     </form>
   </Modal>
 }
@@ -154,7 +158,7 @@ export function DingTalkPage() {
       </Button>
       <RailButton icon="inbox" label={t('ding.filter.all')} count={unread} active={filter === 'all'} onClick={() => setFilter('all')} />
       <RailButton icon="review" label={t('ding.filter.review')} count={review} active={filter === 'review'} onClick={() => setFilter('review')} />
-      <RailButton icon="history" label={t('ding.memory')} active={inspect} count={jobs?.failed} onClick={() => setInspect(!inspect)} />
+      <RailButton icon="history" label={t('ding.memory')} active={inspect} count={memoryErrors} onClick={() => setInspect(!inspect)} />
     </nav>
     {showAccount && <aside className="ding-account-popover" aria-label={t('ding.account')}>
       <strong>{account?.name ?? t('ding.account')}</strong>
@@ -527,7 +531,7 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
   const [resetting, setResetting] = useState(false)
   const busy = useRef(false)
-  const state = attempt === 'sending' ? attempt : reported.find(item => item.clientMsgId === clientId)?.state ?? attempt
+  const state = attempt === undefined || attempt === 'sending' ? attempt : reported.find(item => item.clientMsgId === clientId)?.state ?? attempt
   const disabled = !connected || !text.trim() || state === 'sending' || state === 'delivery_unknown'
   const send = async () => {
     if (disabled || busy.current) return
@@ -544,10 +548,14 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
       setEntry(result.state === 'sent' ? emptyCompose : { ...entry, clientId: requestId, attempt: result.state })
     } catch (error) {
       const key = failureKey(error)
-      const definite = !submitted || (error instanceof ApiError && [400, 403, 404, 409, 503].includes(error.status))
-      setEntry({ ...entry, clientId: requestId, attempt: definite ? 'send_failed' : 'delivery_unknown' })
-      if (key === 'ding.error.approvalRequired') unlock()
-      else setError(key)
+      if (key === 'ding.error.approvalRequired') {
+        setEntry({ ...entry, clientId: requestId, attempt: undefined })
+        unlock()
+      } else {
+        const definite = !submitted || (error instanceof ApiError && [400, 403, 404, 409, 503].includes(error.status))
+        setEntry({ ...entry, clientId: requestId, attempt: definite ? 'send_failed' : 'delivery_unknown' })
+        setError(key)
+      }
     } finally { await refresh(); busy.current = false }
   }
   return <form className="ding-composer" onSubmit={event => { event.preventDefault(); void send() }}>
@@ -562,7 +570,7 @@ function Composer({ profile, id, connected, entry, setEntry, refresh, reported, 
       }} />
     <div className="ding-compose-foot">
       <small>{t('ding.composeHint')}</small>
-      <Button disabled={disabled} type="submit" size="sm" variant="primary">{t(state === 'send_failed' ? 'ding.retrySend'
+      <Button disabled={disabled} type="submit" size="sm" variant="primary" title={!connected ? t('ding.error.offline') : undefined}>{t(state === 'send_failed' ? 'ding.retrySend'
         : state === 'sending' ? 'ding.state.sending' : 'ding.manualSend')}</Button>
     </div>
     {(error || state === 'send_failed' || state === 'delivery_unknown') && <p className="dt-error" role="alert">

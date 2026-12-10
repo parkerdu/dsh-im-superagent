@@ -1,4 +1,4 @@
-const label = /^(?:(?:\[ *(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft) *\]|【 *(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft) *】)(?=[ \t:\n：]|$)|(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft)(?=[ \t]*[:：\n]|[ \t]*$))[ \t]*(?:[:：][ \t]*)?/iu
+const label = /^(?:\[ *(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft) *\](?!\()|【 *(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft) *】|(?:AI[ \t]*拟稿|AI[ \t]+draft|Superagent[ \t]+draft)(?=[ \t]*[:：\n]|[ \t]*$))[ \t]*(?:[:：][ \t]*)?/iu
 
 /** Strip explicit internal headings only at the beginning of a prospective reply. */
 export function normalizeOutbound(text: string): string {

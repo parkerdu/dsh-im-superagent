@@ -196,8 +196,11 @@ it('preserves an edited delivery when the subsequent learning request fails', as
 })
 
 it('writes source-scoped correction and before-to-after edit fallback Markdown for empty model entries and supplies it to later drafts', async () => {
-  const drafts: { source: { id: string }; memory: ReturnType<Memory['snapshot']> }[] = []
+  const feedback = 'AI拟稿：不要用这种开场'
+  const corrections: string[] = []
+  const drafts: { source: { id: string }; memory: ReturnType<Memory['snapshot']>; correctionFeedback?: string }[] = []
   const f = await fixture(async (kind, value) => {
+    if (kind === 'correction') corrections.push((value as MemoryInput).correctionFeedback!)
     if (kind !== 'draft') return { entries: [] }
     drafts.push(value as typeof drafts[number])
     return { text: 'Use the original template.' }
@@ -206,11 +209,13 @@ it('writes source-scoped correction and before-to-after edit fallback Markdown f
   f.ingest('corrected')
   await f.service.idle()
   const correction = f.draft()
-  f.service.correct(correction.id, account.profile, correction.revision, 'Always give a date in this conversation.')
+  f.service.correct(correction.id, account.profile, correction.revision, feedback)
   await f.service.idle()
-  expect(readFileSync(join(f.memory, 'memory.md'), 'utf8')).toContain('Always give a date in this conversation.')
-  expect(drafts.filter(item => item.source.id === 'corrected').at(-1)?.memory).toMatchObject({
-    memoryMd: expect.stringContaining('Always give a date'), sourceIds: ['corrected'],
+  expect(corrections).toEqual([feedback])
+  expect(readFileSync(join(f.memory, 'memory.md'), 'utf8')).toContain(feedback)
+  expect(f.service.memoryView(dm.id, account.profile).memoryMd).toContain(feedback)
+  expect(drafts.filter(item => item.source.id === 'corrected').at(-1)).toMatchObject({
+    correctionFeedback: feedback, memory: { memoryMd: expect.stringContaining(feedback), sourceIds: ['corrected'] },
   })
   f.advance(1000)
   f.ingest('edited')
@@ -227,7 +232,7 @@ it('writes source-scoped correction and before-to-after edit fallback Markdown f
   f.ingest('other-chat', { target: group })
   await f.service.idle()
   expect(drafts.find(item => item.source.id === 'later')?.memory).toMatchObject({
-    memoryMd: expect.stringContaining('Always give a date'), sourceIds: ['corrected', 'edited'],
+    memoryMd: expect.stringContaining(feedback), sourceIds: ['corrected', 'edited'],
     notes: [expect.objectContaining({ content: expect.stringContaining('The review is on Friday.') })],
   })
   expect(drafts.find(item => item.source.id === 'other-chat')?.memory).toMatchObject({ memoryMd: '', notes: [], sourceIds: [] })

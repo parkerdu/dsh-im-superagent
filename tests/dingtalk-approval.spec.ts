@@ -1,15 +1,18 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, expect, it } from 'vitest'
 import { registerHttp, type HttpHost } from '../src/app/http.ts'
+import type { Generate, MemoryInput } from '../src/dingtalk/memory.ts'
 import { normalizeOutbound } from '../src/dingtalk/text.ts'
 import { account, dm, fixture, group, panelSecret, reply } from './fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const finish of cleanup.splice(0).reverse()) await finish() })
-async function httpFixture() {
-  const f = await fixture(async task => task === 'draft' ? { text: 'AI拟稿：Synthetic draft' } : { entries: [] })
+async function httpFixture(generate: Generate = async task => task === 'draft' ? { text: '【AI拟稿】Synthetic draft' } : { entries: [] }) {
+  const f = await fixture(generate)
   cleanup.push(f.close)
   f.ingest('a')
   f.ingest('b', { target: group })
@@ -28,12 +31,13 @@ async function httpFixture() {
   } })
   registerHttp(ctx, { store: f.store, dingtalk: f.service, ready: Promise.resolve() } as HttpHost)
   const browser = { origin, 'sec-fetch-site': 'same-origin' }
-  const post = async (path: string, body: object, headers: Record<string, string> = {}) => {
-    const response = await fetch(`${origin}/orchestrator/api/dingtalk/${path}`, {
-      method: 'POST', headers: { 'x-orchestrator-request': '1', 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  const request = async (method: string, path: string, body?: object, headers: Record<string, string> = {}) => {
+    const response = await fetch(`${origin}/orchestrator/api/${path}`, {
+      method, headers: { 'x-orchestrator-request': '1', 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
     })
     return { status: response.status, body: await response.json() as Record<string, string>, cookie: response.headers.get('set-cookie') }
   }
+  const post = (path: string, body: object, headers?: Record<string, string>) => request('POST', `dingtalk/${path}`, body, headers)
   const unlock = async () => {
     const response = await post('panel/unlock', { secret: panelSecret }, browser)
     expect(response.status).toBe(200)
@@ -41,7 +45,7 @@ async function httpFixture() {
     return { ...browser, cookie: response.cookie!.split(';')[0]!, 'x-dingtalk-panel-proof': response.body.proof! }
   }
   const drafts = f.service.messages(dm.id, account.profile).drafts
-  return { ...f, browser, post, unlock, original: drafts.find(draft => draft.replyTo === 'a')!, edited: f.draft(group.id) }
+  return { ...f, browser, request, post, unlock, original: drafts.find(draft => draft.replyTo === 'a')!, edited: f.draft(group.id) }
 }
 
 it('requires operator bootstrap and both session credentials on real HTTP approval and outbound routes', async () => {
@@ -73,7 +77,7 @@ it('binds one short-lived approval to session, profile, target, reference, norma
   const auth = await f.unlock(), otherSession = await f.unlock()
   const manual = `conversations/${dm.id}`, original = `drafts/${f.original.id}`, edited = `drafts/${f.edited.id}`
   const base = { profile: account.profile }
-  const manualInput = { ...base, text: 'AI draft: Plain manual', clientMsgId: 'mock-client-1', replyToMsgId: 'a' }
+  const manualInput = { ...base, text: '[AI draft]Plain manual', clientMsgId: 'mock-client-1', replyToMsgId: 'a' }
   const request = async (path: string, data: object) => {
     const response = await f.post(`${path}/approval`, data, auth)
     expect(response.status).toBe(200)
@@ -98,7 +102,7 @@ it('binds one short-lived approval to session, profile, target, reference, norma
   expect(results.map(result => result.status).sort()).toEqual([200, 403])
   expect(await f.post(`${original}/send`, { ...review, grant: draftGrant }, auth)).toMatchObject({ status: 200, body: { state: 'sent' } })
   expect((await f.post(`${original}/send`, { ...review, grant: draftGrant }, auth)).status).toBe(409)
-  const edit = { ...base, revision: f.edited.revision, text: 'Superagent draft：Plain edit' }
+  const edit = { ...base, revision: f.edited.revision, text: '[Superagent draft]Plain edit' }
   const expired = await request(edited, edit)
   f.advance(30_001)
   expect((await f.post(`${edited}/send`, { ...edit, grant: expired }, auth)).status).toBe(403)
@@ -144,14 +148,63 @@ it('displays and approves a stored draft from before normalization without forwa
   expect(f.dws.send.mock.calls[0]?.[2]).toBe('Legacy review')
 })
 
+it('retries only the requested HTTP projection through a later memory queue pass', async () => {
+  const f = await httpFixture(async (kind, value) => {
+    if (kind === 'draft') return { text: 'Review' }
+    const input = value as MemoryInput
+    if (kind === 'correction') return { entries: [{ file: 'memory', key: 'style', text: 'Group correction' }] }
+    if (input.sourceId === 'people-blocked') return { entries: [{ file: 'people', key: 'role', text: 'Direct contact' }] }
+    if (input.sourceId === 'queued-after-retry') return { entries: [{ file: 'notes', key: 'check', text: 'Queue advanced' }] }
+    return { entries: [] }
+  })
+  const people = join(f.memory, 'people.md'), memory = join(f.memory, 'memory.md')
+  writeFileSync(people, 'Unmanaged people file')
+  writeFileSync(memory, 'Unmanaged preferences file')
+  f.ingest('people-blocked')
+  const { jobId: correctionId } = f.service.correct(f.edited.id, account.profile, f.edited.revision, 'Group correction')
+  await f.service.idle()
+  const directId = f.service.memoryView(dm.id, account.profile).projections[0]!.id
+  const retry = (id: string, conversation: string) => f.request('POST', `memory/projections/${id}/retry`, { profile: account.profile, conversation })
+  const view = (conversation: string) => f.request('GET', `memory/overview?${new URLSearchParams({ profile: account.profile, conversation })}`)
+  expect(await view(dm.id)).toMatchObject({ status: 200, body: { projections: [{ id: directId, path: 'people.md', error: 'foreign' }] } })
+  expect(await view(group.id)).toMatchObject({ status: 200, body: { projections: [{ id: correctionId, path: 'memory.md', error: 'foreign' }] } })
+
+  rmSync(people)
+  rmSync(memory)
+  expect(await retry(correctionId!, dm.id)).toMatchObject({ status: 404 })
+  expect(await retry(directId, dm.id)).toMatchObject({ status: 200, body: { retried: true } })
+  f.advance(1000)
+  f.ingest('queued-after-retry')
+  await f.service.idle()
+  expect(await view(dm.id)).toMatchObject({ status: 200, body: { projections: [], peopleMd: expect.stringContaining('Direct contact'),
+    jobs: expect.arrayContaining([expect.objectContaining({ id: directId, state: 'committed' })]),
+    notes: [expect.objectContaining({ content: expect.stringContaining('Queue advanced') })] } })
+  expect(await view(group.id)).toMatchObject({ status: 200, body: { memoryMd: '',
+    projections: [{ id: correctionId, path: 'memory.md', error: 'foreign' }],
+    jobs: expect.arrayContaining([expect.objectContaining({ id: correctionId, state: 'blocked' })]) } })
+  expect(f.draft(group.id).state).toBe('regenerating')
+  expect(existsSync(memory)).toBe(false)
+
+  expect(await retry(correctionId!, group.id)).toMatchObject({ status: 200, body: { retried: true } })
+  await f.service.idle()
+  expect(await view(group.id)).toMatchObject({ status: 200, body: { projections: [], memoryMd: expect.stringContaining('Group correction'),
+    jobs: expect.arrayContaining([expect.objectContaining({ id: correctionId, state: 'committed' })]) } })
+  expect(f.draft(group.id).state).toBe('pending_review')
+  expect(readFileSync(memory, 'utf8')).toContain('Group correction')
+})
+
 it.each([
   [' AI拟稿：你好\r\n第二行 ', '你好\n第二行 '],
   ['AI draft:\nSuperagent draft: Reply', 'Reply'],
   ['【AI 拟稿】\n正文', '正文'],
   ['[Superagent draft] Reply', 'Reply'],
+  ['【AI拟稿】收到', '收到'],
+  ['[AI draft]Hello', 'Hello'],
+  ['[Superagent draft]Hello', 'Hello'],
   ['AI drafting is important.', 'AI drafting is important.'],
   ['AI draft policy: reply in full', 'AI draft policy: reply in full'],
   ['  Text with AI拟稿：inside  ', '  Text with AI拟稿：inside  '],
+  ['Text with [AI draft] inside', 'Text with [AI draft] inside'],
   ['[AI draft](https://example.test)', '[AI draft](https://example.test)'],
 ])('normalizes only the explicit internal starting label in %j', (before, after) => {
   expect(normalizeOutbound(before)).toBe(after)

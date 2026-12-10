@@ -193,6 +193,16 @@ export class Memory {
     return this.withLock(signal, scoped => this.recoverPending(scoped))
   }
 
+  retryProjection(scope: Pick<MemoryContext, 'account' | 'conversation'>, id: string, signal: AbortSignal) {
+    return this.withLock(signal, async scoped => {
+      const row = this.ledger.prepare("SELECT value FROM pending WHERE id=? AND account=? AND conversation=? AND issues!='[]'")
+        .get(id, scope.account, scope.conversation)
+      if (!row) return false
+      await this.project(JSON.parse(String(row.value)) as Journal, scoped)
+      return true
+    })
+  }
+
   private async withLock<T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const guard = new AbortController()
     const scoped = AbortSignal.any([signal, guard.signal])
@@ -210,7 +220,7 @@ export class Memory {
   /** Extract and journal under the canonical root's cross-process lock. */
   apply(id: string, input: MemoryInput, signal: AbortSignal): Promise<number> {
     return this.withLock(signal, async scoped => {
-      await this.recoverPending(scoped)
+      await this.recoverPending(scoped, id)
       const done = this.version(id)
       if (done !== undefined) return done
       if (this.ledger.prepare('SELECT 1 FROM pending WHERE id = ?').get(id)) throw new ProjectionBlocked()
@@ -243,7 +253,7 @@ export class Memory {
     })
   }
 
-  private async recoverPending(signal: AbortSignal) {
+  private async recoverPending(signal: AbortSignal, applying?: string) {
     // Import journals written by the previous release with the same filesystem lock it used to write them.
     this.ledger.exec(`
       BEGIN IMMEDIATE;
@@ -253,7 +263,11 @@ export class Memory {
       DELETE FROM journal;
       COMMIT;
     `)
-    const queue = this.ledger.prepare('SELECT value FROM pending ORDER BY version, id').all()
+    // A normal job may replay an interrupted write. Known failures on other jobs
+    // stay pending until an explicit retry or startup recovery.
+    const queue = applying === undefined
+      ? this.ledger.prepare('SELECT value FROM pending ORDER BY version, id').all()
+      : this.ledger.prepare("SELECT value FROM pending WHERE issues='[]' OR id=? ORDER BY version, id").all(applying)
     for (const { value } of queue) {
       const journal = JSON.parse(String(value)) as Journal
       await this.project(journal, signal)
