@@ -10,7 +10,7 @@ type Target = Pick<Conversation, 'id' | 'kind' | 'peerId'>
 export interface HistoryTarget extends Target { title: string; threads: string[]; receipts?: string[] }
 type Visuals = Pick<Conversation, 'avatarUrl' | 'memberAvatars' | 'org' | 'groupTag'>
 export interface DirectoryEntry extends Target, Visuals { title: string; updatedAt: number }
-type Details = Visuals & Pick<Conversation, 'title' | 'members' | 'muted'>
+type Details = Omit<Visuals, 'org'> & Pick<Conversation, 'title' | 'members' | 'muted'> & { org?: string | null }
 export interface Incoming {
   conversation: Pick<Conversation, 'id' | 'kind' | 'title' | 'peerId'>
   message: ChatMessage
@@ -416,11 +416,14 @@ export class Dws implements Connection {
     const muted = row.muted ?? row.doNotDisturb ?? row.isMuted
     const peer = record(row.peer)
     const [corpId] = account.profile.split(':')
+    if (target.kind === 'dm' && exactId(peer.openDingTalkId) && peer.openDingTalkId !== target.peerId) {
+      throw new Error('dws returned a different peer')
+    }
     // Require the response to bind the same organization's employee to the verified peer.
-    const org = target.kind === 'dm' && peer.openDingTalkId === target.peerId && peer.corpId === corpId && exactId(peer.userId)
-      ? str(peer.orgName, account.org) : ''
+    const org = exactId(target.peerId) && peer.openDingTalkId === target.peerId && peer.corpId === corpId && exactId(peer.userId)
+      ? str(str(peer.orgName).trim(), account.org.trim()) : ''
     return { title: str(row.title, row.conversationName, row.name, target.id), ...this.visuals(account, target.kind, row),
-      ...(org ? { org } : {}), ...(Number.isSafeInteger(members) && members >= 0 ? { members } : {}),
+      ...(target.kind === 'dm' ? { org: org || null } : {}), ...(Number.isSafeInteger(members) && members >= 0 ? { members } : {}),
       ...(typeof muted === 'boolean' ? { muted } : {}) }
   }
 

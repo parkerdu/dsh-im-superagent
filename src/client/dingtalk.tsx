@@ -87,7 +87,7 @@ function UnlockPanel({ close }: { close: () => void }) {
     } catch { setError(true) }
     finally { busy.current = false; setBusy(false) }
   }
-  return <Modal open title={t('ding.unlock')} closeLabel={t('close')} initialFocusId={inputId} onClose={cancel} footer={<>
+  return <Modal open className="ding-modal" title={t('ding.unlock')} closeLabel={t('close')} initialFocusId={inputId} onClose={cancel} footer={<>
     <Button onClick={cancel} disabled={unlocking}>{t('cancel')}</Button>
     <Button form={formId} type="submit" variant="primary" disabled={unlocking || !secret.trim()}>{t('ding.unlock')}</Button>
   </>}>
@@ -188,6 +188,7 @@ export function DingTalkPage() {
       <div className="ding-group-scroll">
         {filters.map(value => <GroupButton key={value} icon={groupFilters[value]} label={t(`ding.filter.${value}`)}
           count={counts[value]} active={filter === value} onClick={() => setFilter(value)} />)}
+        <hr className="ding-group-divider" />
         <GroupButton icon="history" label={t('ding.memoryLibrary')} active={inspect} error={memoryErrors > 0}
           count={memoryErrors} onClick={() => setInspect(!inspect)} />
       </div>
@@ -236,7 +237,7 @@ export function DingTalkPage() {
               {item.pendingDraftCount > 0 ? <span className="ding-review-label">{t('ding.reviewCount', { count: item.pendingDraftCount })}</span>
                 : null}
               {item.hasMentionMe && <span className="ding-mention">{t('ding.mentioned')}</span>}
-              <span>{readableMarkers(t, item.preview)}</span>
+              <span className="ding-preview">{readableMarkers(t, item.preview)}</span>
               {item.muted && <span className="ding-muted-label" aria-label={t('ding.muted')} title={t('ding.muted')}><Icon name="unsubscribe" size={13} /></span>}
             </span>
           </span>
@@ -396,12 +397,12 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
             <p>{linkify(readableMarkers(t, message.text)).map((part, index) => part.kind === 'link'
               ? <a key={index} href={part.url} target="_blank" rel="noopener noreferrer">{part.url}</a> : <Fragment key={index}>{part.text}</Fragment>)}</p>
           </div>
-          {(message.own && (message.draftId || message.aiSent || message.readState) || !message.own && !message.displayOnly) &&
+          {message.own && (message.draftId || message.aiSent || message.readState) &&
             <div className="ding-bubble-foot">
-              {message.own && (message.draftId || message.aiSent) && <small className="ding-ai-tag">{t(message.edited ? 'ding.editedSent' : 'ding.reviewedSent')}</small>}
-              {message.own && message.readState && <small>{t(`ding.read.${message.readState}`)}</small>}
-              {!message.own && !message.displayOnly && <button type="button" className="dt-textlink" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
+              {(message.draftId || message.aiSent) && <small className="ding-ai-tag">{t(message.edited ? 'ding.editedSent' : 'ding.reviewedSent')}</small>}
+              {message.readState && <small>{t(`ding.read.${message.readState}`)}</small>}
             </div>}
+          {!message.own && !message.displayOnly && <button type="button" className="dt-textlink ding-reply" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
         </div>
         {message.own && <DingAvatar name={account.name} avatarUrl={message.senderAvatarUrl ?? account.avatarUrl} />}
 

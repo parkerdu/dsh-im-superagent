@@ -391,34 +391,38 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-page--chat-workspace .dt-search { flex: 0 1 240px; min-width: 0; }
 .dt-page--chat-workspace .dt-tabs { flex: none; scrollbar-width: thin; }
 .dt-main--chat { display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; }
-.ding-workspace { --ding-panel: var(--dsw-alias-bg-layer-1, light-dark(#fffefb, #242522)); --ding-raised: var(--dsw-alias-bg-layer-2, light-dark(#f2f0ea, #292b27)); --ding-line: color-mix(in srgb, var(--dsw-alias-label-secondary, CanvasText) 20%, transparent); --ding-muted: var(--dsw-alias-label-secondary, CanvasText); --ding-accent: light-dark(#285c4a, #a8d8bd); --ding-primary-text: light-dark(#fff, #162a21); --ding-own: light-dark(#e2eee5, #2c4439); --ding-peer: light-dark(#f1eee8, #383732); --ding-org: light-dark(#795125, #e4be8d); --ding-warning: var(--dsw-alias-state-warn-primary, light-dark(#835008, #e7b269)); --ding-error: var(--dsw-alias-state-error-primary, light-dark(#a82b46, #ff98ae)); position: relative; display: grid; grid-template-columns: clamp(130px, 12cqw, 156px) clamp(224px, 23cqw, 292px) minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) 30px; overflow: hidden; width: 100%; min-width: 0; border: 1px solid var(--ding-line); border-radius: 16px; background: var(--ding-panel); color: var(--dsw-alias-label-primary, CanvasText); }
+.ding-workspace, .ding-modal { --ding-panel: light-dark(#FFFFFF, #14161B); --ding-groups-bg: light-dark(#F7F8FA, #16181D); --ding-raised: light-dark(#F4F5F7, #232730); --ding-selected: light-dark(#EEF1F5, rgba(255,255,255,0.08)); --ding-line: light-dark(#EFEFEF, #282D37); --ding-box-border: light-dark(#E5E6EB, #323846); --ding-accent: light-dark(#007FFF, #3B96FF); --ding-primary-text: #FFFFFF; --ding-own: light-dark(#D6EBFF, #1B3B5C); --ding-peer: light-dark(#F2F3F5, #232730); --ding-draft-bg: light-dark(#F2F8FF, rgba(59,150,255,0.11)); --ding-org: light-dark(#FA8C16, #FFA940); --ding-warning: light-dark(#D48806, #FFC53D); --ding-error: light-dark(#FF4D4F, #FF5C5C); --ding-muted: var(--dsw-alias-label-secondary, CanvasText); }
+.ding-workspace { --ding-status-height: 28px; position: relative; display: grid; grid-template-columns: clamp(130px, 12cqw, 156px) clamp(224px, 23cqw, 292px) minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) var(--ding-status-height); overflow: hidden; width: 100%; min-width: 0; border: 1px solid var(--ding-line); border-radius: 16px; background: var(--ding-panel); color: var(--dsw-alias-label-primary, CanvasText); }
 .ding-workspace :is(button, summary, a):focus-visible { outline: 2px solid var(--ding-accent); outline-offset: -2px; }
-.ding-workspace .dt-btn-primary { background: var(--ding-accent); color: var(--ding-primary-text); border-color: transparent; }
+.ding-workspace .dt-btn-primary, .ding-workspace .dt-btn-primary:hover:not(:disabled), .ding-modal .dt-btn-primary, .ding-modal .dt-btn-primary:hover:not(:disabled) { background: var(--ding-accent); color: var(--ding-primary-text); border-color: transparent; }
 .ding-workspace .dt-btn-primary:disabled { opacity: 1; background: var(--ding-peer); color: var(--ding-muted); }
+.ding-modal { background: var(--ding-panel); }
+.ding-modal .dt-btn-primary:disabled { opacity: 0.42; }
 .dt-main--chat > .ding-workspace { flex: 1; min-height: 0; box-sizing: border-box; }
 .ding-visually-hidden { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
 .ding-groups, .ding-conversations, .ding-chat { min-width: 0; min-height: 0; box-sizing: border-box; overflow: hidden; }
-.ding-groups { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 6px; padding: 12px 8px 8px; background: var(--ding-raised); border-inline-end: 1px solid var(--ding-line); }
+.ding-groups { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 6px; padding: 12px 8px 8px; background: var(--ding-groups-bg); border-inline-end: 1px solid var(--ding-line); }
 .ding-groups h2, .ding-list-head h2 { margin: 0; padding: 4px 6px; color: var(--ding-muted); font-size: 12px; font-weight: 650; }
+.ding-groups h2 { padding-inline: 7px; }
 .ding-group-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .ding-groups .ding-group-button, .ding-groups .ding-account { flex: none; justify-content: flex-start; padding-inline: 7px; min-width: 0; text-align: start; overflow: hidden; }
 .ding-group-button :is(.ding-group-label, .ding-account-name), .ding-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ding-groups .ding-group-button[aria-pressed=true] { background: var(--ding-own); color: var(--ding-accent); font-weight: 650; }
-.ding-groups .ding-group-button:nth-child(7) { margin-top: 5px; border-top: 1px solid var(--ding-line); }
+.ding-groups .ding-group-button[aria-pressed=true] { background: var(--ding-selected); color: var(--ding-accent); font-weight: 650; }
+.ding-group-divider { flex: none; margin: 3px 7px; border: 0; border-block-start: 1px solid var(--ding-line); }
 .ding-group-count { flex: none; margin-inline-start: auto; border-radius: 6px; padding: 0 4px; background: var(--ding-panel); font-size: 10px; font-variant-numeric: tabular-nums; }
 .ding-group-button[data-error=true] .ding-group-count { color: var(--ding-error); }
 .ding-groups .ding-account { min-height: 38px; border: 1px solid var(--ding-line); }
 .ding-account-avatar, .ding-conversation-avatar, .ding-draft-profile { position: relative; display: inline-flex; flex: none; }
 .ding-account-avatar .ding-avatar { width: 27px; height: 27px; }
-.ding-account .ding-indicator { position: absolute; inset: auto -2px -2px auto; border: 2px solid var(--ding-raised); width: 12px; height: 12px; }
+.ding-account .ding-indicator { position: absolute; inset: auto -2px -2px auto; border: 2px solid var(--ding-groups-bg); width: 12px; height: 12px; }
 .ding-account-popover { position: absolute; inset: auto auto 36px 10px; z-index: 8; width: min(250px, calc(100% - 20px)); box-sizing: border-box; display: grid; align-items: start; gap: 8px; padding: 13px; border-radius: 12px; border: 1px solid var(--ding-line); background: var(--ding-panel); box-shadow: var(--dsw-elevation-prominent, 0 8px 26px #0002); font-size: 13px; overflow-wrap: anywhere; }
 .ding-indicator { display: inline-block; flex: none; width: 8px; height: 8px; box-sizing: border-box; background: var(--ding-error); border-radius: 50%; }
 .ding-indicator[data-state=connected] { background: var(--dsw-alias-state-success-primary, #27864e); }
 .ding-indicator[data-state=reconnecting] { background: var(--ding-warning); }
-.ding-avatar { position: relative; isolation: isolate; display: inline-grid; flex: none; place-items: center; width: 34px; height: 34px; overflow: hidden; border-radius: 11px; font-size: 12px; font-weight: 650; background: var(--ding-own); color: var(--ding-accent); }
-.ding-avatar[data-tone='1'] { background: light-dark(#f2e6d9, #49382e); color: light-dark(#805329, #efbe90); }
-.ding-avatar[data-tone='2'] { background: light-dark(#ece6f4, #403349); color: light-dark(#654a83, #d7bbee); }
-.ding-avatar[data-tone='3'] { background: light-dark(#e1edf0, #303f48); color: light-dark(#345c6c, #b3d5e6); }
+.ding-avatar { position: relative; isolation: isolate; display: inline-grid; flex: none; place-items: center; width: 34px; height: 34px; overflow: hidden; border-radius: 11px; font-size: 12px; font-weight: 650; background: light-dark(#E6F2FF, #1C324A); color: light-dark(#1677FF, #69B1FF); }
+.ding-avatar[data-tone='1'] { background: light-dark(#E8EDFF, #282E52); color: light-dark(#4059C7, #A8B7FF); }
+.ding-avatar[data-tone='2'] { background: light-dark(#E2F5FA, #183A46); color: light-dark(#007C98, #70D5EB); }
+.ding-avatar[data-tone='3'] { background: light-dark(#F1E9FC, #392B50); color: light-dark(#7545B0, #D7B6FC); }
 .ding-avatar-fallback { display: inline-grid; place-items: center; }
 .ding-avatar-grid, .ding-avatar > img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ding-avatar-grid { box-sizing: border-box; display: grid; grid-template: repeat(2, minmax(0,1fr)) / repeat(2, minmax(0,1fr)); gap: 2px; padding: 2px; background: var(--ding-own); }
@@ -436,7 +440,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-list-scroll { padding: 0 8px; }
 .ding-conversation { width: 100%; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 7px 8px; min-height: 57px; margin-block: 2px; border-radius: 11px; text-align: start; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .ding-conversation:hover { background: var(--ding-raised); }
-.ding-conversation[aria-current=true] { background: var(--ding-own); }
+.ding-conversation[aria-current=true] { background: var(--ding-selected); }
 .ding-conversation-avatar .ding-avatar { width: 39px; height: 39px; }
 .ding-counter { position: absolute; inset: -4px -4px auto auto; min-width: 12px; padding: 1px 4px; border-radius: 7px; background: var(--ding-error); color: light-dark(#fff, #361420); text-align: center; font-size: 9px; line-height: 12px; }
 .ding-conversation-copy { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 3px; font-size: 13px; }
@@ -446,10 +450,11 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-conversation-top strong { flex: 0 1 auto; min-width: 2ch; }
 .ding-conversation-top time { flex: none; margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .ding-org, .ding-group-tag { min-width: 0; max-width: 32%; flex-shrink: 2; color: var(--ding-org); font-size: 10px; }
-.ding-group-tag { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--ding-warning) 13%, var(--ding-panel)); }
+.ding-group-tag { padding: 0 3px; border-radius: 4px; background: light-dark(#FFF3E0, #30261C); color: var(--ding-warning); }
 .ding-review-label { padding: 0 4px; border-radius: 4px; background: var(--ding-own); color: var(--ding-accent); max-width: 45%; flex: none; }
 .ding-muted-label { margin-inline-start: auto; flex: none; color: var(--ding-muted); display: inline-flex; }
-.ding-mention { color: var(--ding-error); max-width: 35%; flex: 0 1 auto; }
+.ding-mention { color: var(--ding-error); max-width: none; flex: none; }
+.ding-preview { flex: 1; min-width: 0; }
 .ding-filters { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 .ding-empty { padding: 16px 10px; text-align: center; color: var(--ding-muted); font-size: 13px; }
 .ding-no-chat { grid-area: 1 / 3; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 5px; text-align: center; padding: 20px; color: var(--ding-muted); }
@@ -477,7 +482,7 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-message { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .ding-message[data-own=true] { justify-content: flex-end; }
 .ding-avatar-button { flex: none; padding: 0; background: none; border: 0; color: inherit; border-radius: 8px; cursor: pointer; }
-.ding-message-copy { min-width: 0; max-width: min(calc(100% - 47px), 67ch); display: grid; justify-items: start; }
+.ding-message-copy { position: relative; min-width: 0; max-width: min(calc(100% - 47px), 67ch); display: grid; justify-items: start; }
 .ding-message[data-own=true] .ding-message-copy { justify-items: end; }
 .ding-bubble { min-width: 0; max-width: 100%; box-sizing: border-box; padding: 8px 11px; background: var(--ding-peer); border-radius: 5px 13px 13px 13px; font-size: 13px; overflow-wrap: anywhere; }
 .ding-message[data-own=true] .ding-bubble { background: var(--ding-own); border-radius: 13px 5px 13px 13px; }
@@ -486,14 +491,18 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-bubble a { color: var(--ding-accent); text-underline-offset: 2px; }
 .ding-bubble-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 11px; margin-top: 3px; color: var(--ding-muted); }
 .ding-bubble-foot small { font-size: inherit; }
-.ding-bubble-foot button { opacity: .68; }
-.ding-message:is(:hover,:focus-within) .ding-bubble-foot button { opacity: 1; }
 .ding-message[data-own=true] .ding-bubble-foot { justify-content: flex-end; }
-.ding-ai-tag { border: 1px solid var(--ding-line); border-radius: 6px; padding: 1px 5px; }
+.ding-reply.dt-textlink { margin-block-start: 2px; padding: 3px 5px; border-radius: 4px; color: var(--ding-muted); font-size: 11px; white-space: nowrap; }
+@media (hover: hover) {
+  .ding-message-copy:has(> .ding-reply) { max-width: min(calc(100% - 116px), 67ch); }
+  .ding-reply.dt-textlink { position: absolute; inset-block-end: 0; inset-inline-start: 100%; opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+  .ding-message:is(:hover, :focus-within) .ding-reply { opacity: 1; pointer-events: auto; }
+}
+.ding-ai-tag { border: 1px solid var(--ding-box-border); border-radius: 999px; background: var(--ding-panel); padding: 2px 10px; }
 .ding-quote { display: block; box-sizing: border-box; max-width: 100%; padding: 3px 7px; text-align: start; font: inherit; font-size: 12px; color: var(--ding-muted); background: color-mix(in srgb, var(--ding-panel) 65%, var(--ding-raised)); border: 0; border-inline-start: 2px solid var(--ding-accent); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; cursor: pointer; }
 .ding-draft-row { display: flex; align-items: flex-start; justify-content: flex-end; gap: 6px; min-width: 0; }
 .ding-draft-profile small { position: absolute; inset: auto -2px -3px auto; font-size: 9px; border-radius: 4px; padding: 0 3px; background: var(--ding-panel); color: var(--ding-accent); }
-.ding-draft { min-width: 0; display: grid; gap: 7px; box-sizing: border-box; width: min(calc(100% - 40px), 570px); padding: 10px 12px; background: color-mix(in srgb, var(--ding-accent) 8%, var(--ding-panel)); border-radius: 12px; border: 1px dashed var(--ding-accent); font-size: 13px; }
+.ding-draft { min-width: 0; display: grid; gap: 7px; box-sizing: border-box; width: min(calc(100% - 40px), 570px); padding: 10px 12px; background: var(--ding-draft-bg); border-radius: 12px; border: 1px dashed var(--ding-accent); font-size: 13px; }
 .ding-draft[data-state=send_failed], .ding-draft[data-state=delivery_unknown] { border: 1px solid var(--ding-error); }
 .ding-draft[data-highlight=true], .ding-message[data-highlight=true] .ding-bubble { outline: 2px solid var(--ding-accent); }
 .ding-draft header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -506,13 +515,15 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-memory-link { justify-self: start; font-size: 11px; }
 .ding-composer { flex: none; display: grid; gap: 5px; padding: 6px clamp(9px, 2cqw, 24px) 10px; }
 .ding-composer > .ding-banner { border-radius: 8px; flex-wrap: wrap; justify-content: flex-start; }
-.ding-compose-box { display: grid; gap: 4px; min-width: 0; padding: 6px 8px; border: 1px solid var(--ding-line); border-radius: 12px; background: var(--ding-raised); }
+.ding-compose-box { display: grid; gap: 4px; min-width: 0; padding: 6px 8px; border: 1px solid var(--ding-box-border); border-radius: 10px; background: var(--ding-panel); }
 .ding-compose-box:focus-within { border-color: var(--ding-accent); }
 .ding-compose-box textarea.dt-textarea { min-height: 44px; max-height: min(215px, 25vh); width: 100%; padding: 2px 3px; border: 0; outline: none; background: transparent; resize: none; }
 .ding-compose-box textarea::placeholder { color: var(--ding-muted); }
 .ding-compose-foot, .ding-compose-quote { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ding-compose-quote span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .ding-compose-foot small { color: var(--ding-muted); font-size: 11px; }
+.ding-compose-foot .dt-btn-primary { flex: none; border-radius: 6px; }
+.ding-compose-foot .dt-btn-primary:disabled { background: light-dark(#F2F3F5, #232730); color: light-dark(#BCC1C8, #5A6270); }
 .ding-latest { position: absolute; bottom: 112px; inset-inline-end: 14px; background: var(--ding-panel); }
 .ding-undo { position: absolute; inset: auto 10px 108px auto; display: flex; align-items: center; gap: 8px; border-radius: 8px; background: var(--ding-panel); border: 1px solid var(--ding-line); padding: 5px 7px; font-size: 12px; box-shadow: var(--dsw-elevation-prominent, 0 8px 26px #0002); }
 .ding-status { grid-area: 2 / 1 / 3 / -1; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 0 9px; border-top: 1px solid var(--ding-line); background: var(--ding-raised); color: var(--ding-muted); font-size: 11px; overflow: hidden; }
@@ -533,31 +544,33 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .ding-jobs li { display: flex; align-items: center; gap: 4px; padding: 4px 0; border-top: 1px solid var(--ding-line); }
 .ding-jobs li > div { flex: 1; display: grid; }
 @container (max-width: 1199px) {
-  .ding-inspector-mask { position: absolute; inset: 0 0 30px; z-index: 6; display: block; border: 0; padding: 0; background: rgba(0,0,0,0.42); cursor: pointer; }
-  .ding-inspector { position: absolute; grid-area: auto; inset: 0 0 30px auto; width: min(360px, 100%); z-index: 7; box-shadow: -8px 0 24px rgba(0,0,0,0.25); }
+  .ding-inspector-mask { position: absolute; inset: 0 0 var(--ding-status-height); z-index: 6; display: block; border: 0; padding: 0; background: rgba(0,0,0,0.42); cursor: pointer; }
+  .ding-inspector { position: absolute; grid-area: auto; inset: 0 0 var(--ding-status-height) auto; width: min(360px, 100%); z-index: 7; box-shadow: -8px 0 24px rgba(0,0,0,0.25); }
 }
-@container (max-width: 955px) {
-  .ding-workspace { grid-template-columns: 112px 219px minmax(0, 1fr); }
+@container (741px <= width <= 955px) {
+  .ding-workspace { grid-template-columns: 52px 219px minmax(0, 1fr); }
   .ding-groups { padding-inline: 5px; }
-  .ding-groups .ding-group-button { gap: 4px; padding-inline: 5px; }
+  .ding-groups :is(h2, .ding-group-label, .ding-account-name) { display: none; }
+  .ding-groups :is(.ding-group-button, .ding-account) { position: relative; justify-content: center; padding-inline: 0; }
+  .ding-group-count { position: absolute; inset: 1px 0 auto auto; line-height: 11px; padding-inline: 2px; }
 }
-@container (max-width: 740px) {
+@container (width < 741px) {
   .dt-page--chat-workspace > .dt-column { gap: 6px; }
   .dt-page--chat-workspace .dt-tabs { gap: 4px; }
   .dt-page--chat-workspace .dt-tab { padding-inline: 7px; }
-  .ding-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 30px; }
+  .ding-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) var(--ding-status-height); }
   .ding-groups { grid-area: 1 / 1; flex-direction: row; align-items: center; padding: 5px; border: 0; border-bottom: 1px solid var(--ding-line); }
   .ding-groups h2, .ding-account-name { display: none; }
   .ding-group-scroll { min-width: 0; flex-direction: row; scrollbar-width: thin; }
-  .ding-groups .ding-group-button:nth-child(7) { margin: 0; border-top: 0; }
+  .ding-group-divider { margin: 4px 1px; border-block-start: 0; border-inline-start: 1px solid var(--ding-line); }
   .ding-groups .ding-account { min-height: 34px; padding-inline: 3px; }
   .ding-account-popover { inset: 44px 7px auto auto; }
   .ding-conversations, .ding-chat { grid-area: 2 / 1; border-inline-end: 0; }
-  .ding-workspace[data-chat=true] { grid-template-rows: 0 minmax(0, 1fr) 30px; }
+  .ding-workspace[data-chat=true] { grid-template-rows: 0 minmax(0, 1fr) var(--ding-status-height); }
   .ding-workspace[data-chat=true] :is(.ding-groups, .ding-conversations), .ding-no-chat { display: none; }
   .ding-chat-head .ding-back { display: inline-flex; }
   .ding-status { grid-area: 3 / 1; }
-  .ding-inspector { inset: 0 0 30px; width: 100%; }
+  .ding-inspector { width: 100%; }
   .ding-feed { padding-inline: 9px; }
 }
 @container (max-width: 450px) {

@@ -706,17 +706,19 @@ it.each([
   else expect(candidate).not.toHaveBeenCalled()
 })
 
-it.each(['same', 'different', 'missing', 'group', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
+it.each(['external', 'no organization', 'same organization', 'different peer', 'different', 'missing', 'group', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
   const cli = mockCli()
   const signal = new AbortController().signal
   const dws = new Dws(cli.executable, cli.directory, signal)
   const nested = { result: { conversationInfo: {
-    singleChat: label !== 'group', openConversationId: label === 'same' || label === 'group' ? dm.id : label === 'different' ? group.id : undefined,
-    title: 'Mock peer', peer: { openDingTalkId: dm.peerId, corpId: 'outside', userId: 'outside-staff' },
+    singleChat: label !== 'group', openConversationId: label === 'missing' ? undefined : label === 'different' ? group.id : dm.id,
+    title: 'Mock peer', peer: { openDingTalkId: label === 'different peer' ? 'other-peer' : dm.peerId,
+      corpId: label === 'no organization' ? undefined : label === 'same organization' ? 'corp' : 'outside', userId: 'fixture-staff' },
   } } }
   writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ conversationInfo: label === 'error' ? { ok: false } : nested }))
   const response = dws.describe(account, dm, signal)
-  if (label === 'same') await expect(response).resolves.toStrictEqual({ title: 'Mock peer' })
+  if (label === 'external' || label === 'no organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: null })
+  else if (label === 'same organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: account.org })
   else await expect(response).rejects.toThrow()
   expect(cli.calls()[0]?.args).toEqual(['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json'])
 })
@@ -804,4 +806,128 @@ it('fills missing directory previews asynchronously, limits reads and concurrenc
     for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
     expect(generate).not.toHaveBeenCalled()
   } finally { release.resolve() }
+})
+
+it('updates an old group preview on directory advance without using a draft timestamp or admitting unmentioned messages', async () => {
+  const start = Date.now() - 1000
+  const previewMessage = (id: string, at: number) => ({ ...historical(id, at).message, conversation: group.id })
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockResolvedValueOnce([previewMessage('old summary', start)])
+    .mockResolvedValueOnce([previewMessage('new summary', start + 400), previewMessage('over limit', start + 500)])
+  const generate = vi.fn<Generate>()
+  const f = await fixture(generate, dws => {
+    dws.preview = preview
+    dws.directory.mockResolvedValue([{ ...group, updatedAt: start }])
+  })
+  cleanup.push(f.close)
+  expect(f.service.conversations().items[0]).toMatchObject({ preview: 'Question old summary', previewAt: start })
+  const draft = JSON.stringify({ id: 'local-draft', text: 'Pending draft from later than the directory' })
+  f.store.db.prepare(`INSERT INTO dt_draft(id,profile,conversation,state,at,cutoff,value) VALUES(?,?,?,'pending_review',?,0,?)`)
+    .run('local-draft', account.profile, group.id, start + 300, draft)
+  const before = historyState(f)
+  f.ingest('new summary', { target: group, mention: false })
+  f.dws.directory.mockResolvedValue([{ ...group, updatedAt: start + 200 }])
+  await f.service.refreshDirectory(account.profile)
+  expect(preview).toHaveBeenCalledOnce()
+  f.advance(60_000)
+  await f.service.refreshDirectory(account.profile)
+  await vi.waitFor(() => expect(f.service.conversations().items[0]).toMatchObject({
+    preview: 'Question new summary', previewAt: start + 400, unreadCount: 0, hasMentionMe: false, pendingDraftCount: 1,
+  }))
+  await f.service.refreshDirectory(account.profile)
+  expect(preview).toHaveBeenCalledTimes(2)
+  expect(f.store.db.prepare('SELECT count(*) AS count FROM dt_display_message').get()).toEqual({ count: 2 })
+  for (const table of ['dt_message', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+  expect(f.store.db.prepare('SELECT readSeq FROM dt_conversation').get()).toEqual({ readSeq: 0 })
+  expect(f.store.db.prepare('SELECT value FROM dt_draft').get()).toEqual({ value: draft })
+  expect(historyState(f)).toEqual(before)
+  expect(generate).not.toHaveBeenCalled()
+})
+
+it('keeps an existing preview after empty, failed and late older reads and recognizes confirmed history across restart', async () => {
+  const start = Date.now() - 1000
+  const late = Promise.withResolvers<ReturnType<typeof historical>['message'][]>()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockResolvedValueOnce([historical('initial', start).message])
+    .mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([]).mockReturnValueOnce(late.promise)
+  const f = await fixture(undefined, dws => {
+    dws.preview = preview
+    dws.directory.mockResolvedValue([{ ...dm, updatedAt: start }])
+  })
+  cleanup.push(f.close)
+  f.dws.directory.mockResolvedValue([{ ...dm, updatedAt: start + 100 }])
+  for (const attempts of [2, 3, 4]) {
+    f.advance(60_000)
+    await f.service.refreshDirectory(account.profile)
+    expect(preview).toHaveBeenCalledTimes(attempts)
+    expect(f.service.conversations().items[0]?.preview).toBe('Question initial')
+  }
+  f.dws.recentMessages.mockResolvedValue([historical('confirmed', start + 150).message])
+  await f.service.refreshHistory(dm.id, account.profile, true)
+  late.resolve([{ ...historical('initial', start).message, text: 'Late old preview' }])
+  await late.promise
+  expect(f.service.messages(dm.id, account.profile).messages.map(message => message.text)).toEqual(['Question initial', 'Question confirmed'])
+  await f.service.stop()
+  const restarted = new DingTalk(f.store.db, work => f.store.atomic(work), f.dws, async () => ({}), f.memory, f.time)
+  cleanup.push(() => restarted.stop())
+  restarted.start()
+  await vi.waitFor(() => expect(restarted.status().directoryState).toBe('ready'))
+  expect(restarted.conversations().items[0]?.preview).toBe('Question confirmed')
+  expect(restarted.messages(dm.id, account.profile).messages.map(message => message.text)).toEqual(['Question initial', 'Question confirmed'])
+  expect(preview).toHaveBeenCalledTimes(4)
+  await expect(restarted.refreshHistory(dm.id, account.profile, true)).resolves.toEqual({ count: 0 })
+  expect(f.dws.recentMessages).toHaveBeenCalledOnce()
+})
+
+it.each([dm, group])('loads a complete recent window after one directory preview for $kind', async target => {
+  const display = { ...historical('preview', Date.now()).message, conversation: target.id, senderOpenDingTalkId: dm.peerId }
+  const generate = vi.fn<Generate>()
+  const f = await fixture(generate, dws => {
+    dws.preview = async () => [display]
+    dws.directory.mockResolvedValue([{ ...target, updatedAt: display.at }])
+    dws.recentMessages.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...display, id: 'manual-refresh', at: display.at + 1 }])
+  })
+  cleanup.push(f.close)
+  expect(f.service.messages(target.id, account.profile).messages).toHaveLength(1)
+  const checkpoint = historyState(f)
+  await expect(f.service.refreshHistory(target.id, account.profile, true)).rejects.toThrow('offline')
+  expect(f.store.db.prepare('SELECT historyLoaded FROM dt_conversation').get()).toEqual({ historyLoaded: 0 })
+  await expect(f.service.refreshHistory(target.id, account.profile, true)).resolves.toEqual({ count: 0 })
+  expect(f.store.db.prepare('SELECT historyLoaded FROM dt_conversation').get()).toEqual({ historyLoaded: 1 })
+  await expect(f.service.refreshHistory(target.id, account.profile, true)).resolves.toEqual({ count: 0 })
+  expect(f.dws.recentMessages).toHaveBeenCalledTimes(2)
+  await expect(f.service.refreshHistory(target.id, account.profile)).resolves.toEqual({ count: 1 })
+  expect(f.service.messages(target.id, account.profile).messages.map(message => message.id)).toEqual(['preview', 'manual-refresh'])
+  expect(f.service.conversations().items[0]?.unreadCount).toBe(0)
+  expect(historyState(f)).toEqual(checkpoint)
+  expect(generate).not.toHaveBeenCalled()
+})
+
+it('removes a confirmed stale organization while preserving profile scope and failed or superseded results', async () => {
+  const superseded = Promise.withResolvers<{ title: string; org: string }>()
+  const describe = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['describe']>>()
+    .mockRejectedValueOnce(new Error('temporary failure')).mockReturnValueOnce(superseded.promise)
+    .mockResolvedValueOnce({ title: dm.title, org: null })
+  const f = await fixture(undefined, dws => {
+    dws.directory.mockResolvedValue([{ ...dm, updatedAt: Date.now(), org: 'Cached org', groupTag: 'Other visual' }])
+    dws.describe = describe
+  })
+  cleanup.push(f.close)
+  f.store.db.prepare(`INSERT INTO dt_conversation(profile,id,kind,title,visuals)
+    SELECT 'different:account',id,kind,title,visuals FROM dt_conversation WHERE profile=?`).run(account.profile)
+  const update = () => f.service.refreshHistory(dm.id, account.profile)
+  await update()
+  expect(f.service.conversations().items[0]?.org).toBe('Cached org')
+  f.advance(600_000)
+  await update()
+  f.advance(600_000)
+  await update()
+  await vi.waitFor(() => expect(f.service.conversations().items[0]?.org).toBeUndefined())
+  superseded.resolve({ title: dm.title, org: 'Old response' })
+  await superseded.promise
+  expect(f.service.conversations().items[0]).toMatchObject({ org: undefined, groupTag: 'Other visual' })
+  expect(f.store.db.prepare(`SELECT json_type(visuals,'$.org') AS org FROM dt_conversation WHERE profile=?`).get(account.profile)).toEqual({ org: null })
+  expect(f.store.db.prepare(`SELECT json_extract(visuals,'$.org') AS org FROM dt_conversation WHERE profile='different:account'`).get())
+    .toEqual({ org: 'Cached org' })
 })
