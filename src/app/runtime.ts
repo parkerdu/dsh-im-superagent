@@ -106,7 +106,8 @@ export class Runtime extends Service implements SourceHost {
         catch { /* The workbench remains available while the CLI is missing. */ }
       }
       this.dingtalk = new DingTalk(store.db, work => store.atomic(work), dws, dingTalkModel(ctx, () => store.settings()),
-        machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest)
+        machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
+        undefined, machine.dingtalk?.modelJobs)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined

@@ -14,7 +14,7 @@
 | `runtime/host.json`、`runtime/host-*.log` | 实际宿主 PID 记录和每次启动的本机私有日志，权限 `0600` |
 | `~/.dsh/data/dsh-im-superagent/approval-secret` | 操作者审批密钥，权限 `0600`。配置中仅保存其 SHA-256 十六进制摘要 |
 
-`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub、飞书和模型适配器。保留真实 DWS 监听及本地归档。接受真实入站、自动起草和 Markdown 投影是不同的验收项，当前无模型配置只运行前者及无需模型的本地处理。
+`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub 和飞书，默认关闭模型适配器。保留真实 DWS 监听、本地归档和已有记忆投影的恢复。专用启动器暂停拟稿和记忆抽取，保留待处理任务。
 
 ## 首次配置
 
@@ -114,7 +114,9 @@ pnpm check && scripts/dsh-im-superagent restart
 
 ## 本机模型开关
 
-默认启动及同端口重启关闭模型。仅在 Owner 已批准模型及对话数据的处理范围、且专用 DSH profile 已通过受保护的 DSH 凭据存储配置对应凭据时，才使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
+默认启动及同端口重启关闭模型。Owner 批准对指定模型做合成验证后，先通过 DSH 凭据存储为专用 profile 配置对应凭据，再使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
+
+启用后运行 `scripts/dsh-im-superagent probe-model`。宿主经权限为 `0600` 的本地 Unix socket 触发一条固定合成提示，命令只返回匹配或失败状态。专用 DSH 模型路由拦截其他调用，钉钉实时入站、补采和恢复的任务继续在本地归档和排队。
 `--enable-local-llm` 会读取并解析 `~/.dsh/settings.yaml`，生成权限为 `0600` 的专用配置时省略 provider 的内联 `apiKey` 和 `headers`，建议在源配置中使用 DSH 凭据引用。
 
 恢复关闭使用 `scripts/dsh-im-superagent restart`。默认启动会清除专用 patch 的默认模型覆盖并禁用模型适配器，保留宿主依赖的默认模型选择器。通过本机 `GET /orchestrator/api/models` 核对可路由 provider 数量为零，验收只记录数量。

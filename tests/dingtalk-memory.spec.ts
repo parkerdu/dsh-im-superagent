@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import { defaultMemoryRoot, Memory, type Generate, type MemoryInput } from '../src/dingtalk/memory.ts'
-import { account, dm, fixture, group } from './fixtures/dingtalk.ts'
+import { Store } from '../src/app/store.ts'
+import { DingTalk } from '../src/dingtalk/service.ts'
+import { account, dm, event, fixture, group, historical, MockDws } from './fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void> | void)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -19,6 +21,39 @@ const baseInput: MemoryInput = { kind: 'observation', account: 'corp:me', conver
   sourceId: 'message-1', revision: 1 }
 const generated = (...entries: { file: 'people' | 'notes' | 'memory'; key: string; text: string }[]) => ({ entries })
 const signal = () => new AbortController().signal
+
+it('archives backlog, catch-up and both live streams while holding all DingTalk model jobs', async () => {
+  const dir = directory()
+  const path = join(dir, 'memory')
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  cleanup.push(() => store.close())
+  const dws = new MockDws()
+  const now = Date.now()
+  const generate = vi.fn<Generate>(async () => { throw new Error('Model job ran') })
+  const create = (modelJobs?: boolean) => new DingTalk(store.db, work => store.atomic(work), dws, generate, path,
+    () => now, 20, undefined, undefined, true, undefined, 50, modelJobs)
+  const before = create()
+  before.ingest(account, historical('backlog', now - 1))
+  await before.stop()
+  store.db.exec("UPDATE dt_job SET state='running'")
+
+  dws.catchUp.mockImplementation(async (_account, _targets, _from, _until, _signal, emit) => {
+    emit(historical('catch-up', now))
+  })
+  const guarded = create(false)
+  cleanup.push(() => guarded.stop())
+  guarded.start()
+  await vi.waitFor(() => expect(guarded.status()).toMatchObject({ connectionState: 'connected', historyIncomplete: false }))
+  dws.listeners.get('all-direct')!.receive(event('live-direct', { at: now }))
+  dws.listeners.get('at-me')!.receive(event('live-group', { target: group, at: now }))
+  await guarded.idle()
+
+  expect(Number(store.db.prepare('SELECT COUNT(*) AS count FROM dt_message').get()?.count)).toBe(4)
+  expect(Number(store.db.prepare("SELECT COUNT(*) AS count FROM dt_job WHERE state='queued'").get()?.count)).toBe(4)
+  expect(Number(store.db.prepare("SELECT COUNT(*) AS count FROM dt_draft WHERE state='generating'").get()?.count)).toBe(4)
+  expect(generate).not.toHaveBeenCalled()
+  expect(existsSync(path)).toBe(false)
+})
 
 it('uses the requested default and creates the overridden root with all three scoped Markdown projections', async () => {
   expect(defaultMemoryRoot()).toBe(join(homedir(), '.dsh', 'data', 'dsh-im-superagent', 'memory'))

@@ -14,6 +14,7 @@ const absolute = (description: string) => s.string().pattern(/^\//).description(
 /** Plugin configuration of the dsh-superagent entry. Volatile fields apply without a restart because dsh-superagent reads them on each use; changing `stateDir` remounts the plugin. */
 export const Config = s.object({
   dingtalkEnabled: s.boolean().default(true).description('Enable the local DingTalk review workspace and personal IM listener.'),
+  dingtalkModelJobs: s.boolean().default(true).description('Run DingTalk draft generation and memory extraction jobs.'),
   dingtalkCli: s.string().default('dws').description('DingTalk Workspace CLI command name or absolute path.'),
   dingtalkProfile: s.string().default('').description('Exact corpId:userId selector. Empty uses the current dws profile.'),
   dingtalkApprovalDigest: s.string().pattern(/^(?:[a-fA-F0-9]{64})?$/).default('')
@@ -30,7 +31,7 @@ export const Config = s.object({
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
-  dingtalk?: { cli: string; profile?: string; memoryDir?: string; approvalDigest?: string }
+  dingtalk?: { cli: string; profile?: string; memoryDir?: string; approvalDigest?: string; modelJobs?: false }
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
@@ -48,6 +49,7 @@ export function machineOf(config: DeploymentConfig): Machine {
   const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
   return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
     ...(config.dingtalkEnabled !== false ? { dingtalk: { cli: config.dingtalkCli || 'dws',
+      ...(config.dingtalkModelJobs === false ? { modelJobs: false as const } : {}),
       ...(config.dingtalkApprovalDigest ? { approvalDigest: config.dingtalkApprovalDigest } : {}),
       ...(config.dingtalkProfile ? { profile: config.dingtalkProfile } : {}), ...(config.memoryDir ? { memoryDir: config.memoryDir } : {}) } } : {}) }
 }

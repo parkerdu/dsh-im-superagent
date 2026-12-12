@@ -55,7 +55,8 @@ export class DingTalk {
   constructor(private readonly db: DatabaseSync, private readonly atomic: <T>(work: () => T) => T,
     private readonly dws: Connection | undefined, private readonly generate: Generate, private readonly memoryPath?: string,
     private readonly now: () => number = Date.now, private readonly reconnectMs = 2000,
-    private readonly report: (error: unknown) => void = () => {}, private readonly selectedProfile?: string, expectedDws = !!dws, approvalDigest?: string, private readonly catchupRetryMs = 10_000) {
+    private readonly report: (error: unknown) => void = () => {}, private readonly selectedProfile?: string, expectedDws = !!dws, approvalDigest?: string,
+    private readonly catchupRetryMs = 10_000, private readonly modelJobs = true) {
     this.#approval = new PanelApproval(now, approvalDigest)
     this.statusValue = { loggedIn: false, connectionState: 'disconnected', reason: dws ? 'signed_out' : expectedDws ? 'cli_unavailable' : 'disabled' }
     db.exec(`
@@ -765,13 +766,13 @@ export class DingTalk {
   }
 
   private kick() {
-    if (!this.enabled || this.lifetime.signal.aborted) return
+    if (!this.enabled || !this.modelJobs || this.lifetime.signal.aborted) return
     if (!this.memoryRun) this.memoryRun = Promise.resolve().then(() => this.drainMemory()).catch(this.report)
       .finally(() => { this.memoryRun = undefined; this.kickDraft() })
     this.kickDraft()
   }
   private kickDraft() {
-    if (!this.enabled || this.lifetime.signal.aborted || this.draftRun) return
+    if (!this.enabled || !this.modelJobs || this.lifetime.signal.aborted || this.draftRun) return
     this.draftRun = Promise.resolve().then(() => this.drainDrafts()).catch(this.report).finally(() => { this.draftRun = undefined })
   }
   private async drainMemory() {

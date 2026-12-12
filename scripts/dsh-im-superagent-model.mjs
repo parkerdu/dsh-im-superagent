@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const pi = 'llm-pi-ai'
 const defaultModel = 'agent-default-model'
+const app = 'dsh-superagent'
+export const guardedLlmId = 'im-superagent-probe-llm'
+export const guardedLlm = fileURLToPath(new URL('./dsh-im-superagent-probe-llm.mjs', import.meta.url))
 const modelFields = ['id', 'name', 'api', 'reasoning', 'input', 'cost', 'contextWindow', 'maxTokens', 'compat']
 const isName = value => typeof value === 'string' && /^[\w.-]+$/.test(value) && value !== '__proto__'
 
@@ -59,10 +62,19 @@ export function configureModel({ patch, settings, enable, check = false, yaml })
     rows = yaml.load(original)
     if (enable) desired = yaml.load(readFileSync(settings, 'utf8'))
   } catch { throw new Error('Could not read the local DSH model configuration.') }
-  if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== 'string')) throw new Error('Invalid dedicated profile patch.')
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== 'string' && !Array.isArray(row?.insert))) {
+    throw new Error('Invalid dedicated profile patch.')
+  }
+  const matches = rows.filter(row => row.id === app)
+  if (matches.length !== 1 || matches[0].config?.dingtalkEnabled !== true) throw new Error('Configure the dedicated DingTalk app first.')
+  matches[0].config.dingtalkModelJobs = false
   // The DSH default selector is a host dependency even when no provider can route.
   const modelRows = enable ? modelConfig(desired) : [{ id: pi, disabled: true }]
-  const updated = rows.filter(row => row.id !== pi && row.id !== defaultModel)
+  const updated = rows.filter(row => row.id !== pi && row.id !== defaultModel && row.id !== 'llm' &&
+    !(row.insert?.length === 1 && row.insert[0]?.id === guardedLlmId))
+  // A patch row can disable a DSH entry. Its name is a match condition, so the
+  // replacement service has to be inserted under its own entry ID.
+  if (enable) updated.push({ id: 'llm', disabled: true }, { insert: [{ id: guardedLlmId, name: guardedLlm }] })
   updated.push(...modelRows)
   const contents = yaml.dump(updated, { noRefs: true, lineWidth: -1 })
   if (check || contents === original) return

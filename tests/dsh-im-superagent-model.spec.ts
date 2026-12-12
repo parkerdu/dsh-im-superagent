@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process'
+import { Context } from '@deepseek-ai/cordis'
+import { LlmAdapter, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -10,6 +12,8 @@ const require = createRequire(import.meta.url)
 const manifest = require.resolve('@deepseek-ai/dsh-settings/package.json')
 const yaml = createRequire(manifest)('js-yaml')
 const script = fileURLToPath(new URL('../scripts/dsh-im-superagent-model.mjs', import.meta.url))
+const gate = { insert: [{ id: 'im-superagent-probe-llm',
+  name: fileURLToPath(new URL('../scripts/dsh-im-superagent-probe-llm.mjs', import.meta.url)) }] }
 const temporary: string[] = []
 afterEach(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
@@ -19,6 +23,7 @@ function fixture() {
   const patch = join(dir, 'cordis.patch.yml')
   const settings = join(dir, 'settings.yaml')
   const web = { id: 'webserver', config: { host: '127.0.0.1', port: 3082 } }
+  const app = { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: false } }
   const provider = {
     api: 'openai-completions', baseURL: 'http://127.0.0.1:12345/v1', apiKeyEnv: 'FIXTURE_REFERENCE',
     displayName: 'Fixture provider', models: [{ id: 'fixture/model', name: 'Fixture model', input: ['text', 'image'] }],
@@ -28,11 +33,11 @@ function fixture() {
     [selected.provider]: { ...provider, apiKey: 'SYNTHETIC_IGNORED_VALUE', headers: { Authorization: 'SYNTHETIC_IGNORED_HEADER' } },
     other: { api: 'openai-completions', baseURL: 'http://localhost:12346' },
   } }, unrelated: { dummy: true } }
-  writeFileSync(patch, yaml.dump([web, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
+  writeFileSync(patch, yaml.dump([web, { id: app.id, config: { dingtalkEnabled: true } }, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
   writeFileSync(settings, yaml.dump(original), { mode: 0o600 })
   const run = (enable: boolean, operation = 'write') => spawnSync(process.execPath,
     [script, manifest, patch, settings, enable ? 'enabled' : 'disabled', operation], { encoding: 'utf8' })
-  return { patch, settings, web, provider, selected, original, run }
+  return { patch, settings, web, app, provider, selected, original, run }
 }
 
 it('opts in to the selected provider and default model with an atomic private patch, then rolls back without settings', () => {
@@ -42,7 +47,7 @@ it('opts in to the selected provider and default model with an atomic private pa
   expect(statSync(f.patch).ino).toBe(old)
   expect(f.run(true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
   const enabled = readFileSync(f.patch, 'utf8')
-  expect(yaml.load(enabled)).toEqual([f.web,
+  expect(yaml.load(enabled)).toEqual([f.web, f.app, { id: 'llm', disabled: true }, gate,
     { id: 'llm-pi-ai', disabled: false, config: { providers: { [f.selected.provider]: f.provider } } },
     { id: 'agent-default-model', disabled: false, config: f.selected },
   ])
@@ -51,7 +56,7 @@ it('opts in to the selected provider and default model with an atomic private pa
   expect(statSync(f.patch).mode & 0o777).toBe(0o600)
   rmSync(f.settings)
   expect(f.run(false)).toMatchObject({ status: 0, stdout: '', stderr: '' })
-  expect(yaml.load(readFileSync(f.patch, 'utf8'))).toEqual([f.web,
+  expect(yaml.load(readFileSync(f.patch, 'utf8'))).toEqual([f.web, f.app,
     { id: 'llm-pi-ai', disabled: true },
   ])
   expect(statSync(f.patch).mode & 0o777).toBe(0o600)
@@ -74,4 +79,39 @@ it('refuses an invalid opt-in and rejects exposed or redirected profile patches 
   symlinkSync(target, f.patch)
   expect(f.run(false).status).toBe(1)
   expect(readFileSync(target, 'utf8')).toBe(previous)
+})
+
+it('gates both DSH stream entry points and only forwards the fixed tool-free probe', async () => {
+  const moduleUrl = new URL('../scripts/dsh-im-superagent-probe-llm.mjs', import.meta.url).href
+  const { default: ProbeOnlyLlm } = await import(moduleUrl)
+  const { hasProbeGate, probeModel } = await import(moduleUrl + '?launcher')
+  const ctx = new Context()
+  await ctx.plugin(ProbeOnlyLlm)
+  try {
+    const calls: GenerateOptions[] = []
+    class RecordingAdapter extends LlmAdapter {
+      async *stream(options: GenerateOptions) {
+        calls.push(options)
+        yield { type: 'text-delta', index: 0, text: 'ORBITAL' } as const
+        yield { type: 'finish', reason: { kind: 'stop' } } as const
+      }
+    }
+    const selection = { provider: 'fixture', model: 'fixture-model' }
+    expect(hasProbeGate(ctx.llm)).toBe(true)
+    ctx.llm.registerAdapter([selection.provider], new RecordingAdapter())
+    const ordinary: GenerateOptions = { ...selection, messages: [{ role: 'user', content: [{ type: 'text', text: 'Ordinary input' }] }] }
+    expect(() => ctx.llm.stream(ordinary)).toThrow('only its fixed synthetic model probe')
+    const prepared = await ctx.llm.prepareCall(selection)
+    expect(() => prepared.stream(ordinary)).toThrow('only its fixed synthetic model probe')
+    expect(calls).toHaveLength(0)
+
+    await expect(probeModel(ctx.llm, selection)).resolves.toBe('matched')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'Reply with exactly the single word ORBITAL.' }] }])
+    expect(calls[0]?.system).toBeUndefined()
+    expect(calls[0]?.tools).toBeUndefined()
+    expect(() => ctx.llm.stream(calls[0]!)).toThrow('only its fixed synthetic model probe')
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

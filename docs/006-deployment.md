@@ -94,6 +94,7 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | --- | --- | --- |
 | `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work`. Back it up before upgrades |
 | `dingtalkEnabled`, `dingtalkCli` | no | Enable the personal DingTalk listener and review workspace. Enabled by default. The CLI is `dws` on PATH by default |
+| `dingtalkModelJobs` | no | Run queued DingTalk draft generation and memory extraction. Enabled by default. When false, incoming messages are archived and the model jobs stay queued |
 | `dingtalkProfile` | no | Exact `corpId:userId` from `dws profile list -f json`. When empty, the workbench uses the current profile |
 | `dingtalkApprovalDigest` | no | SHA-256 digest of the operator-held secret. Empty keeps sending locked |
 | `memoryDir` | no | Absolute path for the versioned DingTalk memory and its ledger. Defaults to `~/.dsh/data/dsh-im-superagent/memory` |
