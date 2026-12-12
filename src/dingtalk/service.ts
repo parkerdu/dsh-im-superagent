@@ -72,6 +72,7 @@ export class DingTalk {
   private readonly previewAttempts = new Map<string, number>()
   private previewRun?: Promise<void>
   private queuedPreviews?: PreviewRequest
+  private deferredPreviews?: PreviewRequest
   private readonly displayReads = new Map<string, Promise<{ count: number }>>()
   private memory?: Memory
   private enabled = false
@@ -152,6 +153,8 @@ export class DingTalk {
   status() { return this.statusValue }
   private invalidateAccountReads() {
     this.accountEpoch++
+    this.queuedPreviews = undefined
+    this.deferredPreviews = undefined
     if (this.statusValue.directoryState === 'loading') this.statusValue = { ...this.statusValue, directoryState: 'failed' }
   }
   async checkLogin(): Promise<boolean> {
@@ -535,15 +538,27 @@ export class DingTalk {
   private schedulePreviews(request: PreviewRequest) {
     if (!this.dws?.preview || this.lifetime.signal.aborted || request.connection.aborted || request.epoch !== this.accountEpoch) return
     if (this.previewRun) {
-      this.queuedPreviews = request
+      this.queuedPreviews = this.mergePreviews(this.queuedPreviews, request)
       return
     }
-    this.previewRun = this.fillPreviews(request).catch(() => { /* Previews are best effort. */ }).finally(() => {
+    const batch = this.mergePreviews(this.deferredPreviews, request)
+    this.deferredPreviews = undefined
+    this.previewRun = this.fillPreviews(batch).then(entries => {
+      // Candidates beyond this batch can participate when another directory refresh arrives.
+      if (entries.length && batch.epoch === this.accountEpoch && !batch.connection.aborted) this.deferredPreviews = { ...batch, entries }
+    }).catch(() => { /* Previews are best effort. */ }).finally(() => {
       this.previewRun = undefined
       const queued = this.queuedPreviews
       this.queuedPreviews = undefined
       if (queued) this.schedulePreviews(queued)
     })
+  }
+
+  private mergePreviews(previous: PreviewRequest | undefined, latest: PreviewRequest): PreviewRequest {
+    if (previous?.epoch !== latest.epoch || previous.account.profile !== latest.account.profile || previous.connection !== latest.connection) return latest
+    const entries = new Map(previous.entries.map(entry => [entry.id, entry]))
+    for (const entry of latest.entries) entries.set(entry.id, entry)
+    return { ...latest, entries: [...entries.values()] }
   }
 
   private async fillPreviews({ account, entries, epoch, connection }: PreviewRequest) {
@@ -553,14 +568,14 @@ export class DingTalk {
       SELECT c.directoryAt, (SELECT MAX(at) FROM (${remotePreviews})) AS remoteAt
       FROM dt_conversation c WHERE c.profile=? AND c.id=? AND c.kind=?`, account.profile, id, kind)
     const stale = (row: ReturnType<typeof freshness>) => row && (row.remoteAt === null || row.directoryAt > row.remoteAt)
-    const pending = entries.map(target => ({ target, key: JSON.stringify([account.profile, target.id]),
+    const candidates = entries.map(target => ({ target, key: JSON.stringify([account.profile, target.id]),
       readKey: JSON.stringify([account.profile, target.id, epoch]) }))
       .filter(({ target, key, readKey }) => !this.displayReads.has(readKey) &&
         this.canRead(this.previewAttempts, key) && stale(freshness(target)))
       .sort((a, b) => (this.previewAttempts.get(a.key) ?? Number.MIN_SAFE_INTEGER) -
         (this.previewAttempts.get(b.key) ?? Number.MIN_SAFE_INTEGER))
-      .slice(0, 12)
-    if (!pending.length) return
+    const pending = candidates.slice(0, 12)
+    if (!pending.length) return []
     const signal = AbortSignal.any([this.lifetime.signal, connection, AbortSignal.timeout(30_000)])
     const active = () => !signal.aborted && epoch === this.accountEpoch && this.statusValue.connectionState === 'connected'
     const aborted = Promise.withResolvers<void>()
@@ -581,6 +596,7 @@ export class DingTalk {
       }))
       await Promise.race([workers, aborted.promise])
     } finally { signal.removeEventListener('abort', onAbort) }
+    return [...pending, ...candidates.slice(12)].map(({ target }) => target)
   }
 
   private applyDetails(profile: string, target: Pick<Conversation, 'id' | 'kind' | 'peerId'>,
@@ -590,6 +606,25 @@ export class DingTalk {
       members=COALESCE(?,members),muted=COALESCE(?,muted),visuals=json_patch(visuals,?)
       WHERE profile=? AND id=? AND (kind='group' OR peerId IS ?)`,
     title, title, members ?? null, muted === undefined ? null : Number(muted), JSON.stringify(visuals), profile, target.id, target.peerId ?? null)
+  }
+
+  private cachedHistoryPeer(profile: string, conversation: string, selfId: string) {
+    const history = this.one<{ evidenceType: string | null; peerId: string | null }>(`
+      SELECT json_type(visuals,'$.historyPeer') AS evidenceType,
+        CASE WHEN json_extract(visuals,'$.historyPeer.selfId')=? THEN json_extract(visuals,'$.historyPeer.peerId') END AS peerId
+      FROM dt_conversation WHERE profile=? AND id=?`, selfId, profile, conversation)
+    if (history?.evidenceType) return history.peerId ?? undefined
+
+    // Previously loaded windows carry sender provenance on the display rows themselves.
+    const senders = this.rows<{ sender: unknown; scope: unknown }>(`
+      SELECT DISTINCT json_extract(value,'$.senderOpenDingTalkId') AS sender, json_extract(value,'$.conversation') AS scope
+      FROM dt_display_message WHERE profile=? AND conversation=?`, profile, conversation)
+    const peers = new Set<string>()
+    for (const { sender, scope } of senders) {
+      if (typeof sender !== 'string' || !sender || sender.trim() !== sender || (scope !== null && scope !== conversation)) return
+      if (sender !== selfId) peers.add(sender)
+    }
+    if (peers.size === 1) return peers.values().next().value
   }
 
   async refreshHistory(id: string, expected: string, onlyIfEmpty = false) {
@@ -605,11 +640,8 @@ export class DingTalk {
     const describe = this.dws!.describe
     const findPeer = describe && selfId && target.kind === 'dm' && !target.peerId?.trim()
     const peerKey = JSON.stringify([expected, id, selfId])
-    // Only a validated full history window can provide evidence. Preview rows lack that provenance.
-    const cached = !loadHistory && findPeer && this.canRead(this.peerAttempts, peerKey)
-      ? this.one<{ peerId: string }>(`SELECT json_extract(visuals,'$.historyPeer.peerId') AS peerId FROM dt_conversation
-        WHERE profile=? AND id=? AND json_extract(visuals,'$.historyPeer.selfId')=?`, expected, id, selfId) : undefined
-    let peerId = cached?.peerId
+    let peerId = !loadHistory && findPeer && this.canRead(this.peerAttempts, peerKey)
+      ? this.cachedHistoryPeer(expected, id, selfId) : undefined
     if (!loadHistory && !peerId) return { count: 0 }
     const signal = AbortSignal.any([this.lifetime.signal, this.watcher!.signal, AbortSignal.timeout(20_000)])
     const active = () => !signal.aborted && epoch === this.accountEpoch && this.statusValue.connectionState === 'connected'
@@ -621,8 +653,11 @@ export class DingTalk {
       if (!active()) throw conflict()
       if (loadHistory) this.atomic(() => {
         for (const message of messages) this.putDisplay(account, id, message)
-        this.run(`UPDATE dt_conversation SET historyLoaded=1, visuals=json_patch(visuals,json_object('historyPeer',json(?)))
-          WHERE profile=? AND id=?`, peerId ? JSON.stringify({ selfId, peerId }) : null, expected, id)
+        // Keep an explicit null when DWS could not verify the window, so a later read respects that decision.
+        this.run(`UPDATE dt_conversation SET historyLoaded=1, visuals=CASE
+            WHEN kind='dm' AND (peerId IS NULL OR trim(peerId,char(9,10,13,32,160))='')
+            THEN json_set(visuals,'$.historyPeer',json(?)) ELSE visuals END
+          WHERE profile=? AND id=?`, peerId ? JSON.stringify({ selfId, peerId }) : 'null', expected, id)
       })
       const candidate = peerId
       if (findPeer && describe && candidate && candidate !== selfId && !this.conversation(expected, id).peerId?.trim() &&

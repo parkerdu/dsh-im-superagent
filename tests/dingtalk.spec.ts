@@ -803,6 +803,50 @@ it('retries peer verification from display history after backoff without reloadi
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
+it.each(['unique', 'unknown sender', 'multiple peers', 'previously rejected window'] as const)(
+  'checks %s evidence in previously loaded display history without requesting remote history', async evidence => {
+    const cli = mockCli()
+    const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
+    const generate = vi.fn<Generate>()
+    writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ displayHistory: { ok: false },
+      conversationInfo: { result: { conversationInfo: { openConversationId: dm.id, singleChat: true, title: 'Verified legacy fixture' } } },
+    }))
+    const f = await fixture(generate, mock => {
+      mock.directory.mockResolvedValue([{ ...dm, peerId: undefined, updatedAt: Date.now() }])
+      mock.recentMessages.mockImplementation(dws.recentMessages.bind(dws))
+      mock.describe = vi.fn(dws.describe.bind(dws))
+    })
+    cleanup.push(f.close)
+    const checkpoint = historyState(f)
+    const visuals = evidence === 'previously rejected window' ? '{"historyPeer":null}' : '{}'
+    f.store.db.prepare('UPDATE dt_conversation SET historyLoaded=1, visuals=? WHERE profile=? AND id=?').run(visuals, account.profile, dm.id)
+    const write = f.store.db.prepare('INSERT INTO dt_display_message(profile,id,conversation,at,value) VALUES(?,?,?,?,?)')
+    const store = (profile: string, conversation: string, id: string, senderOpenDingTalkId?: string) => write.run(
+      profile, id, conversation, f.time(), JSON.stringify({ ...historical(id, f.time()).message, conversation, senderOpenDingTalkId }))
+    store(account.profile, dm.id, 'legacy-self', account.selfOpenDingTalkId)
+    store(account.profile, dm.id, 'legacy-peer', dm.peerId)
+    store(account.profile, dm.id, 'legacy-duplicate', evidence === 'unknown sender' ? undefined : evidence === 'multiple peers' ? 'D-third' : dm.peerId)
+    store('fixture:other', dm.id, 'other-profile', 'D-stranger')
+    store(account.profile, group.id, 'other-conversation')
+
+    await expect(f.service.refreshHistory(dm.id, account.profile, true)).resolves.toEqual({ count: 0 })
+    await expect(f.service.refreshHistory(dm.id, account.profile, true)).resolves.toEqual({ count: 0 })
+    expect(f.dws.recentMessages).not.toHaveBeenCalled()
+    if (evidence === 'unique') {
+      expect(cli.calls()).toEqual([{ args: ['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json'] }])
+      expect(f.service.conversations().items[0]).toMatchObject({ peerId: dm.peerId, title: 'Verified legacy fixture' })
+    } else {
+      expect(f.dws.describe).not.toHaveBeenCalled()
+      expect(f.service.conversations().items[0]?.peerId).toBeNull()
+    }
+    expect(f.store.db.prepare('SELECT readSeq FROM dt_conversation').get()).toEqual({ readSeq: 0 })
+    expect(f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_display_message').get()).toEqual({ count: 5 })
+    for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+    expect(historyState(f)).toEqual(checkpoint)
+    expect(existsSync(f.memory)).toBe(false)
+    expect(generate).not.toHaveBeenCalled()
+  })
+
 it('uses one chronological preview across three sources with deterministic ties, no duplicate, and no blank override', async () => {
   const f = await open()
   f.ingest('first', { text: 'Archived text' })
@@ -909,6 +953,39 @@ it('runs a queued directory refresh after an in-flight preview without another d
   ]))
   expect(f.dws.directory).toHaveBeenCalledTimes(2)
   expect(preview.mock.calls.map(([, target]) => target.id)).toEqual([a.id, b.id, a.id])
+})
+
+it('merges overlapping directory refreshes, preserving omitted groups and updating repeated entries', async () => {
+  const at = Date.now() - 1000
+  const a = { ...group, id: 'merged-a', updatedAt: at }
+  const b = { ...group, id: 'merged-b', updatedAt: at }
+  const c = { ...group, id: 'merged-c', updatedAt: at }
+  const latestC = { ...c, title: 'Latest fixture title', updatedAt: at + 1 }
+  const extra = Array.from({ length: 11 }, (_, index) => ({ ...group, id: `merged-extra-${index}`, updatedAt: at }))
+  const message = (id: string) => ({ ...historical(id, at + 1).message, conversation: id })
+  const release = Promise.withResolvers<ReturnType<typeof message>[]>()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockReturnValueOnce(release.promise).mockImplementation(async (_account, target) => [message(target.id)])
+  const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([a]) })
+  cleanup.push(f.close, () => release.resolve([]))
+
+  f.dws.directory.mockResolvedValue([b, c, ...extra])
+  await expect(f.service.refreshDirectory(account.profile)).resolves.toEqual({ count: 13 })
+  f.dws.directory.mockResolvedValue([latestC])
+  await expect(f.service.refreshDirectory(account.profile)).resolves.toEqual({ count: 1 })
+  expect(preview.mock.calls.map(([, target]) => target.id)).toEqual([a.id])
+  release.resolve([message(a.id)])
+  await vi.waitFor(() => expect(f.service.conversations().items.filter(item => item.preview)).toHaveLength(13))
+  expect(f.dws.directory).toHaveBeenCalledTimes(3)
+  expect(preview).toHaveBeenCalledTimes(13)
+  expect(preview.mock.calls[2]?.[1]).toEqual(latestC)
+  expect(f.service.conversations().items.find(item => item.id === b.id)?.preview).toBe('Question merged-b')
+  expect(f.service.conversations().items.find(item => item.id === c.id)?.preview).toBe('Question merged-c')
+
+  await f.service.refreshDirectory(account.profile)
+  await vi.waitFor(() => expect(f.service.conversations().items.filter(item => item.preview)).toHaveLength(14))
+  expect(preview).toHaveBeenCalledTimes(14)
+  expect(preview.mock.lastCall?.[1]).toEqual(extra.at(-1))
 })
 
 it('clears the preview batch at its deadline and discards a late executor result', async () => {
