@@ -988,6 +988,116 @@ it('merges overlapping directory refreshes, preserving omitted groups and updati
   expect(preview.mock.lastCall?.[1]).toEqual(extra.at(-1))
 })
 
+async function stagePreviewUpdate() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  cleanup.push(() => { vi.useRealTimers() })
+  const at = Date.now() - 2000
+  const b = { ...group, id: 'deferred-b', updatedAt: at }
+  const c = { ...group, id: 'deferred-c', updatedAt: at + 1000 }
+  const message = (id: string, version: number) => ({ ...historical(id + '-' + version, version).message, conversation: id })
+  const release = Promise.withResolvers<ReturnType<typeof message>[]>()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockReturnValueOnce(release.promise).mockImplementation(async (_account, target) => [message(target.id, c.updatedAt)])
+  const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([b]) })
+  cleanup.push(f.close, () => release.resolve([]))
+  const advance = (ms: number) => {
+    f.advance(ms)
+    return vi.advanceTimersByTimeAsync(ms)
+  }
+  const summary = (id: string) => f.service.conversations().items.find(item => item.id === id)
+
+  expect(preview).toHaveBeenCalledOnce()
+  await advance(1000)
+  f.dws.directory.mockResolvedValue([c, { ...b, updatedAt: c.updatedAt }])
+  await f.service.refreshDirectory(account.profile)
+  expect(preview).toHaveBeenCalledOnce()
+  release.resolve([message(b.id, b.updatedAt)])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(preview.mock.calls.map(([, target]) => target.id)).toEqual([b.id, c.id])
+  expect(summary(b.id)?.previewAt).toBe(b.updatedAt)
+  expect(summary(c.id)?.previewAt).toBe(c.updatedAt)
+  expect(vi.getTimerCount()).toBe(1)
+  return { ...f, b, c, preview, message, advance, summary }
+}
+
+it('preserves an advanced in-flight preview through cooldown and an omitting refresh, then resumes automatically', async () => {
+  const f = await stagePreviewUpdate()
+  const checkpoint = f.store.db.prepare('SELECT checkpoint FROM dt_profile').all()
+  f.dws.directory.mockResolvedValue([f.c])
+  await f.service.refreshDirectory(account.profile)
+  await f.advance(58_999)
+  expect(f.preview).toHaveBeenCalledTimes(2)
+  expect(f.summary(f.b.id)?.previewAt).toBe(f.b.updatedAt)
+  expect(vi.getTimerCount()).toBe(1)
+
+  await f.advance(1)
+  expect(f.preview.mock.calls.map(([, target]) => target.id)).toEqual([f.b.id, f.c.id, f.b.id])
+  expect(f.preview.mock.lastCall?.[1]).toMatchObject({ updatedAt: f.c.updatedAt })
+  expect(f.dws.directory).toHaveBeenCalledTimes(3)
+  expect(f.summary(f.b.id)?.previewAt).toBe(f.c.updatedAt)
+  expect(vi.getTimerCount()).toBe(0)
+  for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) {
+    expect(f.store.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 0 })
+  }
+  expect(f.store.db.prepare('SELECT checkpoint FROM dt_profile').all()).toEqual(checkpoint)
+  expect(f.store.db.prepare('SELECT DISTINCT readSeq FROM dt_conversation').all()).toEqual([{ readSeq: 0 }])
+  expect(f.service.conversations().items.map(item => item.unreadCount)).toEqual([0, 0])
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it.each(['empty', 'failed'])('does not automatically retry an unchanged %s preview', async result => {
+  const at = Date.now() - 1000
+  const release = Promise.withResolvers<ReturnType<typeof historical>['message'][]>()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>().mockReturnValueOnce(release.promise)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  cleanup.push(() => { vi.useRealTimers() })
+  const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([{ ...group, updatedAt: at }]) })
+  cleanup.push(f.close, () => release.resolve([]))
+  await f.service.refreshDirectory(account.profile)
+  if (result === 'empty') release.resolve([])
+  else release.reject(new Error('Fixture preview unavailable'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(vi.getTimerCount()).toBe(0)
+  f.advance(120_000)
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(preview).toHaveBeenCalledOnce()
+})
+
+it('consumes an advanced version once even when its automatic preview returns empty', async () => {
+  const f = await stagePreviewUpdate()
+  f.preview.mockResolvedValueOnce([])
+  await f.advance(59_000)
+  expect(f.preview).toHaveBeenCalledTimes(3)
+  expect(f.summary(f.b.id)?.previewAt).toBe(f.b.updatedAt)
+  expect(vi.getTimerCount()).toBe(0)
+  await f.advance(60_000)
+  expect(f.preview).toHaveBeenCalledTimes(3)
+})
+
+it.each(['disconnect', 'stop', 'switch account', 'manual history'])('does not reissue an expired preview after %s', async action => {
+  const f = await stagePreviewUpdate()
+  if (action === 'disconnect') {
+    f.dws.listeners.get('at-me')!.end()
+  } else if (action === 'stop') {
+    await f.service.stop()
+  } else if (action === 'switch account') {
+    f.dws.current = { ...account, profile: 'corp:other', userId: 'other' }
+    f.dws.directory.mockResolvedValue([])
+    f.service.refresh()
+    await vi.waitFor(() => expect(f.service.status()).toMatchObject({
+      account: { profile: 'corp:other' }, connectionState: 'connected',
+    }))
+  } else {
+    f.dws.recentMessages.mockResolvedValue([{ ...f.message(f.b.id, f.c.updatedAt), id: 'manual-latest' }])
+    await f.service.refreshHistory(f.b.id, account.profile)
+    expect(f.summary(f.b.id)?.previewAt).toBe(f.c.updatedAt)
+  }
+  expect(vi.getTimerCount()).toBe(0)
+  await f.advance(60_000)
+  expect(f.preview).toHaveBeenCalledTimes(2)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('clears the preview batch at its deadline and discards a late executor result', async () => {
   const at = Date.now() - 1000
   const a = { ...group, id: 'timeout-a', updatedAt: at }

@@ -71,6 +71,9 @@ export class DingTalk {
   private readonly peerAttempts = new Map<string, number>()
   private readonly previewAttempts = new Map<string, number>()
   private previewRun?: Promise<void>
+  private previewInFlight = new Map<string, number>()
+  private readonly previewRetries = new Map<string, DirectoryEntry>()
+  private previewRetryTimer?: ReturnType<typeof setTimeout>
   private queuedPreviews?: PreviewRequest
   private deferredPreviews?: PreviewRequest
   private readonly displayReads = new Map<string, Promise<{ count: number }>>()
@@ -155,6 +158,9 @@ export class DingTalk {
     this.accountEpoch++
     this.queuedPreviews = undefined
     this.deferredPreviews = undefined
+    this.previewInFlight.clear()
+    this.previewRetries.clear()
+    this.clearPreviewRetryTimer()
     if (this.statusValue.directoryState === 'loading') this.statusValue = { ...this.statusValue, directoryState: 'failed' }
   }
   async checkLogin(): Promise<boolean> {
@@ -535,22 +541,30 @@ export class DingTalk {
     return true
   }
 
-  private schedulePreviews(request: PreviewRequest) {
-    if (!this.dws?.preview || this.lifetime.signal.aborted || request.connection.aborted || request.epoch !== this.accountEpoch) return
+  private schedulePreviews(request: PreviewRequest, retryOnly = false) {
+    if (!this.dws?.preview || !this.previewActive(request)) return
     if (this.previewRun) {
+      for (const entry of request.entries) {
+        if (entry.updatedAt > (this.previewInFlight.get(entry.id) ?? Infinity) &&
+            entry.updatedAt >= (this.previewRetries.get(entry.id)?.updatedAt ?? 0)) {
+          this.previewRetries.set(entry.id, entry)
+        }
+      }
       this.queuedPreviews = this.mergePreviews(this.queuedPreviews, request)
       return
     }
-    const batch = this.mergePreviews(this.deferredPreviews, request)
-    this.deferredPreviews = undefined
+    this.clearPreviewRetryTimer()
+    const batch = retryOnly ? request : this.mergePreviews(this.deferredPreviews, request)
+    if (!retryOnly) this.deferredPreviews = undefined
     this.previewRun = this.fillPreviews(batch).then(entries => {
       // Candidates beyond this batch can participate when another directory refresh arrives.
-      if (entries.length && batch.epoch === this.accountEpoch && !batch.connection.aborted) this.deferredPreviews = { ...batch, entries }
+      if (!retryOnly && entries.length && this.previewActive(batch)) this.deferredPreviews = { ...batch, entries }
     }).catch(() => { /* Previews are best effort. */ }).finally(() => {
       this.previewRun = undefined
       const queued = this.queuedPreviews
       this.queuedPreviews = undefined
       if (queued) this.schedulePreviews(queued)
+      else this.resumePreviewRetries(batch)
     })
   }
 
@@ -561,12 +575,51 @@ export class DingTalk {
     return { ...latest, entries: [...entries.values()] }
   }
 
+  private previewActive({ epoch, connection }: Pick<PreviewRequest, 'epoch' | 'connection'>) {
+    return !this.lifetime.signal.aborted && !connection.aborted && epoch === this.accountEpoch
+      && this.statusValue.connectionState === 'connected'
+  }
+
+  private clearPreviewRetryTimer() {
+    clearTimeout(this.previewRetryTimer)
+    this.previewRetryTimer = undefined
+  }
+
+  private resumePreviewRetries(request: Pick<PreviewRequest, 'epoch' | 'connection' | 'account'>) {
+    if (this.previewRun || !this.previewActive(request)) return
+    this.clearPreviewRetryTimer()
+    const now = this.now()
+    let next = Infinity
+    const entries: DirectoryEntry[] = []
+    for (const [id, entry] of this.previewRetries) {
+      const row = this.previewFreshness(request.account.profile, entry)
+      if (!row || (row.remoteAt !== null && row.remoteAt >= entry.updatedAt)) {
+        this.previewRetries.delete(id)
+        continue
+      }
+      if (this.displayReads.has(JSON.stringify([request.account.profile, id, request.epoch]))) continue
+      const due = (this.previewAttempts.get(JSON.stringify([request.account.profile, id])) ?? -Infinity) + UI_RETRY
+      if (due <= now) entries.push(entry)
+      else next = Math.min(next, due)
+    }
+    if (entries.length) this.schedulePreviews({ ...request, entries }, true)
+    else if (next !== Infinity) this.previewRetryTimer = setTimeout(() => {
+      this.previewRetryTimer = undefined
+      this.resumePreviewRetries(request)
+    }, next - now)
+  }
+
+  private previewFreshness(profile: string, { id, kind }: DirectoryEntry) {
+    // Drafts participate in the visible summary, but cannot confirm the remote directory timestamp.
+    return this.one<{ directoryAt: number; remoteAt: number | null }>(`
+      SELECT c.directoryAt, (SELECT MAX(at) FROM (${remotePreviews})) AS remoteAt
+      FROM dt_conversation c WHERE c.profile=? AND c.id=? AND c.kind=?`, profile, id, kind)
+  }
+
   private async fillPreviews({ account, entries, epoch, connection }: PreviewRequest) {
     const dws = this.dws!
-    // Drafts participate in the visible summary, but cannot confirm the remote directory timestamp.
-    const freshness = ({ id, kind }: DirectoryEntry) => this.one<{ directoryAt: number; remoteAt: number | null }>(`
-      SELECT c.directoryAt, (SELECT MAX(at) FROM (${remotePreviews})) AS remoteAt
-      FROM dt_conversation c WHERE c.profile=? AND c.id=? AND c.kind=?`, account.profile, id, kind)
+    const inFlight = this.previewInFlight = new Map<string, number>()
+    const freshness = (target: DirectoryEntry) => this.previewFreshness(account.profile, target)
     const stale = (row: ReturnType<typeof freshness>) => row && (row.remoteAt === null || row.directoryAt > row.remoteAt)
     const candidates = entries.map(target => ({ target, key: JSON.stringify([account.profile, target.id]),
       readKey: JSON.stringify([account.profile, target.id, epoch]) }))
@@ -585,13 +638,18 @@ export class DingTalk {
       const workers = Promise.allSettled(Array.from({ length: 3 }, async () => {
         while (pending.length && active()) {
           const { target, key, readKey } = pending.shift()!
-          if (this.displayReads.has(readKey) || !stale(freshness(target)) || !this.canRead(this.previewAttempts, key, true)) continue
+          const row = freshness(target)
+          if (this.displayReads.has(readKey) || !row || !stale(row) || !this.canRead(this.previewAttempts, key, true)) continue
+          // A newer directory version arriving during this read can earn another attempt.
+          this.previewRetries.delete(target.id)
+          inFlight.set(target.id, row.directoryAt)
           try {
             const [message] = await dws.preview!(account, target, signal)
             if (!message || !active() || this.displayReads.has(readKey)) continue
             const current = freshness(target)
             if (current && stale(current) && message.at >= (current.remoteAt ?? 0)) this.putDisplay(account, target.id, message)
           } catch { /* The list remains usable when individual previews cannot be read. */ }
+          finally { inFlight.delete(target.id) }
         }
       }))
       await Promise.race([workers, aborted.promise])
@@ -643,7 +701,8 @@ export class DingTalk {
     let peerId = !loadHistory && findPeer && this.canRead(this.peerAttempts, peerKey)
       ? this.cachedHistoryPeer(expected, id, selfId) : undefined
     if (!loadHistory && !peerId) return { count: 0 }
-    const signal = AbortSignal.any([this.lifetime.signal, this.watcher!.signal, AbortSignal.timeout(20_000)])
+    const connection = this.watcher!.signal
+    const signal = AbortSignal.any([this.lifetime.signal, connection, AbortSignal.timeout(20_000)])
     const active = () => !signal.aborted && epoch === this.accountEpoch && this.statusValue.connectionState === 'connected'
     const read = loadHistory ? this.dws!.recentMessages(account, target, signal, findPeer ? {
       candidate: candidate => { if (candidate !== selfId) peerId = candidate },
@@ -675,7 +734,10 @@ export class DingTalk {
         this.describe(account, target)
       }
       return { count: messages.length }
-    }).catch(() => { throw new DingTalkError(503, 'offline') }).finally(() => this.displayReads.delete(key))
+    }).catch(() => { throw new DingTalkError(503, 'offline') }).finally(() => {
+      this.displayReads.delete(key)
+      this.resumePreviewRetries({ account, epoch, connection })
+    })
     this.displayReads.set(key, task)
     return task
   }
@@ -1092,6 +1154,7 @@ export class DingTalk {
   stop() { return this.stopping ??= this.shutdown() }
   private async shutdown() {
     this.enabled = false
+    this.invalidateAccountReads()
     this.lifetime.abort()
     await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, this.previewRun, ...this.projectionRetries,
       ...this.sends, ...this.directories.values(), ...this.displayReads.values(), ...[...this.descriptions.values()].map(value => value.task)])
