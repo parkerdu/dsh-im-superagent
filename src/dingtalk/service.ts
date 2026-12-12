@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { incoming, senderOpenDingTalkId, type Connection, type Delivery, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
+import { incoming, senderOpenDingTalkId, type Connection, type Delivery, type DirectoryEntry, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
 import { Memory, ProjectionBlocked, defaultMemoryRoot, priority, type Generate, type MemoryInput } from './memory.ts'
 import { PanelApproval, sha256, type PanelProof } from './approval.ts'
 import { DingTalkError } from './errors.ts'
@@ -47,6 +47,7 @@ interface SendRow {
 }
 interface DraftRow { value: string; cutoff: number; expired: number | null; previousState: Draft['state'] | null }
 interface JobRow extends JobView { input: string; draftId: string | null }
+interface PreviewRequest { account: Account; entries: DirectoryEntry[]; epoch: number; connection: AbortSignal }
 
 const conflict = () => new DingTalkError(409, 'conflict')
 const missing = () => new DingTalkError(404, 'missing')
@@ -70,6 +71,7 @@ export class DingTalk {
   private readonly peerAttempts = new Map<string, number>()
   private readonly previewAttempts = new Map<string, number>()
   private previewRun?: Promise<void>
+  private queuedPreviews?: PreviewRequest
   private readonly displayReads = new Map<string, Promise<{ count: number }>>()
   private memory?: Memory
   private enabled = false
@@ -148,6 +150,10 @@ export class DingTalk {
   private get memories() { return this.memory ??= new Memory(this.memoryPath, this.generate) }
 
   status() { return this.statusValue }
+  private invalidateAccountReads() {
+    this.accountEpoch++
+    if (this.statusValue.directoryState === 'loading') this.statusValue = { ...this.statusValue, directoryState: 'failed' }
+  }
   async checkLogin(): Promise<boolean> {
     if (!this.dws) return false
     try {
@@ -156,7 +162,7 @@ export class DingTalk {
       const previous = this.statusValue.account
       const changed = account?.profile !== previous?.profile || account?.selfOpenDingTalkId !== previous?.selfOpenDingTalkId
         || loggedIn !== this.statusValue.loggedIn
-      if (changed) this.accountEpoch++
+      if (changed) this.invalidateAccountReads()
       if (account) this.atomic(() => {
         this.run('INSERT INTO dt_profile(profile, account) VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET account = excluded.account',
           account.profile, JSON.stringify(account))
@@ -173,7 +179,7 @@ export class DingTalk {
           ...(!accountChanged && this.statusValue.reason === 'catchup_failed' ? { reason: 'catchup_failed' as const } : {}) } : { reason: 'signed_out' }) }
       return loggedIn
     } catch {
-      this.accountEpoch++
+      this.invalidateAccountReads()
       const account = this.statusValue.account
       this.statusValue = { ...this.statusValue, account: account && { ...account, selfOpenDingTalkId: undefined, avatarUrl: undefined },
         loggedIn: false, connectionState: 'disconnected', reason: 'cli_unavailable' }
@@ -193,6 +199,7 @@ export class DingTalk {
   refresh() {
     if (this.enabled && this.dws) {
       if (this.statusValue.loggedIn) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting' }
+      this.invalidateAccountReads()
       this.watcher?.abort()
     }
     return this.status()
@@ -229,6 +236,7 @@ export class DingTalk {
     const both = new Promise<void>(resolve => { fullyReady = resolve })
     const lost = () => {
       if (signal.aborted) return
+      this.invalidateAccountReads()
       attempt.abort()
       if (!this.lifetime.signal.aborted) this.statusValue = { ...this.statusValue, connectionState: 'reconnecting', historyIncomplete: true }
     }
@@ -457,16 +465,19 @@ export class DingTalk {
   refreshDirectory(expected: string) {
     const account = this.readyAccount(expected)
     const { profile } = account
-    const pending = this.directories.get(profile)
+    const epoch = this.accountEpoch
+    const key = JSON.stringify([profile, epoch])
+    const pending = this.directories.get(key)
     if (pending) return pending
     const state = (directoryState: DingTalkStatus['directoryState']) => {
-      if (this.statusValue.account?.profile === profile) this.statusValue = { ...this.statusValue, directoryState }
+      if (epoch === this.accountEpoch) this.statusValue = { ...this.statusValue, directoryState }
     }
     state('loading')
-    const epoch = this.accountEpoch
-    const task = this.dws!.directory(account, this.lifetime.signal).then(entries => {
-      this.lifetime.signal.throwIfAborted()
-      if (epoch !== this.accountEpoch) throw conflict()
+    const connection = this.watcher!.signal
+    const signal = AbortSignal.any([this.lifetime.signal, connection])
+    const task = this.dws!.directory(account, signal).then(entries => {
+      signal.throwIfAborted()
+      if (epoch !== this.accountEpoch || this.statusValue.connectionState !== 'connected') throw conflict()
       this.atomic(() => {
         for (const entry of entries) {
           const { id, kind, title, peerId, updatedAt, ...visuals } = entry
@@ -479,15 +490,15 @@ export class DingTalk {
             WHERE kind = excluded.kind`, profile, id, kind, title, peerId ?? null, updatedAt, JSON.stringify(visuals))
         }
       })
-      this.fillPreviews(account, entries, epoch)
+      this.schedulePreviews({ account, entries, epoch, connection })
       this.initializedDirectories.add(profile)
       state('ready')
       return { count: entries.length }
     }).catch(() => {
       state('failed')
       throw new DingTalkError(503, 'offline')
-    }).finally(() => this.directories.delete(profile))
-    this.directories.set(profile, task)
+    }).finally(() => this.directories.delete(key))
+    this.directories.set(key, task)
     return task
   }
 
@@ -521,30 +532,55 @@ export class DingTalk {
     return true
   }
 
-  private fillPreviews(account: Account, entries: Pick<Conversation, 'id' | 'kind' | 'title' | 'peerId'>[], epoch: number) {
-    if (!this.dws?.preview || this.previewRun) return
+  private schedulePreviews(request: PreviewRequest) {
+    if (!this.dws?.preview || this.lifetime.signal.aborted || request.connection.aborted || request.epoch !== this.accountEpoch) return
+    if (this.previewRun) {
+      this.queuedPreviews = request
+      return
+    }
+    this.previewRun = this.fillPreviews(request).catch(() => { /* Previews are best effort. */ }).finally(() => {
+      this.previewRun = undefined
+      const queued = this.queuedPreviews
+      this.queuedPreviews = undefined
+      if (queued) this.schedulePreviews(queued)
+    })
+  }
+
+  private async fillPreviews({ account, entries, epoch, connection }: PreviewRequest) {
+    const dws = this.dws!
     // Drafts participate in the visible summary, but cannot confirm the remote directory timestamp.
-    const freshness = (id: string) => this.one<{ directoryAt: number; remoteAt: number | null }>(`
+    const freshness = ({ id, kind }: DirectoryEntry) => this.one<{ directoryAt: number; remoteAt: number | null }>(`
       SELECT c.directoryAt, (SELECT MAX(at) FROM (${remotePreviews})) AS remoteAt
-      FROM dt_conversation c WHERE c.profile=? AND c.id=?`, account.profile, id)
+      FROM dt_conversation c WHERE c.profile=? AND c.id=? AND c.kind=?`, account.profile, id, kind)
     const stale = (row: ReturnType<typeof freshness>) => row && (row.remoteAt === null || row.directoryAt > row.remoteAt)
-    const pending = entries.filter(target => this.canRead(this.previewAttempts, JSON.stringify([account.profile, target.id])) &&
-      stale(freshness(target.id))).slice(0, 12)
+    const pending = entries.map(target => ({ target, key: JSON.stringify([account.profile, target.id]),
+      readKey: JSON.stringify([account.profile, target.id, epoch]) }))
+      .filter(({ target, key, readKey }) => !this.displayReads.has(readKey) &&
+        this.canRead(this.previewAttempts, key) && stale(freshness(target)))
+      .sort((a, b) => (this.previewAttempts.get(a.key) ?? Number.MIN_SAFE_INTEGER) -
+        (this.previewAttempts.get(b.key) ?? Number.MIN_SAFE_INTEGER))
+      .slice(0, 12)
     if (!pending.length) return
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)])
-    this.previewRun = Promise.all(Array.from({ length: 3 }, async () => {
-      while (pending.length && !signal.aborted && this.accountEpoch === epoch) {
-        const target = pending.shift()!
-        const key = JSON.stringify([account.profile, target.id])
-        if (this.displayReads.has(key) || !stale(freshness(target.id)) || !this.canRead(this.previewAttempts, key, true)) continue
-        try {
-          const [message] = await this.dws!.preview!(account, target, signal)
-          if (!message || signal.aborted || this.accountEpoch !== epoch || this.displayReads.has(key)) continue
-          const current = freshness(target.id)
-          if (current && stale(current) && message.at >= (current.remoteAt ?? 0)) this.putDisplay(account, target.id, message)
-        } catch { /* The list remains usable when individual previews cannot be read. */ }
-      }
-    })).then(() => {}).finally(() => { this.previewRun = undefined })
+    const signal = AbortSignal.any([this.lifetime.signal, connection, AbortSignal.timeout(30_000)])
+    const active = () => !signal.aborted && epoch === this.accountEpoch && this.statusValue.connectionState === 'connected'
+    const aborted = Promise.withResolvers<void>()
+    const onAbort = () => aborted.resolve()
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      const workers = Promise.allSettled(Array.from({ length: 3 }, async () => {
+        while (pending.length && active()) {
+          const { target, key, readKey } = pending.shift()!
+          if (this.displayReads.has(readKey) || !stale(freshness(target)) || !this.canRead(this.previewAttempts, key, true)) continue
+          try {
+            const [message] = await dws.preview!(account, target, signal)
+            if (!message || !active() || this.displayReads.has(readKey)) continue
+            const current = freshness(target)
+            if (current && stale(current) && message.at >= (current.remoteAt ?? 0)) this.putDisplay(account, target.id, message)
+          } catch { /* The list remains usable when individual previews cannot be read. */ }
+        }
+      }))
+      await Promise.race([workers, aborted.promise])
+    } finally { signal.removeEventListener('abort', onAbort) }
   }
 
   private applyDetails(profile: string, target: Pick<Conversation, 'id' | 'kind' | 'peerId'>,
@@ -559,37 +595,48 @@ export class DingTalk {
   async refreshHistory(id: string, expected: string, onlyIfEmpty = false) {
     const account = this.readyAccount(expected)
     const { historyLoaded, ...target } = this.conversation(expected, id)
-    const key = JSON.stringify([expected, id])
+    const epoch = this.accountEpoch
+    const key = JSON.stringify([expected, id, epoch])
     const pending = this.displayReads.get(key)
     if (pending) return pending
     // The automatic open loads a full window once, including when the window is empty.
-    if (onlyIfEmpty && historyLoaded) return { count: 0 }
-    const epoch = this.accountEpoch
-    const peerKey = JSON.stringify([expected, id, account.selfOpenDingTalkId])
-    const findPeer = this.dws!.describe && account.selfOpenDingTalkId && target.kind === 'dm' && !target.peerId?.trim() &&
-      this.canRead(this.peerAttempts, peerKey)
-    if (findPeer) this.canRead(this.peerAttempts, peerKey, true)
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20_000)])
-    let candidate: string | undefined
-    const task = this.dws!.recentMessages(account, target, signal, findPeer ? { candidate: id => { candidate = id } } : undefined).then(async messages => {
+    const loadHistory = !onlyIfEmpty || !historyLoaded
+    const selfId = account.selfOpenDingTalkId
+    const describe = this.dws!.describe
+    const findPeer = describe && selfId && target.kind === 'dm' && !target.peerId?.trim()
+    const peerKey = JSON.stringify([expected, id, selfId])
+    // Only a validated full history window can provide evidence. Preview rows lack that provenance.
+    const cached = !loadHistory && findPeer && this.canRead(this.peerAttempts, peerKey)
+      ? this.one<{ peerId: string }>(`SELECT json_extract(visuals,'$.historyPeer.peerId') AS peerId FROM dt_conversation
+        WHERE profile=? AND id=? AND json_extract(visuals,'$.historyPeer.selfId')=?`, expected, id, selfId) : undefined
+    let peerId = cached?.peerId
+    if (!loadHistory && !peerId) return { count: 0 }
+    const signal = AbortSignal.any([this.lifetime.signal, this.watcher!.signal, AbortSignal.timeout(20_000)])
+    const active = () => !signal.aborted && epoch === this.accountEpoch && this.statusValue.connectionState === 'connected'
+    const read = loadHistory ? this.dws!.recentMessages(account, target, signal, findPeer ? {
+      candidate: candidate => { if (candidate !== selfId) peerId = candidate },
+    } : undefined) : Promise.resolve([])
+    const task = read.then(async messages => {
       signal.throwIfAborted()
-      if (epoch !== this.accountEpoch) throw conflict()
-      this.atomic(() => {
+      if (!active()) throw conflict()
+      if (loadHistory) this.atomic(() => {
         for (const message of messages) this.putDisplay(account, id, message)
-        this.run('UPDATE dt_conversation SET historyLoaded=1 WHERE profile=? AND id=?', expected, id)
+        this.run(`UPDATE dt_conversation SET historyLoaded=1, visuals=json_patch(visuals,json_object('historyPeer',json(?)))
+          WHERE profile=? AND id=?`, peerId ? JSON.stringify({ selfId, peerId }) : null, expected, id)
       })
-      const peerId = candidate
-      const describe = this.dws?.describe
-      if (findPeer && describe && peerId && !this.conversation(expected, id).peerId?.trim()) {
+      const candidate = peerId
+      if (findPeer && describe && candidate && candidate !== selfId && !this.conversation(expected, id).peerId?.trim() &&
+          this.canRead(this.peerAttempts, peerKey, true)) {
         try {
-          const details = await describe.call(this.dws, account, { ...target, peerId }, signal)
-          if (!signal.aborted && epoch === this.accountEpoch) this.atomic(() => {
-            const update = this.run(`UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=? AND kind='dm'
-              AND (peerId IS NULL OR trim(peerId,char(9,10,13,32,160))='')`, peerId, expected, id)
-            if (update.changes) this.applyDetails(expected, { ...target, peerId }, details)
+          const details = await describe.call(this.dws, account, { ...target, peerId: candidate }, signal)
+          if (active()) this.atomic(() => {
+            const update = this.run(`UPDATE dt_conversation SET peerId=?, visuals=json_remove(visuals,'$.historyPeer')
+              WHERE profile=? AND id=? AND kind='dm'
+              AND (peerId IS NULL OR trim(peerId,char(9,10,13,32,160))='')`, candidate, expected, id)
+            if (update.changes) this.applyDetails(expected, { ...target, peerId: candidate }, details)
           })
         } catch { /* A failed identity read leaves direct sends subject to peer_id_required. */ }
-      } else if (describe && (target.kind === 'group' || target.peerId)) {
+      } else if (loadHistory && describe && (target.kind === 'group' || target.peerId)) {
         this.describe(account, target)
       }
       return { count: messages.length }

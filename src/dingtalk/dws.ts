@@ -390,21 +390,23 @@ export class Dws implements Connection {
     if (!Array.isArray(result.messages) || list(result.failures).length ||
       (result.partial === true && result.hasMore !== true)) throw new Error('dws recent messages unavailable')
     const rows = result.messages.slice(0, limit)
-    if (options?.candidate && target.kind === 'dm' && account.selfOpenDingTalkId && result.messages.length <= limit) {
-      const valid = rows.every(value => {
-        const row = record(value)
-        const ids = [row.openConversationId, row.conversationId].filter(id => id !== undefined)
-        return ids.length > 0 && ids.every(id => id === target.id) && !!senderOpenDingTalkId(row)
-      })
-      if (valid) {
-        const peers = [...new Set(rows.map(senderOpenDingTalkId).filter(id => id !== account.selfOpenDingTalkId))]
-        if (peers.length === 1) options.candidate(peers[0]!)
-      }
-    }
-    return rows.flatMap(value => {
+    const messages = rows.flatMap(value => {
       const message = incoming(value, account, target, 'display', this.avatars)?.message
       return message ? [message] : []
     })
+    if (options?.candidate && target.kind === 'dm' && account.selfOpenDingTalkId && result.messages.length <= limit && messages.length === rows.length) {
+      const valid = rows.every(value => {
+        const row = record(value)
+        const ids = [row.openConversationId, row.conversationId, row.conversation_id, row.openconversation_id]
+        return (row.openConversationId === target.id || row.conversationId === target.id) &&
+          ids.every(id => id === undefined || id === target.id)
+      })
+      if (valid && messages.every(message => message.senderOpenDingTalkId)) {
+        const peers = [...new Set(messages.map(message => message.senderOpenDingTalkId).filter(id => id !== account.selfOpenDingTalkId))]
+        if (peers.length === 1) options.candidate(peers[0]!)
+      }
+    }
+    return messages
   }
 
   async describe(account: Account, target: Target, signal: AbortSignal): Promise<Details> {

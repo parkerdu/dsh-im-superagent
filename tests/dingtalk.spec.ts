@@ -684,6 +684,7 @@ it.each([
   ['self only', ['D-self'], false],
   ['no history', [], false],
   ['foreign row', ['D-alice', 'D-self'], false],
+  ['conflicting scope', ['D-alice'], false],
   ['unverified self', ['D-alice'], false],
   ['history error', ['D-alice'], false],
 ] as const)('requires explicit DM peer evidence for %s history', async (label, senders, accepted) => {
@@ -692,6 +693,7 @@ it.each([
   const dws = new Dws(cli.executable, cli.directory, signal)
   const messages = senders.map((senderOpenDingTalkId, index) => ({
     messageId: `fixture-${index}`, openConversationId: index === 1 && label === 'foreign row' ? group.id : dm.id,
+    ...(label === 'conflicting scope' ? { conversation_id: group.id } : {}),
     senderOpenDingTalkId, senderId: 'ambiguous-projected-id', createTime: Date.now(), text: 'Mock message',
   }))
   writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
@@ -706,7 +708,7 @@ it.each([
   else expect(candidate).not.toHaveBeenCalled()
 })
 
-it.each(['external', 'no organization', 'same organization', 'different peer', 'different', 'missing', 'group', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
+it.each(['external', 'no organization', 'same organization', 'different peer', 'different', 'missing', 'group', 'flat', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
   const cli = mockCli()
   const signal = new AbortController().signal
   const dws = new Dws(cli.executable, cli.directory, signal)
@@ -715,7 +717,8 @@ it.each(['external', 'no organization', 'same organization', 'different peer', '
     title: 'Mock peer', peer: { openDingTalkId: label === 'different peer' ? 'other-peer' : dm.peerId,
       corpId: label === 'no organization' ? undefined : label === 'same organization' ? 'corp' : 'outside', userId: 'fixture-staff' },
   } } }
-  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ conversationInfo: label === 'error' ? { ok: false } : nested }))
+  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ conversationInfo:
+    label === 'error' ? { ok: false } : label === 'flat' ? nested.result.conversationInfo : nested }))
   const response = dws.describe(account, dm, signal)
   if (label === 'external' || label === 'no organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: null })
   else if (label === 'same organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: account.org })
@@ -751,6 +754,53 @@ it.each(['resolved', 'mismatch', 'concurrent update'] as const)('backfills missi
   expect(describe).toHaveBeenCalledOnce()
   expect(f.store.db.prepare('SELECT * FROM dt_message').all()).toEqual([])
   expect(historyState(f)).toEqual(checkpoint)
+})
+
+it('retries peer verification from display history after backoff without reloading the remote window', async () => {
+  const cli = mockCli()
+  const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
+  const generate = vi.fn<Generate>()
+  const at = Date.now() - 1000
+  const messages = [account.selfOpenDingTalkId, dm.peerId, dm.peerId].map((senderOpenDingTalkId, index) => ({
+    messageId: `cached-${index}`, openConversationId: dm.id, senderOpenDingTalkId,
+    senderId: `untrusted-${index}`, createTime: at + index, text: 'Mock cached message',
+  }))
+  const saveTimeline = (value: object) => writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify(value))
+  saveTimeline({ displayHistory: { messages }, conversationInfo: { ok: false } })
+  const f = await fixture(generate, mock => {
+    mock.directory.mockResolvedValue([{ ...dm, peerId: undefined, updatedAt: at }])
+    mock.recentMessages.mockImplementation(dws.recentMessages.bind(dws))
+    mock.describe = dws.describe.bind(dws)
+  })
+  cleanup.push(f.close)
+  const checkpoint = historyState(f)
+  const open = () => f.service.refreshHistory(dm.id, account.profile, true)
+  const reads = () => cli.calls().filter(call => call.args?.includes('list') && call.args.includes('message'))
+  const lookups = () => cli.calls().filter(call => call.args?.includes('+conversation-info'))
+  await expect(open()).resolves.toEqual({ count: 3 })
+  expect(f.service.conversations().items[0]?.peerId).toBeNull()
+  const displayed = f.service.messages(dm.id, account.profile).messages
+  expect(displayed.map(({ own, displayOnly }) => [own, displayOnly])).toEqual([[true, true], [false, true], [false, true]])
+  await expect(open()).resolves.toEqual({ count: 0 })
+  expect(reads()).toHaveLength(1)
+  expect(lookups()).toHaveLength(1)
+
+  f.advance(120_000)
+  saveTimeline({ displayHistory: { ok: false }, conversationInfo: { result: { conversationInfo: {
+    openConversationId: dm.id, singleChat: true, title: 'Verified fixture', peer: { openDingTalkId: dm.peerId },
+  } } } })
+  await expect(open()).resolves.toEqual({ count: 0 })
+  expect(reads()).toHaveLength(1)
+  expect(lookups().map(call => call.args)).toEqual(Array(2).fill(
+    ['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json']))
+  expect(f.service.messages(dm.id, account.profile).messages).toEqual(displayed)
+  expect(f.service.conversations().items[0]).toMatchObject({ peerId: dm.peerId, title: 'Verified fixture', unreadCount: 0, pendingDraftCount: 0 })
+  expect(f.store.db.prepare('SELECT readSeq, historyLoaded FROM dt_conversation').get()).toEqual({ readSeq: 0, historyLoaded: 1 })
+  for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+  expect(historyState(f)).toEqual(checkpoint)
+  expect(existsSync(f.memory)).toBe(false)
+  expect(generate).not.toHaveBeenCalled()
+  expect(f.dws.send).not.toHaveBeenCalled()
 })
 
 it('uses one chronological preview across three sources with deterministic ties, no duplicate, and no blank override', async () => {
@@ -806,6 +856,135 @@ it('fills missing directory previews asynchronously, limits reads and concurrenc
     for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
     expect(generate).not.toHaveBeenCalled()
   } finally { release.resolve() }
+})
+
+it('rotates directory previews past twelve persistently empty or failed groups', async () => {
+  const start = Date.now() - 1000
+  const groups = Array.from({ length: 13 }, (_, index) => ({ ...group, id: `rotation-${index}`, updatedAt: start }))
+  const healthy = groups[12]!
+  let version = start
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>(async (_account, target) => {
+    if (target.id === healthy.id) return [{ ...historical(`healthy-${version}`, version).message, conversation: target.id }]
+    if (target.id === groups[0]!.id) throw new Error('Fixture preview unavailable')
+    return []
+  })
+  const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([healthy]) })
+  cleanup.push(f.close)
+  const summary = () => f.service.conversations().items.find(item => item.id === healthy.id)
+  expect(summary()).toMatchObject({ preview: `Question healthy-${start}`, previewAt: start })
+
+  version += 100
+  f.dws.directory.mockResolvedValue(groups.map(entry => ({ ...entry, updatedAt: version })))
+  for (const total of [13, 25, 37]) {
+    f.advance(60_000)
+    await f.service.refreshDirectory(account.profile)
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(total))
+  }
+  const ids = preview.mock.calls.map(([, target]) => target.id)
+  expect(ids.slice(1, 13)).toEqual(groups.slice(0, 12).map(entry => entry.id))
+  expect(ids[13]).toBe(healthy.id)
+  expect(ids.slice(25).sort()).toEqual(groups.slice(0, 12).map(entry => entry.id).sort())
+  expect(summary()).toMatchObject({ preview: `Question healthy-${version}`, previewAt: version })
+})
+
+it('runs a queued directory refresh after an in-flight preview without another directory request', async () => {
+  const at = Date.now() - 1000
+  const a = { ...group, id: 'queued-a', updatedAt: at }
+  const b = { ...group, id: 'queued-b', updatedAt: at }
+  const previewMessage = (id: string, version: number) => ({ ...historical(`${id}-${version}`, version).message, conversation: id })
+  const release = Promise.withResolvers<ReturnType<typeof previewMessage>[]>()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockReturnValueOnce(release.promise).mockImplementation(async (_account, target) => [previewMessage(target.id, at + 1)])
+  const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([a]) })
+  cleanup.push(f.close, () => release.resolve([]))
+
+  expect(preview).toHaveBeenCalledOnce()
+  f.advance(60_000)
+  f.dws.directory.mockResolvedValue([{ ...a, updatedAt: at + 1 }, { ...b, updatedAt: at + 1 }])
+  await expect(f.service.refreshDirectory(account.profile)).resolves.toEqual({ count: 2 })
+  expect(preview).toHaveBeenCalledOnce()
+  release.resolve([previewMessage(a.id, at)])
+  await vi.waitFor(() => expect(f.service.conversations().items).toMatchObject([
+    { id: a.id, preview: `Question ${a.id}-${at + 1}` }, { id: b.id, preview: `Question ${b.id}-${at + 1}` },
+  ]))
+  expect(f.dws.directory).toHaveBeenCalledTimes(2)
+  expect(preview.mock.calls.map(([, target]) => target.id)).toEqual([a.id, b.id, a.id])
+})
+
+it('clears the preview batch at its deadline and discards a late executor result', async () => {
+  const at = Date.now() - 1000
+  const a = { ...group, id: 'timeout-a', updatedAt: at }
+  const b = { ...group, id: 'timeout-b', updatedAt: at }
+  const late = Promise.withResolvers<ReturnType<typeof historical>['message'][]>()
+  const deadline = new AbortController()
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>()
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce([{ ...historical('on time', at).message, conversation: b.id }])
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  try {
+    const f = await fixture(undefined, mock => { mock.preview = preview; mock.directory.mockResolvedValue([a]) })
+    cleanup.push(f.close, () => late.resolve([]))
+    expect(timeout).toHaveBeenCalledWith(30_000)
+    f.dws.directory.mockResolvedValue([a, b])
+    await f.service.refreshDirectory(account.profile)
+    deadline.abort()
+    await vi.waitFor(() => expect(f.service.conversations().items.find(item => item.id === b.id)?.preview).toBe('Question on time'))
+    late.resolve([{ ...historical('too late', at).message, conversation: a.id }])
+    await late.promise
+    expect(f.service.conversations().items.find(item => item.id === a.id)?.preview).toBe('')
+    expect(preview).toHaveBeenCalledTimes(2)
+  } finally { timeout.mockRestore() }
+})
+
+it('discards old profile preview and peer lookup responses while the new profile can refresh', async () => {
+  const at = Date.now() - 1000
+  const other = { ...account, profile: 'corp:other', userId: 'other', selfOpenDingTalkId: 'D-other' }
+  const entries = [{ ...group, updatedAt: at }, { ...dm, peerId: undefined, updatedAt: at }]
+  const message = (id: string) => ({ ...historical(id, at).message, conversation: group.id })
+  const previewResult = Promise.withResolvers<ReturnType<typeof message>[]>()
+  const peerResult = Promise.withResolvers<{ title: string }>()
+  const describe = vi.fn(() => peerResult.promise)
+  const f = await fixture(undefined, mock => {
+    mock.directory.mockResolvedValue(entries)
+    mock.preview = async (selected, target) => target.kind === 'dm' ? []
+      : selected.profile === account.profile ? previewResult.promise : [message('new profile')]
+    mock.describe = describe
+    mock.recentMessages.mockImplementation(async (_account, _target, _signal, options) => {
+      options?.candidate?.(dm.peerId)
+      return [{ ...historical('old cached history', at).message, senderOpenDingTalkId: dm.peerId }]
+    })
+  })
+  cleanup.push(f.close, () => { previewResult.resolve([]); peerResult.resolve({ title: 'Fixture peer' }) })
+  const oldHistory = f.service.refreshHistory(dm.id, account.profile, true)
+  await vi.waitFor(() => expect(describe).toHaveBeenCalledOnce())
+  f.dws.current = other
+  f.service.refresh()
+  await vi.waitFor(() => expect(f.service.conversations().items.find(item => item.id === group.id)?.preview).toBe('Question new profile'))
+  previewResult.resolve([message('old profile')])
+  peerResult.resolve({ title: 'Stale peer' })
+  await expect(oldHistory).resolves.toEqual({ count: 1 })
+  expect(f.store.db.prepare('SELECT profile, id FROM dt_display_message ORDER BY seq').all()).toEqual([
+    { profile: account.profile, id: 'old cached history' }, { profile: other.profile, id: 'new profile' },
+  ])
+  expect(f.store.db.prepare("SELECT peerId FROM dt_conversation WHERE kind='dm'").all()).toEqual([{ peerId: null }, { peerId: null }])
+})
+
+it('releases the directory loading state and accepts a new refresh after a same-profile disconnect', async () => {
+  const entry = { ...group, updatedAt: Date.now() }
+  const f = await fixture(undefined, mock => mock.directory.mockResolvedValue([entry]))
+  cleanup.push(f.close)
+  const late = Promise.withResolvers<Awaited<ReturnType<typeof f.dws.directory>>>()
+  cleanup.push(() => late.resolve([]))
+  f.dws.directory.mockReturnValueOnce(late.promise)
+  const stale = expect(f.service.refreshDirectory(account.profile)).rejects.toThrow('offline')
+  expect(f.service.status().directoryState).toBe('loading')
+  f.dws.listeners.get('at-me')!.end()
+  await vi.waitFor(() => expect(f.service.status()).toMatchObject({ connectionState: 'connected', directoryState: 'failed' }))
+  await expect(f.service.refreshDirectory(account.profile)).resolves.toEqual({ count: 1 })
+  late.resolve([{ ...entry, id: 'stale-directory-entry' }])
+  await stale
+  expect(f.service.status().directoryState).toBe('ready')
+  expect(f.service.conversations().items.map(item => item.id)).toEqual([entry.id])
 })
 
 it('updates an old group preview on directory advance without using a draft timestamp or admitting unmentioned messages', async () => {
