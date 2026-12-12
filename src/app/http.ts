@@ -23,6 +23,7 @@ import type { LinkTarget, ViewHost } from './views/records.ts'
 import type { Variable } from './execution-environment.ts'
 import { policyHistory } from './settings-history.ts'
 import { DingTalkError, type DingTalk } from '../dingtalk/service.ts'
+import { avatarPrefix } from '../dingtalk/avatar.ts'
 import { panelDenied, type PanelProof } from '../dingtalk/approval.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
@@ -336,6 +337,20 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       if (!sameOrigin(req, ctx.webServer.port, protocol)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready
+        if (req.method === 'GET' && url.pathname.startsWith(avatarPrefix)) {
+          const cancel = new AbortController()
+          const close = () => cancel.abort()
+          res.once('close', close)
+          try {
+            const image = await runtime.dingtalk?.avatar(url.pathname.slice(avatarPrefix.length), cancel.signal)
+            if (cancel.signal.aborted) return
+            if (!image) { json(res, 404, { error: 'Avatar unavailable' }); return }
+            res.writeHead(200, { 'content-type': image.type, 'content-length': image.body.length,
+              'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' })
+            res.end(image.body)
+          } finally { res.off('close', close) }
+          return
+        }
         const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)

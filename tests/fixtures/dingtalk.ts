@@ -9,7 +9,7 @@ import type { Connection, Delivery, Incoming, StreamKind } from '../../src/dingt
 import type { Generate } from '../../src/dingtalk/memory.ts'
 import type { Account, ManualInput, SendInput } from '../../src/dingtalk/types.ts'
 
-export const account: Account = { profile: 'corp:me', userId: 'me', openId: 'D-self', name: 'Operator', org: 'Example' }
+export const account: Account = { profile: 'corp:me', userId: 'me', selfOpenDingTalkId: 'D-self', name: 'Operator', org: 'Example' }
 export const panelOrigin = 'http://127.0.0.1:3082'
 export const panelSecret = '27'.repeat(32)
 export const approvalDigest = sha256(panelSecret)
@@ -22,7 +22,7 @@ export function event(id: string, options: { target?: typeof dm | typeof group; 
   const target = options.target ?? dm
   return { type: target.kind === 'dm' ? 'user_im_message_receive_o2o_all' : 'user_im_message_receive_at',
     conversation_id: target.id, conversation_title: target.title, message_id: id, sender: options.own ? 'Operator' : 'Alice',
-    sender_open_dingtalk_id: options.own ? account.openId : dm.peerId, content: options.text ?? `Question ${id}`,
+    sender_open_dingtalk_id: options.own ? account.selfOpenDingTalkId : dm.peerId, content: options.text ?? `Question ${id}`,
     timestamp: options.at ?? Date.now(), ...(options.mention === false ? { type: 'user_im_message_receive_group' } : {}) }
 }
 export const reply = (state: Delivery['state'], id = 'sent-1'): Delivery => state === 'delivered' ? { state, id } : { state }
@@ -35,6 +35,9 @@ export class MockDws implements Connection {
   readonly catchUp = vi.fn<Connection['catchUp']>(async () => {})
   readonly directory = vi.fn<Connection['directory']>(async () => [])
   readonly recentMessages = vi.fn<Connection['recentMessages']>(async () => [])
+  preview?: Connection['preview']
+  describe?: Connection['describe']
+  avatars?: Connection['avatars']
   readonly send = vi.fn<Connection['send']>(async (): Promise<Delivery> => reply('delivered', `sent-${this.send.mock.calls.length}`))
   readonly stream = vi.fn<Connection['stream']>((_account, kind, signal, ready, receive, lost) => new Promise(resolve => {
     const end = () => {

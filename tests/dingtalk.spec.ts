@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Dws } from '../src/dingtalk/dws.ts'
+import { Dws, incoming } from '../src/dingtalk/dws.ts'
 import { DingTalk } from '../src/dingtalk/service.ts'
 import type { Generate, MemoryInput } from '../src/dingtalk/memory.ts'
 import { Store } from '../src/app/store.ts'
@@ -32,7 +32,11 @@ it('persists raw input before model requests, scopes both streams, and never sen
   f.ingest('mentioned', { target: group })
   await f.service.idle()
   expect(f.dws.stream.mock.calls.map(([, stream]) => stream)).toEqual(['all-direct', 'at-me'])
-  expect(f.service.messages(dm.id, account.profile).messages.map(item => item.id)).toEqual(['private'])
+  expect(f.service.messages(dm.id, account.profile).messages).toEqual([
+    expect.objectContaining({ id: 'own', own: true, sender: account.name, displayOnly: true }),
+    expect.objectContaining({ id: 'private', own: false }),
+  ])
+  expect(f.store.db.prepare('SELECT id FROM dt_message WHERE id=?').get('own')).toBeUndefined()
   expect(f.service.messages(group.id, account.profile).messages.map(item => item.id)).toEqual(['mentioned'])
   expect(f.service.pending().count).toBe(2)
   expect(f.store.db.prepare('SELECT count(*) AS count FROM effect').get()).toMatchObject({ count: 0 })
@@ -195,12 +199,13 @@ function mockCli() {
     '  log({ args });',
     "  if (has('profile')) print({ currentProfile: 'corp:me', profiles: [{ profile: 'corp:me', userId: 'me', userName: 'Operator', openDingTalkId: 'D-self', isCurrent: true }, { profile: 'corp:other', userId: 'other', openDingTalkId: 'D-other' }] });",
     "  else if (has('status')) print({ authenticated: true, token_valid: true });",
+    "  else if (has('get-self')) { const userId = get('--profile').split(':')[1]; print(timeline?.self ?? { result: [{ orgEmployeeModel: { corpId: 'corp', userId, openDingTalkId: userId === 'me' ? 'D-self' : 'D-other', orgName: 'Fixture org' } }] }); }",
     "  else if (timeline && has('list-mentions')) print({ complete: true, result: { conversationMessagesList: (timeline.mentions || []).map(group => ({ ...group, messages: group.messages.filter(inWindow) })) } });",
     "  else if (has('list-mentions')) print({ complete: true, result: { conversationMessagesList: [{ singleChat: false, openConversationId: 'group-1', messages: [{ openMessageId: 'mention', senderOpenDingTalkId: 'D-alice', timestamp: 1767225601000, threadId: 'topic', content: 'mention' }] }] } });",
     "  else if (has('+recent-conversations')) print({ complete: true, conversations: [] });",
     "  else if (has('+chat-list')) print(timeline?.directory || { chats: [], hasMore: false });",
-    "  else if (has('+conversation-info')) print({ result: { openConversationId: get('--group'), title: 'Mock group name', memberCount: 4, muted: true } });",
-    "  else if (has('+chat-messages') && !has('--start') && timeline?.displayHistory) print(timeline.displayHistory);",
+    "  else if (has('+conversation-info')) print(timeline?.conversationInfo ?? { result: { conversationInfo: { openConversationId: get('--group'), singleChat: false, title: 'Mock group name', memberCount: 4, muted: true } } });",
+    "  else if ((has('+chat-messages') || has('message') && has('list')) && !has('--start') && timeline?.displayHistory) print(timeline.displayHistory);",
     "  else if (timeline && has('+chat-messages')) print({ complete: true, messages: (timeline.history[get('--group') || get('--open-dingtalk-id')] || []).filter(inWindow) });",
     "  else if (timeline && has('+thread-replies')) {",
     "    const page = timeline.replies[get('--thread-id')]?.[get('--page-token') || 'first'] || { complete: true, replies: [] };",
@@ -449,7 +454,7 @@ it('uses bounded DWS directory pages and a single bounded display-history query 
   const calls = cli.calls().map(call => call.args!)
   expect(calls).toEqual([
     ['--profile', account.profile, 'chat', '+chat-list', '--types', 'group,p2p', '--page-size', '15', '--page-all', '--page-limit', '2', '--sort', 'active_time', '-f', 'json'],
-    ['--profile', account.profile, 'chat', '+chat-messages', '--conversation-id', group.id, '--limit', '30', '--no-reactions', '-f', 'json'],
+    ['--profile', account.profile, 'chat', 'message', 'list', '--conversation-id', group.id, '--limit', '30', '-f', 'json'],
   ])
 })
 
@@ -599,4 +604,204 @@ it('observes a late source with its real author, reply and chronological nearby 
   expect(old?.conversationContext.slice(0, 2).map(message => message.id)).toEqual(['near-before', 'near-after'])
   expect(old?.conversationContext.some(message => message.id === 'recent-30')).toBe(false)
   expect(old?.conversationContext.map(message => message.at)).toEqual(old?.conversationContext.map(message => message.at).sort((a, b) => a - b))
+})
+
+it('trusts get-self only for a unique environment-specific corp and staff match', async () => {
+  const cli = mockCli()
+  const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
+  const verified = { orgEmployeeModel: { corpId: 'corp', userId: 'me', openDingTalkId: 'D-verified', orgName: 'Verified org', orgUserName: 'Employee' } }
+  const query = async (rows: unknown[]) => {
+    writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ self: { result: rows } }))
+    return dws.account()
+  }
+  const outsiders = [{ orgEmployeeModel: { ...verified.orgEmployeeModel, corpId: 'other' } },
+    { orgEmployeeModel: { ...verified.orgEmployeeModel, userId: 'other' } },
+    { corpId: 'corp', userId: 'me', openDingTalkId: 'D-incorrect' }]
+  await expect(query([...outsiders, verified])).resolves.toMatchObject({ loggedIn: true, account: {
+    name: 'Operator', org: 'Verified org', selfOpenDingTalkId: 'D-verified',
+  } })
+  for (const rows of [outsiders, [verified, verified], [{ orgEmployeeModel: { ...verified.orgEmployeeModel, openDingTalkId: '' } }]]) {
+    const result = await query(rows)
+    expect(result.loggedIn).toBe(true)
+    expect(result.account?.selfOpenDingTalkId).toBeUndefined()
+  }
+  expect(cli.calls().filter(call => call.args?.includes('get-self')).every(call =>
+    JSON.stringify(call.args) === JSON.stringify(['--profile', account.profile, 'contact', 'user', 'get-self', '-f', 'json']))).toBe(true)
+})
+
+it('separates exact presentation ownership from business receipt and self-echo protection', async () => {
+  const raw = event('self', { own: true })
+  const strict = incoming({ ...raw, sender: 'Different display nickname' }, account, 'all-direct')
+  expect(strict?.message).toMatchObject({ own: true, senderOpenDingTalkId: account.selfOpenDingTalkId, sender: 'Different display nickname' })
+  expect(strict?.outbound).toBe(true)
+  const mixed = { ...raw, sender_open_dingtalk_id: dm.peerId, sender: account.name, senderUserId: account.userId }
+  expect(incoming(mixed, account, 'all-direct')).toMatchObject({ outbound: true, message: { own: false } })
+  expect(incoming({ ...raw, sender_open_dingtalk_id: undefined, senderId: account.selfOpenDingTalkId, isSelf: true }, account, 'all-direct'))
+    .toMatchObject({ outbound: true, message: { own: false } })
+  expect(incoming({ ...raw, senderOpenDingTalkId: dm.peerId }, account, 'all-direct')).toBeUndefined()
+  expect(incoming({ ...raw, senderOpenDingTalkId: account.selfOpenDingTalkId }, account, dm, 'display')?.message.own).toBe(true)
+})
+
+it('reclassifies only active profile display rows across identity changes, idempotently', async () => {
+  const generate = vi.fn<Generate>()
+  const f = await fixture(generate, mock => mock.directory.mockResolvedValue([{ ...dm, updatedAt: Date.now() }]))
+  cleanup.push(f.close)
+  const business = () => ['dt_message', 'dt_draft', 'dt_job', 'dt_send', 'dt_conversation'].map(table => f.store.db.prepare(`SELECT * FROM ${table}`).all())
+  const original = business()
+  const checkpoint = historyState(f)
+  const write = f.store.db.prepare('INSERT INTO dt_display_message(profile,id,conversation,at,value) VALUES(?,?,?,?,?)')
+  const stamp = f.time()
+  const rows = [
+    { id: 'correct-owned', senderOpenDingTalkId: account.selfOpenDingTalkId, own: false },
+    { id: 'same-nickname', senderOpenDingTalkId: dm.peerId, own: true },
+    { id: 'legacy-without-provenance', senderId: account.selfOpenDingTalkId, own: true },
+  ]
+  rows.forEach((row, index) => write.run(account.profile, row.id, dm.id, stamp + index, JSON.stringify({
+    ...historical(row.id, stamp + index).message, ...row, sender: 'A nickname',
+  })))
+  write.run('other:staff', 'correct-owned', dm.id, stamp, JSON.stringify({ own: true }))
+  await f.service.checkLogin()
+  expect(f.service.messages(dm.id, account.profile).messages.map(({ own, sender }) => [own, sender]))
+    .toEqual([[true, account.name], [false, 'A nickname'], [false, 'A nickname']])
+  const stored = () => f.store.db.prepare('SELECT * FROM dt_display_message ORDER BY seq').all()
+  const once = stored()
+  await f.service.checkLogin()
+  expect(stored()).toEqual(once)
+  f.dws.current = { ...account, selfOpenDingTalkId: undefined }
+  await f.service.checkLogin()
+  expect(f.service.messages(dm.id, account.profile).messages.every(message => !message.own)).toBe(true)
+  expect(stored().at(-1)).toEqual(once.at(-1))
+  expect(business()).toEqual(original)
+  expect(historyState(f)).toEqual(checkpoint)
+  expect(generate).not.toHaveBeenCalled()
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['unique', ['D-self', 'D-alice', 'D-alice'], true],
+  ['ambiguous', ['D-self', 'D-alice', 'D-third'], false],
+  ['missing sender', ['D-alice', ''], false],
+  ['self only', ['D-self'], false],
+  ['no history', [], false],
+  ['foreign row', ['D-alice', 'D-self'], false],
+  ['unverified self', ['D-alice'], false],
+  ['history error', ['D-alice'], false],
+] as const)('requires explicit DM peer evidence for %s history', async (label, senders, accepted) => {
+  const cli = mockCli()
+  const signal = new AbortController().signal
+  const dws = new Dws(cli.executable, cli.directory, signal)
+  const messages = senders.map((senderOpenDingTalkId, index) => ({
+    messageId: `fixture-${index}`, openConversationId: index === 1 && label === 'foreign row' ? group.id : dm.id,
+    senderOpenDingTalkId, senderId: 'ambiguous-projected-id', createTime: Date.now(), text: 'Mock message',
+  }))
+  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
+    displayHistory: label === 'history error' ? { ok: false } : { messages, hasMore: false },
+  }))
+  const candidate = vi.fn()
+  const result = dws.recentMessages(label === 'unverified self' ? { ...account, selfOpenDingTalkId: undefined } : account,
+    { ...dm, peerId: undefined }, signal, { candidate })
+  if (label === 'history error') await expect(result).rejects.toThrow('dws read failed')
+  else await result
+  if (accepted) expect(candidate).toHaveBeenCalledExactlyOnceWith(dm.peerId)
+  else expect(candidate).not.toHaveBeenCalled()
+})
+
+it.each(['same', 'different', 'missing', 'group', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
+  const cli = mockCli()
+  const signal = new AbortController().signal
+  const dws = new Dws(cli.executable, cli.directory, signal)
+  const nested = { result: { conversationInfo: {
+    singleChat: label !== 'group', openConversationId: label === 'same' || label === 'group' ? dm.id : label === 'different' ? group.id : undefined,
+    title: 'Mock peer', peer: { openDingTalkId: dm.peerId, corpId: 'outside', userId: 'outside-staff' },
+  } } }
+  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ conversationInfo: label === 'error' ? { ok: false } : nested }))
+  const response = dws.describe(account, dm, signal)
+  if (label === 'same') await expect(response).resolves.toStrictEqual({ title: 'Mock peer' })
+  else await expect(response).rejects.toThrow()
+  expect(cli.calls()[0]?.args).toEqual(['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json'])
+})
+
+it.each(['resolved', 'mismatch', 'concurrent update'] as const)('backfills missing peer safely with %s verification', async label => {
+  const missingPeer = { ...dm, peerId: undefined }
+  const result = Promise.withResolvers<{ title: string }>()
+  const describe = vi.fn(() => result.promise)
+  const f = await fixture(undefined, mock => {
+    mock.directory.mockResolvedValue([{ ...missingPeer, updatedAt: Date.now() }])
+    mock.describe = describe
+    mock.recentMessages.mockImplementation(async (_account, _target, _signal, options) => {
+      options?.candidate?.(dm.peerId)
+      return [{ ...historical('fixture-history', Date.now()).message, senderOpenDingTalkId: dm.peerId }]
+    })
+  })
+  cleanup.push(f.close)
+  const checkpoint = historyState(f)
+  const load = f.service.refreshHistory(dm.id, account.profile, true)
+  const second = f.service.refreshHistory(dm.id, account.profile, true)
+  await vi.waitFor(() => expect(describe).toHaveBeenCalledOnce())
+  if (label === 'concurrent update') f.store.db.prepare('UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=?')
+    .run('previously-verified-peer', account.profile, dm.id)
+  if (label === 'mismatch') result.reject(new Error('different conversation'))
+  else result.resolve({ title: 'Verified fixture' })
+  await expect(Promise.all([load, second])).resolves.toEqual([{ count: 1 }, { count: 1 }])
+  await expect(f.service.refreshHistory(dm.id, account.profile, true)).resolves.toEqual({ count: 0 })
+  expect(f.service.conversations().items[0]?.peerId).toBe(label === 'resolved' ? dm.peerId : label === 'mismatch' ? null : 'previously-verified-peer')
+  expect(f.dws.recentMessages).toHaveBeenCalledOnce()
+  expect(describe).toHaveBeenCalledOnce()
+  expect(f.store.db.prepare('SELECT * FROM dt_message').all()).toEqual([])
+  expect(historyState(f)).toEqual(checkpoint)
+})
+
+it('uses one chronological preview across three sources with deterministic ties, no duplicate, and no blank override', async () => {
+  const f = await open()
+  f.ingest('first', { text: 'Archived text' })
+  await f.service.idle()
+  const draft = f.draft()
+  expect(f.service.conversations().items[0]).toMatchObject({ preview: 'Archived text', previewAt: f.time() })
+  const display = (...messages: { id: string; at: number; text: string }[]) => {
+    f.dws.recentMessages.mockResolvedValue(messages.map(row => ({ ...historical(row.id, row.at).message, ...row })))
+    return f.service.refreshHistory(dm.id, account.profile)
+  }
+  await display({ id: 'first', at: f.time() + 200, text: 'Shadow history' }, { id: 'blank', at: f.time() + 300, text: ' \t\n ' })
+  expect(f.service.conversations().items[0]).toMatchObject({ preview: 'Archived text', previewAt: f.time(), unreadCount: 1 })
+  await display({ id: 'new', at: f.time() + 50, text: 'New visible text' })
+  expect(f.service.conversations().items[0]).toMatchObject({ preview: 'New visible text', previewAt: f.time() + 50 })
+  const changeDraft = f.store.db.prepare('UPDATE dt_draft SET state=?, at=?, value=? WHERE id=?')
+  changeDraft.run('pending_review', f.time() + 50, JSON.stringify({ ...draft, text: 'Latest pending draft' }), draft.id)
+  expect(f.service.conversations().items[0]).toMatchObject({ preview: 'Latest pending draft', previewAt: f.time() + 50 })
+  changeDraft.run('dismissed', f.time() + 500, JSON.stringify({ ...draft, text: 'Dismissed text' }), draft.id)
+  expect(f.service.conversations('New visible').items[0]).toMatchObject({ preview: 'New visible text', previewAt: f.time() + 50, unreadCount: 1 })
+  expect(f.service.messages(dm.id, account.profile).messages.filter(row => row.id === 'first')).toHaveLength(1)
+})
+
+it('fills missing directory previews asynchronously, limits reads and concurrency, and keeps all business tables untouched', async () => {
+  const release = Promise.withResolvers<void>()
+  const generate = vi.fn<Generate>()
+  const directory = (at: number) => Array.from({ length: 19 }, (_, index) => ({ ...group, id: `fixture-preview-${index}`, updatedAt: at }))
+  let running = 0, peak = 0
+  const preview = vi.fn<NonNullable<import('../src/dingtalk/dws.ts').Connection['preview']>>(async (_account, target) => {
+    peak = Math.max(peak, ++running)
+    await release.promise
+    --running
+    if (target.id === 'fixture-preview-1') throw new Error('fixture unavailable')
+    return [{ ...historical(`message-${target.id}`, Date.now()).message, conversation: target.id, text: 'Fixture preview' }]
+  })
+  const f = await fixture(generate, mock => { mock.preview = preview; mock.directory.mockResolvedValue(directory(Date.now())) })
+  cleanup.push(f.close)
+  const checkpoint = historyState(f)
+  try {
+    expect(preview).toHaveBeenCalledTimes(3)
+    expect(f.service.conversations().items.filter(item => item.preview)).toHaveLength(0)
+    release.resolve()
+    await vi.waitFor(() => expect(f.service.conversations().items.filter(item => item.preview)).toHaveLength(11))
+    expect(preview).toHaveBeenCalledTimes(12)
+    await f.service.refreshDirectory(account.profile)
+    await vi.waitFor(() => expect(f.service.conversations().items.filter(item => item.preview)).toHaveLength(18))
+    await f.service.refreshDirectory(account.profile)
+    expect(preview).toHaveBeenCalledTimes(19)
+    expect(peak).toBe(3)
+    expect(f.service.conversations().items.every(item => item.unreadCount === 0 && !item.hasMentionMe)).toBe(true)
+    expect(historyState(f)).toEqual(checkpoint)
+    for (const table of ['dt_message', 'dt_draft', 'dt_job', 'dt_send']) expect(f.store.db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+    expect(generate).not.toHaveBeenCalled()
+  } finally { release.resolve() }
 })

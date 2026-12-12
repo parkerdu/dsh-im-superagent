@@ -5,11 +5,19 @@ import { Button, Icon, Input, Modal, Pill, Tag, type IconName } from './controls
 import { usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { readableMarkers, type T } from './text.ts'
+import { DingAvatar } from './ding-avatar.tsx'
+import { linkify } from './markdown.ts'
 import { MarkdownLite } from './widgets.tsx'
 
 export const DINGTALK_POLL = 1800
-const filters = ['all', 'unread', 'review', 'mention'] as const
-type Filter = typeof filters[number]
+const groupFilters = { all: 'inbox', pinned: 'pin', unread: 'message', mention: 'mention', dm: 'user', group: 'group', review: 'review' } as const
+type Filter = keyof typeof groupFilters
+const filters = Object.keys(groupFilters) as Filter[]
+const matchesGroup = {
+  all: () => true, pinned: (item: Conversation) => item.pinned, unread: (item: Conversation) => item.unreadCount > 0,
+  mention: (item: Conversation) => item.hasMentionMe, dm: (item: Conversation) => item.kind === 'dm',
+  group: (item: Conversation) => item.kind === 'group', review: (item: Conversation) => item.pendingDraftCount > 0,
+} satisfies Record<Filter, (item: Conversation) => boolean>
 const time = (at: number, t: T, date = false) => new Date(at).toLocaleString(t('lang') === 'en' ? 'en' : 'zh-CN', {
   ...(date ? { month: 'short', day: 'numeric' } : {}), hour: '2-digit', minute: '2-digit',
 })
@@ -27,14 +35,19 @@ const failureKey = (error: unknown) => {
   }
   return 'ding.error.request'
 }
-function RailButton({ icon, label, count = 0, onClick, active }: {
-  icon: IconName; label: string; count?: number; onClick: () => void; active?: boolean
+function GroupButton({ icon, label, count = 0, onClick, active, error }: {
+  icon: IconName; label: string; count?: number; onClick: () => void; active?: boolean; error?: boolean
 }) {
-  return <Button className="ding-rail-button" size="sm" icon={<Icon name={icon} size={19} />} title={label} aria-label={label}
-    aria-pressed={active} onClick={onClick}>{count > 0 && <span className="ding-counter">{countText(count)}</span>}</Button>
+  return <Button className="ding-group-button" size="sm" icon={<Icon name={icon} size={16} />} title={label} aria-label={label}
+    aria-pressed={active} data-error={error} onClick={onClick}>
+    <span className="ding-group-label">{label}</span>{count > 0 && <span className="ding-group-count" aria-label={String(count)}>{countText(count)}</span>}
+  </Button>
 }
-function Initials({ name, group }: { name: string; group?: boolean }) {
-  return <span className="ding-avatar" aria-hidden="true">{group ? <Icon name="hash" /> : [...name.trim()].slice(0, 2).join('').toUpperCase() || 'D'}</span>
+const shortDate = (at: number) => {
+  const date = new Date(at)
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return date.toDateString() === new Date().toDateString() ? `${pad(date.getHours())}:${pad(date.getMinutes())}`
+    : `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 type DraftEntry = { mode: 'edit' | 'correct'; revision: number; original: string; initial: string; value: string }
@@ -96,7 +109,12 @@ export function DingTalkPage() {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   useEffect(() => { const timer = setTimeout(() => setQuery(search), 200); return () => clearTimeout(timer) }, [search])
-  const list = usePoll(() => call('GET dingtalk/conversations', { query: { q: query } }), [call, query], DINGTALK_POLL)
+  const list = usePoll(async () => {
+    const directory = call('GET dingtalk/conversations')
+    const search = query ? call('GET dingtalk/conversations', { query: { q: query } }) : directory
+    const [all, shown] = await Promise.all([directory, search])
+    return { all, shown }
+  }, [call, query], DINGTALK_POLL)
   const [selection, setSelection] = useState<{ profile: string; item: Conversation }>()
   const [inspect, setInspect] = useState(false)
   const [showAccount, setShowAccount] = useState(false)
@@ -128,14 +146,17 @@ export function DingTalkPage() {
   const status = statusPoll.data
   const account = status?.account
   const profile = account?.profile
-  const items = list.data?.profile === profile ? list.data?.items ?? [] : []
+  const items = list.data?.all.profile === profile ? list.data?.all.items ?? [] : []
+  const shown = list.data?.shown.profile === profile ? list.data?.shown.items ?? [] : []
   const selected = selection?.profile === profile && selection ? items.find(item => item.id === selection.item.id) ?? selection.item : undefined
   const connected = status?.connectionState === 'connected' && !statusPoll.error
   const directoryState = directoryRequest && directoryRequest.profile === profile ? directoryRequest.state : status?.directoryState
   const review = items.reduce((sum, item) => sum + item.pendingDraftCount, 0)
   const unread = items.reduce((sum, item) => sum + item.unreadCount, 0)
-  const visible = items.filter(item => filter === 'all' || (filter === 'unread' ? item.unreadCount > 0
-    : filter === 'review' ? item.pendingDraftCount > 0 : item.hasMentionMe))
+  const counts: Partial<Record<Filter, number>> = { all: unread, unread, review,
+    mention: items.filter(matchesGroup.mention).length,
+    group: items.filter(matchesGroup.group).reduce((sum, item) => sum + item.unreadCount, 0) }
+  const visible = shown.filter(matchesGroup[filter])
   const connection = statusPoll.error ? 'disconnected' : status?.connectionState ?? 'disconnected'
   const memoryErrors = (jobs?.failed ?? 0) + (jobs?.blocked ?? 0)
   const memoryStatus = memoryErrors ? t('ding.memoryFailed', { count: memoryErrors })
@@ -162,14 +183,20 @@ export function DingTalkPage() {
     ...current, [chatKey]: typeof change === 'function' ? change(current[chatKey] ?? emptyCompose) : change,
   }))
   return <div className="ding-workspace" data-chat={!!selected}>
-    <nav className="ding-rail" aria-label={t('ding.tools')}>
+    <nav className="ding-groups" aria-label={t('ding.groups')}>
+      <h2>{t('ding.groups')}</h2>
+      <div className="ding-group-scroll">
+        {filters.map(value => <GroupButton key={value} icon={groupFilters[value]} label={t(`ding.filter.${value}`)}
+          count={counts[value]} active={filter === value} onClick={() => setFilter(value)} />)}
+        <GroupButton icon="history" label={t('ding.memoryLibrary')} active={inspect} error={memoryErrors > 0}
+          count={memoryErrors} onClick={() => setInspect(!inspect)} />
+      </div>
       <Button className="ding-account" aria-label={t('ding.account')} title={t('ding.account')} aria-expanded={showAccount}
         onClick={() => { setShowMore(false); setShowAccount(!showAccount) }}>
-        <Initials name={account?.name ?? ''} /><span className="ding-indicator" data-state={connection} />
+        <span className="ding-account-avatar"><DingAvatar name={account?.name ?? ''} avatarUrl={account?.avatarUrl} />
+          <span className="ding-indicator" data-state={connection} /></span>
+        <span className="ding-account-name">{account?.name ?? t('ding.account')}</span>
       </Button>
-      <RailButton icon="inbox" label={t('ding.filter.all')} count={unread} active={filter === 'all'} onClick={() => setFilter('all')} />
-      <RailButton icon="review" label={t('ding.filter.review')} count={review} active={filter === 'review'} onClick={() => setFilter('review')} />
-      <RailButton icon="history" label={t('ding.memory')} active={inspect} count={memoryErrors} onClick={() => setInspect(!inspect)} />
     </nav>
     {showAccount && <aside className="ding-account-popover" aria-label={t('ding.account')}>
       <strong>{account?.name ?? t('ding.account')}</strong>
@@ -182,34 +209,35 @@ export function DingTalkPage() {
     </aside>}
     <aside className="ding-conversations" aria-label={t('ding.conversations')}>
       <div className="ding-list-head">
-        <Input type="search" value={search} onChange={event => setSearch(event.target.value)} icon={<Icon name="search" />}
-          aria-label={t('ding.search')} placeholder={t('ding.search')} />
-        <div className="ding-filters">
-          {filters.map(value => <Pill key={value} active={value === filter} onClick={() => setFilter(value)}>{t(`ding.filter.${value}`)}
-            {value === 'review' && review > 0 ? ` ${countText(review)}` : ''}</Pill>)}
-        </div>
         <div className="ding-directory-controls">
-          <Button size="sm" variant="outline" onClick={() => void refreshDirectory()}
-            disabled={!connected || directoryState === 'loading'}>{t('ding.refreshDirectory')}</Button>
-          {directoryState === 'loading' && <span role="status">{t('ding.directoryLoading')}</span>}
-          {directoryState === 'failed' && <span role="alert">{t('ding.directoryFailed')}</span>}
+          <Input type="search" value={search} onChange={event => setSearch(event.target.value)} icon={<Icon name="search" />}
+            aria-label={t('ding.search')} placeholder={t('ding.search')} />
+          <Button className="ding-directory-refresh" size="sm" icon={<Icon name="refresh" />}
+            data-loading={directoryState === 'loading'} title={t('ding.refreshDirectory')} aria-label={t('ding.refreshDirectory')}
+            onClick={() => void refreshDirectory()} disabled={!connected || directoryState === 'loading'} />
         </div>
+        {directoryState === 'loading' && <span className="ding-visually-hidden" role="status">{t('ding.directoryLoading')}</span>}
+        {directoryState === 'failed' && <span className="ding-directory-error" role="alert">{t('ding.directoryFailed')}</span>}
+        <h2>{t(`ding.filter.${filter}`)}</h2>
       </div>
       <div className="ding-list-scroll">
         {visible.length === 0 && <p className="ding-empty">{list.error ? t(failureKey(list.error)) : t('ding.noConversations')}</p>}
         {visible.map(item => <button className="ding-conversation" key={item.id} aria-current={selected?.id === item.id}
           data-pinned={item.pinned} onClick={() => select(item)}>
-          <div className="ding-conversation-avatar"><Initials name={item.title} group={item.kind === 'group'} />
+          <div className="ding-conversation-avatar"><DingAvatar name={item.title} group={item.kind === 'group'} avatarUrl={item.avatarUrl} memberAvatars={item.memberAvatars} />
             {item.unreadCount > 0 && <span className="ding-counter" aria-label={t('ding.unread', { count: item.unreadCount })}>{countText(item.unreadCount)}</span>}
           </div>
           <span className="ding-conversation-copy">
-            <span className="ding-conversation-top"><strong title={item.title}>{item.title}</strong><time>{time(item.updatedAt, t,
-              new Date(item.updatedAt).toDateString() !== new Date().toDateString())}</time></span>
+            <span className="ding-conversation-top"><strong title={item.title}>{item.title}</strong>
+              {item.groupTag && <span className="ding-group-tag" title={item.groupTag}>{item.groupTag}</span>}
+              {item.org && <span className="ding-org" title={item.org}>{t('ding.org', { name: item.org })}</span>}
+              {(item.previewAt || item.updatedAt) > 0 && <time>{shortDate(item.previewAt || item.updatedAt)}</time>}</span>
             <span className="ding-conversation-bottom">
               {item.pendingDraftCount > 0 ? <span className="ding-review-label">{t('ding.reviewCount', { count: item.pendingDraftCount })}</span>
-                : item.hasMentionMe ? <span className="ding-mention">{t('ding.filter.mention')}</span> : null}
+                : null}
+              {item.hasMentionMe && <span className="ding-mention">{t('ding.mentioned')}</span>}
               <span>{readableMarkers(t, item.preview)}</span>
-              {item.muted && <span className="ding-muted-label" aria-label={t('ding.muted')} title={t('ding.muted')}><Icon name="pause" size={11} /></span>}
+              {item.muted && <span className="ding-muted-label" aria-label={t('ding.muted')} title={t('ding.muted')}><Icon name="unsubscribe" size={13} /></span>}
             </span>
           </span>
         </button>)}
@@ -270,7 +298,7 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   const latestActivity = `${page?.messages.at(-1)?.id ?? ''}|${page?.drafts.at(-1)?.id ?? ''}`
   const refresh = async () => { await Promise.all([response.reload(), onRefresh()]) }
   const refreshHistory = async (onlyIfEmpty: boolean) => {
-    setHistoryState('loading')
+    if (!onlyIfEmpty || !page?.messages.length) setHistoryState('loading')
     try {
       await call('POST dingtalk/conversations/:id/messages/refresh', { id, body: { profile, onlyIfEmpty } })
       await refresh()
@@ -280,7 +308,7 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
   useEffect(() => {
     if (!connected || !page || historyOpened.current) return
     historyOpened.current = true
-    if (!page.messages.length) void refreshHistory(true)
+    void refreshHistory(true)
   }, [connected, page])
   useEffect(() => {
     if (!undo) return
@@ -335,11 +363,14 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
     group.push(draft)
     visibleDrafts.set(draft.replyTo, group)
   }
-  const draftCard = (draft: Draft) => <DraftCard key={`draft-${draft.id}`} draft={draft} profile={profile} connected={connected} refresh={refresh}
+  const draftCard = (draft: Draft) => <div className="ding-draft-row" key={`draft-${draft.id}`}>
+    <DraftCard draft={draft} profile={profile} connected={connected} refresh={refresh}
     source={byId.get(draft.replyTo)} jump={() => jump(draft.replyTo, 'message')} highlighted={highlight === draft.id}
     entry={entries[draft.id]} setEntry={value => setEntry(draft.id, value)} unlock={unlock}
     historyIncomplete={!!status?.historyIncomplete || status?.reason === 'catchup_failed'}
-    showMemory={() => setInspect(true)} dismiss={value => setUndo({ ...value, id: draft.id })} />
+      showMemory={() => setInspect(true)} dismiss={value => setUndo({ ...value, id: draft.id })} />
+    <span className="ding-draft-profile"><DingAvatar name={account.name} avatarUrl={account.avatarUrl} /><small>AI</small></span>
+  </div>
   const restore = async () => {
     if (!undo) return
     setUndo(undefined)
@@ -354,19 +385,26 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
     return [<Fragment key={`message-${message.id}`}>
       {separator && <time className="ding-date">{time(message.at, t, true)}</time>}
       <article className="ding-message" data-own={message.own} data-message-id={message.id} data-highlight={highlight === message.id}>
-        {!message.own && (message.displayOnly ? <Initials name={message.sender} /> :
+        {!message.own && (message.displayOnly ? <DingAvatar name={message.sender} avatarUrl={message.senderAvatarUrl} /> :
           <button className="ding-avatar-button" type="button" aria-label={t('ding.person', { name: message.sender })}
-            onClick={() => setInspect(true)}><Initials name={message.sender} /></button>)}
-        <div className="ding-bubble">
-          {!message.own && selected.kind === 'group' && <strong>{message.sender}</strong>}
-          {message.replyTo && <button type="button" className="ding-quote" onClick={() => jump(message.replyTo!, 'message')}>
-            {byId.get(message.replyTo)?.text || t('ding.reference')}</button>}
-          <p>{readableMarkers(t, message.text)}</p>
-          <div className="ding-bubble-foot"><time>{time(message.at, t)}</time>
-            {message.draftId && <small>{t(message.edited ? 'ding.editedSent' : 'ding.reviewedSent')}</small>}
-            {!message.own && !message.displayOnly && <button type="button" className="dt-textlink" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
+            onClick={() => setInspect(true)}><DingAvatar name={message.sender} avatarUrl={message.senderAvatarUrl} /></button>)}
+        <div className="ding-message-copy">
+          {!message.own && selected.kind === 'group' && <span className="ding-sender">{message.sender}</span>}
+          <div className="ding-bubble">
+            {message.replyTo && <button type="button" className="ding-quote" onClick={() => jump(message.replyTo!, 'message')}>
+              {byId.get(message.replyTo)?.text || t('ding.reference')}</button>}
+            <p>{linkify(readableMarkers(t, message.text)).map((part, index) => part.kind === 'link'
+              ? <a key={index} href={part.url} target="_blank" rel="noopener noreferrer">{part.url}</a> : <Fragment key={index}>{part.text}</Fragment>)}</p>
           </div>
+          {(message.own && (message.draftId || message.aiSent || message.readState) || !message.own && !message.displayOnly) &&
+            <div className="ding-bubble-foot">
+              {message.own && (message.draftId || message.aiSent) && <small className="ding-ai-tag">{t(message.edited ? 'ding.editedSent' : 'ding.reviewedSent')}</small>}
+              {message.own && message.readState && <small>{t(`ding.read.${message.readState}`)}</small>}
+              {!message.own && !message.displayOnly && <button type="button" className="dt-textlink" onClick={() => setQuote(message)}>{t('ding.reply')}</button>}
+            </div>}
         </div>
+        {message.own && <DingAvatar name={account.name} avatarUrl={message.senderAvatarUrl ?? account.avatarUrl} />}
+
       </article>
     </Fragment>, ...(visibleDrafts.get(message.id) ?? []).map(draftCard)]
   })
@@ -375,23 +413,28 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
     <section className="ding-chat" aria-label={selected.title}>
       <header className="ding-chat-head">
         <Button className="ding-back" size="sm" icon={<Icon name="chevron-left" />} aria-label={t('ding.back')} title={t('ding.back')} onClick={onBack} />
-        <Initials name={selected.title} group={selected.kind === 'group'} />
-        <strong>{selected.title}</strong>
-        {selected.members !== undefined && <small className="ding-member-count">{t('ding.members', { count: selected.members })}</small>}
+        <DingAvatar name={selected.title} group={selected.kind === 'group'} avatarUrl={selected.avatarUrl} memberAvatars={selected.memberAvatars} />
+        <div className="ding-chat-title">
+          <strong title={selected.title}>{selected.title}</strong>
+          {(selected.org || selected.members !== undefined) && <small title={selected.org}>{[selected.org,
+            selected.members === undefined ? '' : t('ding.members', { count: selected.members })].filter(Boolean).join(' · ')}</small>}
+        </div>
         <div className="ding-chat-actions">
-          {pending.length > 0 && <Button size="sm" onClick={() => { jump(pending[reviewIndex.current++ % pending.length]!.id, 'draft') }}>
-            {t('ding.jumpReview', { count: pending.length })}</Button>}
+          {pending.length > 0 && <Button size="sm" className="ding-review-jump" icon={<Icon name="review" />}
+            aria-label={t('ding.jumpReview', { count: pending.length })} title={t('ding.jumpReview', { count: pending.length })}
+            onClick={() => { jump(pending[reviewIndex.current++ % pending.length]!.id, 'draft') }}>{countText(pending.length)}</Button>}
           <Button size="sm" icon={<Icon name="history" />} aria-label={t('ding.memory')} title={t('ding.memory')}
             aria-expanded={inspect} onClick={() => setInspect(!inspect)} />
+          {masterId && <Button size="sm" icon={<Icon name="session" />} aria-label={t('openMaster')} title={t('openMaster')}
+            onClick={() => void openSession(masterId).catch(error => notify(t(failureKey(error))))} />}
           <details className="ding-chat-menu" open={showMore}>
             <summary title={t('ding.more')} aria-label={t('ding.more')} aria-expanded={showMore}
-              onClick={event => { event.preventDefault(); setShowMore(!showMore) }}>···</summary>
+              onClick={event => { event.preventDefault(); setShowMore(!showMore) }}><Icon name="more" /></summary>
             <div onClick={() => setShowMore(false)}>
               <Button size="sm" onClick={() => void call('POST dingtalk/conversations/:id/mark', { id, body: { profile, pinned: !selected.pinned, read: false } })
                 .then(onRefresh, error => notify(t(failureKey(error))))}>{t(selected.pinned ? 'ding.unpin' : 'ding.pin')}</Button>
               <Button size="sm" disabled={historyState === 'loading'}
                 onClick={() => { historyOpened.current = true; void refreshHistory(false) }}>{t('ding.refreshChat')}</Button>
-              {masterId && <Button size="sm" onClick={() => void openSession(masterId).catch(error => notify(t(failureKey(error))))}>{t('openMaster')}</Button>}
             </div>
           </details>
         </div>
@@ -401,7 +444,8 @@ function Chat({ account, selected, status, connected, inspect, setInspect, maste
         <Button size="sm" onClick={() => void refreshStatus()}>{t('ding.refreshStatus')}</Button>
       </div>}
       {historyState === 'loading' && <div className="ding-banner" role="status">{t('ding.historyLoading')}</div>}
-      {historyState === 'failed' && <div className="ding-banner" role="alert">{t('ding.historyFailed')}</div>}
+      {historyState === 'failed' && <div className="ding-banner" role="alert">{t('ding.historyFailed')}
+        <Button size="sm" onClick={() => void refreshHistory(false)}>{t('retry')}</Button></div>}
       <div className="ding-feed" ref={scroller} onScroll={event => {
         const node = event.currentTarget
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 120
@@ -496,7 +540,7 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
     onKeyDown={event => {
       if (modalOpen()) return
       if (event.key === 'Escape' && entry && !busy) { event.stopPropagation(); cancel() }
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && available && !invalidEdit) {
+      if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && available && !invalidEdit) {
         event.preventDefault()
         if (entry?.mode === 'correct') correction()
         else send()
@@ -612,16 +656,18 @@ function Composer({ profile, conversation, connected, entry, setEntry, refresh, 
     {quote && <div className="ding-compose-quote"><span>{quote.sender} · {quote.text}</span><Button size="sm" title={t('close')}
       aria-label={t('close')} icon={<Icon name="close" />} disabled={state === 'sending' || state === 'delivery_unknown'}
       onClick={() => setEntry({ ...entry, clientId: '', attempt: undefined, quote: undefined })} /></div>}
-    <textarea className="dt-textarea" rows={2} aria-label={t('ding.compose')} placeholder={t('ding.compose')} value={text}
+    <div className="ding-compose-box">
+    <textarea className="dt-textarea" rows={2} aria-label={t('ding.compose')} placeholder={t('ding.composeTo', { name: conversation.title })} value={text}
       maxLength={24_000} readOnly={state === 'sending' || state === 'delivery_unknown'} onChange={event => {
         setEntry({ ...entry, text: event.target.value, clientId: '', attempt: undefined })
       }} onKeyDown={event => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() }
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void send() }
       }} />
     <div className="ding-compose-foot">
       <small>{(!connected || !blockedForPeer) && t('ding.composeHint')}</small>
       <Button disabled={disabled} type="submit" size="sm" variant="primary" title={!connected ? t('ding.error.offline') : blockedForPeer ? t('ding.peerIdRequiredTitle') : undefined}>{t(state === 'send_failed' ? 'ding.retrySend'
         : state === 'sending' ? 'ding.state.sending' : 'ding.manualSend')}</Button>
+    </div>
     </div>
     {((error && !peerError) || state === 'send_failed' || state === 'delivery_unknown') && <p className="dt-error" role="alert">
       {t(state === 'delivery_unknown' ? 'ding.sendUnknown' : error ?? 'ding.sendFailed')}

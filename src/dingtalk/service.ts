@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import { incoming, type Connection, type Delivery, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
+import { incoming, senderOpenDingTalkId, type Connection, type Delivery, type HistoryTarget, type Incoming, type StreamKind } from './dws.ts'
 import { Memory, ProjectionBlocked, defaultMemoryRoot, priority, type Generate, type MemoryInput } from './memory.ts'
 import { PanelApproval, sha256, type PanelProof } from './approval.ts'
 import { DingTalkError } from './errors.ts'
@@ -16,8 +16,26 @@ import type { Account, ChatMessage, ChatPage, Conversation, DingTalkStatus, Draf
 
 const OVERLAP = 120_000
 const UNDO = 5000
-const HISTORY_SLICE = 6 * 60 * 60_000
+const UI_RETRY = 60_000
 const reviewStates = "'pending_review', 'stale_pending', 'send_failed'"
+const preview = `
+  SELECT at, text, priority, tie FROM (
+    SELECT m.at,m.text,3 AS priority,m.seq AS tie FROM dt_message m
+    WHERE m.profile=c.profile AND m.conversation=c.id AND trim(m.text,char(9,10,13,32))<>''
+    ORDER BY m.at DESC,m.seq DESC LIMIT 1
+  ) UNION ALL SELECT at, text, priority, tie FROM (
+    SELECT h.at,json_extract(h.value,'$.text') AS text,1 AS priority,h.seq AS tie FROM dt_display_message h
+    WHERE h.profile=c.profile AND h.conversation=c.id AND trim(json_extract(h.value,'$.text'),char(9,10,13,32))<>''
+      AND NOT EXISTS (SELECT 1 FROM dt_message m WHERE m.profile=h.profile AND m.conversation=h.conversation AND m.id=h.id
+        AND trim(m.text,char(9,10,13,32))<>'')
+    ORDER BY h.at DESC,h.seq DESC LIMIT 1
+  ) UNION ALL SELECT at, text, priority, tie FROM (
+    SELECT d.at,json_extract(d.value,'$.text') AS text,2 AS priority,d.rowid AS tie FROM dt_draft d
+    WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})
+      AND trim(json_extract(d.value,'$.text'),char(9,10,13,32))<>''
+    ORDER BY d.at DESC,d.rowid DESC LIMIT 1
+  ) ORDER BY at DESC,priority DESC,tie DESC LIMIT 1`
+const HISTORY_SLICE = 6 * 60 * 60_000
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 const inputText = z.string().max(24_000).refine(value => !value.includes('\0'))
 const textSchema = inputText.transform(normalizeOutbound).refine(value => !!value.trim())
@@ -47,6 +65,11 @@ export class DingTalk {
   private readonly descriptions = new Map<string, { at: number; task: Promise<void> }>()
   private readonly directories = new Map<string, Promise<{ count: number }>>()
   private readonly initializedDirectories = new Set<string>()
+  private accountEpoch = 0
+  private readonly peerAttempts = new Map<string, number>()
+  private readonly historyAttempts = new Map<string, number>()
+  private readonly previewAttempts = new Map<string, number>()
+  private previewRun?: Promise<void>
   private readonly displayReads = new Map<string, Promise<{ count: number }>>()
   private memory?: Memory
   private enabled = false
@@ -101,6 +124,7 @@ export class DingTalk {
       db.exec('ALTER TABLE dt_profile ADD COLUMN catchupStart INTEGER')
     }
     const conversationColumns = this.rows<{ name: string }>('PRAGMA table_info(dt_conversation)').map(column => column.name)
+    if (!conversationColumns.includes('visuals')) db.exec("ALTER TABLE dt_conversation ADD COLUMN visuals TEXT NOT NULL DEFAULT '{}'")
     if (!conversationColumns.includes('directoryOnly')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryOnly INTEGER NOT NULL DEFAULT 0')
     if (!conversationColumns.includes('directoryAt')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryAt INTEGER NOT NULL DEFAULT 0')
     this.atomic(() => {
@@ -110,7 +134,10 @@ export class DingTalk {
     })
     const profile = this.selectedProfile || this.one<{ profile: string }>('SELECT profile FROM dt_active WHERE id = 1')?.profile
     const saved = profile && this.one<{ account: string; lastEvent: number | null }>('SELECT account, lastEvent FROM dt_profile WHERE profile = ?', profile)
-    if (saved) this.statusValue = { ...this.statusValue, account: JSON.parse(saved.account) as Account, lastEventAt: saved.lastEvent ?? undefined }
+    if (saved) {
+      const { profile, userId, name, org } = JSON.parse(saved.account) as Account
+      this.statusValue = { ...this.statusValue, account: { profile, userId, name, org }, lastEventAt: saved.lastEvent ?? undefined }
+    }
   }
 
   private rows<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as unknown as T[] }
@@ -124,22 +151,30 @@ export class DingTalk {
     try {
       const { account, loggedIn } = await this.dws.account()
       if (this.lifetime.signal.aborted) return false
+      const previous = this.statusValue.account
+      const changed = account?.profile !== previous?.profile || account?.selfOpenDingTalkId !== previous?.selfOpenDingTalkId
+        || loggedIn !== this.statusValue.loggedIn
+      if (changed) this.accountEpoch++
       if (account) this.atomic(() => {
         this.run('INSERT INTO dt_profile(profile, account) VALUES (?, ?) ON CONFLICT(profile) DO UPDATE SET account = excluded.account',
           account.profile, JSON.stringify(account))
         this.run('INSERT INTO dt_active VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET profile = excluded.profile', account.profile)
+        this.reclassifyDisplay(account)
       })
       const accountChanged = account && this.statusValue.account?.profile !== account.profile
       const lastEvent = accountChanged ? this.one<{ lastEvent: number | null }>('SELECT lastEvent FROM dt_profile WHERE profile = ?', account.profile)?.lastEvent
         : this.statusValue.lastEventAt
-      this.statusValue = { account: account ?? this.statusValue.account, loggedIn,
+      this.statusValue = { account: account ?? (previous && { ...previous, selfOpenDingTalkId: undefined, avatarUrl: undefined }), loggedIn,
         connectionState: loggedIn ? 'reconnecting' : 'disconnected', lastEventAt: lastEvent ?? undefined,
         ...(!accountChanged ? { directoryState: this.statusValue.directoryState } : {}),
         ...(loggedIn ? { historyIncomplete: true,
           ...(!accountChanged && this.statusValue.reason === 'catchup_failed' ? { reason: 'catchup_failed' as const } : {}) } : { reason: 'signed_out' }) }
       return loggedIn
     } catch {
-      this.statusValue = { ...this.statusValue, loggedIn: false, connectionState: 'disconnected', reason: 'cli_unavailable' }
+      this.accountEpoch++
+      const account = this.statusValue.account
+      this.statusValue = { ...this.statusValue, account: account && { ...account, selfOpenDingTalkId: undefined, avatarUrl: undefined },
+        loggedIn: false, connectionState: 'disconnected', reason: 'cli_unavailable' }
       return false
     }
   }
@@ -213,7 +248,7 @@ export class DingTalk {
           fullyReady()
         }
       }, raw => {
-        const item = incoming(raw, account, kind)
+        const item = incoming(raw, account, kind, undefined, this.dws?.avatars)
         if (item) persist(item, true)
       }, lost).finally(lost))
     const ended = Promise.allSettled(streams)
@@ -309,9 +344,15 @@ export class DingTalk {
         this.delivered(account, sent, message.id, message.at, raw)
         return true
       }
-      if (conversation.kind === 'group' && !message.mentioned && !message.own) return false
+      if (conversation.kind === 'group' && !message.mentioned && !item.outbound && !message.own) return false
       if (message.threadId) this.run('INSERT OR IGNORE INTO dt_thread VALUES (?, ?, ?)', profile, conversation.id, message.threadId)
-      if (message.own) return false
+      if (item.outbound || message.own) {
+        if (message.senderOpenDingTalkId && message.senderOpenDingTalkId === account.selfOpenDingTalkId &&
+          this.one('SELECT 1 FROM dt_conversation WHERE profile=? AND id=? AND kind=?', profile, conversation.id, conversation.kind)) {
+          this.putDisplay(account, conversation.id, message)
+        }
+        return false
+      }
       const storedPeer = conversation.kind === 'dm'
         ? this.one<{ peerId: string | null }>('SELECT peerId FROM dt_conversation WHERE profile = ? AND id = ?', profile, conversation.id)?.peerId
         : null
@@ -348,11 +389,11 @@ export class DingTalk {
     if (!dws?.describe || this.lifetime.signal.aborted) return
     const key = JSON.stringify([account.profile, conversation.id])
     if (this.now() - (this.descriptions.get(key)?.at ?? -Infinity) < 600_000) return
-    const task = dws.describe(account, conversation, this.lifetime.signal).then(details => {
-      if (this.lifetime.signal.aborted) return
-      this.run('UPDATE dt_conversation SET title=?,members=?,muted=? WHERE profile=? AND id=?',
-        details.title === conversation.id ? this.conversation(account.profile, conversation.id).title : details.title,
-        details.members ?? null, details.muted === undefined ? null : Number(details.muted), account.profile, conversation.id)
+    const epoch = this.accountEpoch
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(10_000)])
+    const task = dws.describe(account, conversation, signal).then(details => {
+      if (signal.aborted || epoch !== this.accountEpoch) return
+      this.applyDetails(account.profile, conversation.id, details)
     }).catch(() => { /* The archived conversation remains usable while metadata is unavailable. */ })
     this.descriptions.set(key, { at: this.now(), task })
   }
@@ -418,16 +459,23 @@ export class DingTalk {
       if (this.statusValue.account?.profile === profile) this.statusValue = { ...this.statusValue, directoryState }
     }
     state('loading')
+    const epoch = this.accountEpoch
     const task = this.dws!.directory(account, this.lifetime.signal).then(entries => {
       this.lifetime.signal.throwIfAborted()
-      this.requireProfile(profile)
+      if (epoch !== this.accountEpoch) throw conflict()
       this.atomic(() => {
-        for (const entry of entries) this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId,directoryOnly,directoryAt)
-          VALUES(?,?,?,?,?,1,?) ON CONFLICT(profile,id) DO UPDATE SET
-            title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END,
-            peerId = COALESCE(peerId, excluded.peerId), directoryAt = MAX(directoryAt, excluded.directoryAt)
-          WHERE kind = excluded.kind`, profile, entry.id, entry.kind, entry.title, entry.peerId ?? null, entry.updatedAt)
+        for (const entry of entries) {
+          const { id, kind, title, peerId, updatedAt, ...visuals } = entry
+          this.run(`INSERT INTO dt_conversation(profile,id,kind,title,peerId,directoryOnly,directoryAt,visuals)
+            VALUES(?,?,?,?,?,1,?,?) ON CONFLICT(profile,id) DO UPDATE SET
+              title = CASE WHEN excluded.title = excluded.id THEN title ELSE excluded.title END,
+              peerId = CASE WHEN excluded.peerId IS NOT NULL AND (peerId IS NULL OR trim(peerId,char(9,10,13,32,160))='')
+                THEN excluded.peerId ELSE peerId END, directoryAt = MAX(directoryAt, excluded.directoryAt),
+              visuals = json_patch(visuals, excluded.visuals)
+            WHERE kind = excluded.kind`, profile, id, kind, title, peerId ?? null, updatedAt, JSON.stringify(visuals))
+        }
       })
+      this.fillPreviews(account, entries, epoch)
       this.initializedDirectories.add(profile)
       state('ready')
       return { count: entries.length }
@@ -439,48 +487,142 @@ export class DingTalk {
     return task
   }
 
+  private reclassifyDisplay(account: Account) {
+    this.run(`UPDATE dt_display_message SET value=json_set(value,'$.own',json(CASE WHEN
+      json_extract(value,'$.senderOpenDingTalkId')=? THEN 'true' ELSE 'false' END))
+      WHERE profile=? AND json_extract(value,'$.own') IS NOT
+        COALESCE(json_extract(value,'$.senderOpenDingTalkId')=?,0)`,
+    account.selfOpenDingTalkId ?? null, account.profile, account.selfOpenDingTalkId ?? null)
+  }
+
+  private putDisplay(account: Account, id: string, message: ChatMessage) {
+    if (message.conversation !== id) return
+    const value = { ...message, own: !!message.senderOpenDingTalkId && message.senderOpenDingTalkId === account.selfOpenDingTalkId }
+    this.run(`INSERT INTO dt_display_message(profile,id,conversation,at,value)
+      VALUES(?,?,?,?,?) ON CONFLICT(profile,id) DO UPDATE SET value = json_set(json_patch(dt_display_message.value, excluded.value),'$.at',dt_display_message.at)
+      WHERE conversation = excluded.conversation AND
+        (json_extract(dt_display_message.value,'$.senderOpenDingTalkId') IS NULL OR json_extract(excluded.value,'$.senderOpenDingTalkId') IS NOT NULL)
+        AND (at = excluded.at OR
+          (json_extract(dt_display_message.value,'$.senderOpenDingTalkId') IS NULL AND json_extract(excluded.value,'$.senderOpenDingTalkId') IS NOT NULL))`,
+    account.profile, message.id, id, message.at, JSON.stringify(value))
+  }
+
+  private storeDisplay(account: Account, id: string, messages: ChatMessage[]) {
+    this.atomic(() => { for (const message of messages) this.putDisplay(account, id, message) })
+  }
+
+  private canRead(attempts: Map<string, number>, key: string, record = false) {
+    if (this.now() - (attempts.get(key) ?? -Infinity) < UI_RETRY) return false
+    if (record) {
+      attempts.delete(key)
+      if (attempts.size >= 1024) attempts.delete(attempts.keys().next().value!)
+      attempts.set(key, this.now())
+    }
+    return true
+  }
+
+  private fillPreviews(account: Account, entries: Pick<Conversation, 'id' | 'kind' | 'title' | 'peerId'>[], epoch: number) {
+    if (!this.dws?.preview || this.previewRun) return
+    const pending = entries.filter(target => this.canRead(this.previewAttempts, JSON.stringify([account.profile, target.id])) &&
+      !this.one(`SELECT 1 FROM dt_conversation c WHERE c.profile=? AND c.id=? AND EXISTS (SELECT 1 FROM (${preview}))`,
+        account.profile, target.id)).slice(0, 12)
+    if (!pending.length) return
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(30_000)])
+    this.previewRun = Promise.all(Array.from({ length: 3 }, async () => {
+      while (pending.length && !signal.aborted && this.accountEpoch === epoch) {
+        const target = pending.shift()!
+        const key = JSON.stringify([account.profile, target.id])
+        if (!this.canRead(this.previewAttempts, key, true) || this.displayReads.has(key)) continue
+        try {
+          const messages = await this.dws!.preview!(account, target, signal)
+          if (!signal.aborted && this.accountEpoch === epoch && !this.displayReads.has(key)) this.storeDisplay(account, target.id, messages.slice(0, 1))
+        } catch { /* The list remains usable when individual previews cannot be read. */ }
+      }
+    })).then(() => {}).finally(() => { this.previewRun = undefined })
+  }
+
+  private applyDetails(profile: string, id: string, details: Awaited<ReturnType<NonNullable<Connection['describe']>>>) {
+    const { title, members, muted, ...visuals } = details
+    this.run(`UPDATE dt_conversation SET title=CASE WHEN ?=id THEN title ELSE ? END,
+      members=COALESCE(?,members),muted=COALESCE(?,muted),visuals=json_patch(visuals,?) WHERE profile=? AND id=?`,
+    title, title, members ?? null, muted === undefined ? null : Number(muted), JSON.stringify(visuals), profile, id)
+  }
+
   async refreshHistory(id: string, expected: string, onlyIfEmpty = false) {
     const account = this.readyAccount(expected)
     const target = this.conversation(expected, id)
     const key = JSON.stringify([expected, id])
     const pending = this.displayReads.get(key)
     if (pending) return pending
-    if (onlyIfEmpty && this.one(`SELECT 1 FROM dt_message WHERE profile = ? AND conversation = ?
+    const epoch = this.accountEpoch
+    const peerKey = JSON.stringify([expected, id, account.selfOpenDingTalkId])
+    const findPeer = this.dws!.describe && account.selfOpenDingTalkId && target.kind === 'dm' && !target.peerId?.trim() &&
+      this.canRead(this.peerAttempts, peerKey)
+    const needsProvenance = !!this.dws!.preview && this.canRead(this.historyAttempts, key) && this.one(`
+      SELECT 1 FROM dt_display_message WHERE profile=? AND conversation=? AND json_extract(value,'$.senderOpenDingTalkId') IS NULL LIMIT 1`, expected, id)
+    if (onlyIfEmpty && !findPeer && !needsProvenance && this.one(`SELECT 1 FROM dt_message WHERE profile = ? AND conversation = ?
       UNION ALL SELECT 1 FROM dt_display_message WHERE profile = ? AND conversation = ? LIMIT 1`, expected, id, expected, id)) return { count: 0 }
-    const task = this.dws!.recentMessages(account, target, this.lifetime.signal).then(messages => {
-      this.lifetime.signal.throwIfAborted()
-      this.requireProfile(expected)
-      this.atomic(() => {
-        for (const message of messages) this.run(`INSERT INTO dt_display_message(profile,id,conversation,at,value)
-          VALUES(?,?,?,?,?) ON CONFLICT(profile,id) DO UPDATE SET value = excluded.value
-          WHERE conversation = excluded.conversation AND at = excluded.at`, expected, message.id, id, message.at, JSON.stringify(message))
-      })
+    this.canRead(this.historyAttempts, key, true)
+    if (findPeer) this.canRead(this.peerAttempts, peerKey, true)
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(20_000)])
+    let candidate: string | undefined
+    const task = this.dws!.recentMessages(account, target, signal, findPeer ? { candidate: id => { candidate = id } } : undefined).then(async messages => {
+      signal.throwIfAborted()
+      if (epoch !== this.accountEpoch) throw conflict()
+      this.storeDisplay(account, id, messages)
+      const peerId = candidate
+      const describe = this.dws?.describe
+      if (findPeer && describe && peerId && !this.conversation(expected, id).peerId?.trim()) {
+        try {
+          const details = await describe.call(this.dws, account, { ...target, peerId }, signal)
+          if (!signal.aborted && epoch === this.accountEpoch) this.atomic(() => {
+            const update = this.run(`UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=? AND kind='dm'
+              AND (peerId IS NULL OR trim(peerId,char(9,10,13,32,160))='')`, peerId, expected, id)
+            if (update.changes) this.applyDetails(expected, id, details)
+          })
+        } catch { /* A failed identity read leaves direct sends subject to peer_id_required. */ }
+      } else if (describe && (target.kind === 'group' || target.peerId)) {
+        this.describe(account, target)
+      }
       return { count: messages.length }
     }).catch(() => { throw new DingTalkError(503, 'offline') }).finally(() => this.displayReads.delete(key))
     this.displayReads.set(key, task)
     return task
   }
 
+  async avatar(key: string, signal: AbortSignal) {
+    const profile = this.profile()
+    const epoch = this.accountEpoch
+    if (!profile || !this.statusValue.loggedIn) return
+    const image = await this.dws?.avatars?.read(profile, key, signal)
+    return epoch === this.accountEpoch ? image : undefined
+  }
+
   conversations(search = '') {
     const profile = this.profile()
     if (!profile) return { profile: '', items: [] as Conversation[] }
     const query = search.trim().slice(0, 200)
-    const rows = this.rows<Conversation & { mention: number; pin: number; mutedFlag: number | null; memberCount: number | null }>(`
-      SELECT c.id,c.kind,c.title,c.peerId,c.pinned AS pin,c.muted AS mutedFlag,c.members AS memberCount,
+    const rows = this.rows<Conversation & { mention: number; pin: number; mutedFlag: number | null; memberCount: number | null; visuals: string; summary: string | null }>(`
+      SELECT c.id,c.kind,c.title,c.peerId,c.pinned AS pin,c.muted AS mutedFlag,c.members AS memberCount,c.visuals,
         (SELECT COUNT(*) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.own=0 AND m.seq>c.readSeq) AS unreadCount,
         (SELECT COUNT(*) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})) AS pendingDraftCount,
         EXISTS(SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND m.mentioned=1 AND m.seq>c.readSeq) AS mention,
         MAX(c.directoryAt, COALESCE((SELECT MAX(at) FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id),0),
+          COALESCE((SELECT MAX(at) FROM dt_display_message h WHERE h.profile=c.profile AND h.conversation=c.id),0),
           COALESCE((SELECT MAX(at) FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates})),0)) AS updatedAt,
-        COALESCE((SELECT json_extract(value, '$.text') FROM dt_draft d WHERE d.profile=c.profile AND d.conversation=c.id AND d.state IN (${reviewStates}) ORDER BY at DESC LIMIT 1),
-          (SELECT text FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id ORDER BY at DESC, seq DESC LIMIT 1),'') AS preview
+        (SELECT json_array(at,text) FROM (${preview})) AS summary
       FROM dt_conversation c WHERE c.profile=? AND (?='' OR instr(lower(c.title), lower(?))>0 OR EXISTS
-        (SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND instr(lower(m.text),lower(?))>0))
-      ORDER BY pin DESC,updatedAt DESC,c.id`, profile, query, query, query)
-    return { profile, items: rows.map(({ pin, mention, mutedFlag, memberCount, ...row }) => ({
-      ...row, pinned: !!pin, hasMentionMe: !!mention,
-      ...(mutedFlag === null ? {} : { muted: !!mutedFlag }), ...(memberCount === null ? {} : { members: memberCount }),
-    })) }
+        (SELECT 1 FROM dt_message m WHERE m.profile=c.profile AND m.conversation=c.id AND instr(lower(m.text),lower(?))>0) OR EXISTS
+        (SELECT 1 FROM dt_display_message h WHERE h.profile=c.profile AND h.conversation=c.id AND instr(lower(json_extract(h.value,'$.text')),lower(?))>0))
+      ORDER BY pin DESC,updatedAt DESC,c.id`, profile, query, query, query, query)
+    return { profile, items: rows.map(({ pin, mention, mutedFlag, memberCount, visuals, summary, ...row }) => {
+      const [previewAt, preview] = summary ? JSON.parse(summary) as [number, string] : [undefined, '']
+      const { avatarUrl, memberAvatars, org, groupTag } = JSON.parse(visuals) as Pick<Conversation, 'avatarUrl' | 'memberAvatars' | 'org' | 'groupTag'>
+      return { ...row, previewAt, preview, pinned: !!pin, hasMentionMe: !!mention, org, groupTag,
+        avatarUrl: this.dws?.avatars?.has(profile, avatarUrl) ? avatarUrl : undefined,
+        memberAvatars: memberAvatars?.filter(path => this.dws?.avatars?.has(profile, path)),
+        ...(mutedFlag === null ? {} : { muted: !!mutedFlag }), ...(memberCount === null ? {} : { members: memberCount }) }
+    }) }
   }
   mark(id: string, profile: string, pinned?: boolean, read = true) {
     this.requireProfile(profile)
@@ -497,24 +639,34 @@ export class DingTalk {
     // Negative cursors address it without changing the existing positive archive cursor format.
     const page = this.db.prepare(`
       WITH visible AS (
-        SELECT seq,at,value FROM dt_message WHERE profile = $profile AND conversation = $id
+        SELECT m.seq,m.at,m.value,m.raw,h.value AS display FROM dt_message m LEFT JOIN dt_display_message h
+          ON h.profile=m.profile AND h.conversation=m.conversation AND h.id=m.id
+          WHERE m.profile = $profile AND m.conversation = $id
         UNION ALL
-        SELECT -h.seq,h.at,h.value FROM dt_display_message h WHERE profile = $profile AND conversation = $id
-          AND NOT EXISTS (SELECT 1 FROM dt_message m WHERE m.profile = h.profile AND m.id = h.id)
+        SELECT -h.seq,h.at,h.value,NULL,NULL FROM dt_display_message h WHERE profile = $profile AND conversation = $id
+          AND NOT EXISTS (SELECT 1 FROM dt_message m WHERE m.profile=h.profile AND m.conversation=h.conversation AND m.id=h.id)
       ), boundary AS (
         SELECT at FROM dt_message WHERE profile = $profile AND conversation = $id AND seq = $before
         UNION ALL
         SELECT at FROM dt_display_message WHERE profile = $profile AND conversation = $id AND seq = -$before
       )
-      SELECT seq,value FROM visible WHERE $before IS NULL OR (at,seq) < ((SELECT at FROM boundary),$before)
-      ORDER BY at DESC,seq DESC LIMIT 61`).all({ profile, id, before: before ?? null }) as { seq: number; value: string }[]
+      SELECT seq,value,raw,display FROM visible WHERE $before IS NULL OR (at,seq) < ((SELECT at FROM boundary),$before)
+      ORDER BY at DESC,seq DESC LIMIT 61`).all({ profile, id, before: before ?? null }) as { seq: number; value: string; raw: string | null; display: string | null }[]
     const drafts = before === undefined ? this.rows<DraftRow>(`SELECT value, cutoff FROM dt_draft WHERE profile = ? AND conversation = ?
       AND state NOT IN ('sent','dismissed') ORDER BY at`, profile, id).map(row => this.draftValue(row)) : []
     const manualSends = before === undefined ? this.rows<{ clientMsgId: string; state: SendState }>(
       "SELECT clientId AS clientMsgId,state FROM dt_send WHERE profile = ? AND conversation = ? AND draftId IS NULL AND state != 'sent'", profile, id) : []
-    const messages = page.slice(0, 60).reverse().map(({ seq, value }) => {
+    const account = this.statusValue.account
+    const messages = page.slice(0, 60).reverse().map(({ seq, value, raw, display }) => {
       const message = JSON.parse(value) as ChatMessage
-      return seq < 0 ? { ...message, displayOnly: true as const } : message
+      const metadata = display ? JSON.parse(display) as ChatMessage : undefined
+      const open = message.senderOpenDingTalkId || metadata?.senderOpenDingTalkId || (raw ? senderOpenDingTalkId(JSON.parse(raw)) : '')
+      const own = !!open && open === account?.selfOpenDingTalkId
+      const path = own && account?.avatarUrl || metadata?.senderAvatarUrl || message.senderAvatarUrl
+      return { ...message, own, sender: own ? account!.name : message.sender, senderOpenDingTalkId: open || undefined,
+        senderAvatarUrl: this.dws?.avatars?.has(profile, path) ? path : undefined,
+        readState: metadata?.readState ?? message.readState, aiSent: metadata?.aiSent ?? message.aiSent,
+        ...(seq < 0 ? { displayOnly: true as const } : {}) }
     })
     return { profile, conversation: id, messages, drafts,
       earlierCursor: page.length > 60 ? page[59]!.seq : null, manualSends }
@@ -643,7 +795,8 @@ export class DingTalk {
     this.run("UPDATE dt_send SET state='sent',messageId=? WHERE key=?", id, row.key)
     this.persistMessage(row.profile, {
       id, conversation: row.conversation, clientMsgId: row.clientId, sender: account.name,
-      senderId: account.openId ?? account.userId, at, text: row.text, own: true, mentioned: false,
+      senderId: account.selfOpenDingTalkId ?? account.userId, senderOpenDingTalkId: account.selfOpenDingTalkId,
+      at, text: row.text, own: true, mentioned: false, readState: 'sent',
       ...(row.replyTo ? { replyTo: row.replyTo } : {}), ...(draft ? { draftId: draft.id, edited } : {}),
     }, raw)
     if (draft) {
@@ -850,7 +1003,7 @@ export class DingTalk {
   private async shutdown() {
     this.enabled = false
     this.lifetime.abort()
-    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, ...this.projectionRetries,
+    await Promise.allSettled([this.listening, this.memoryRun, this.draftRun, this.recovery, this.previewRun, ...this.projectionRetries,
       ...this.sends, ...this.directories.values(), ...this.displayReads.values(), ...[...this.descriptions.values()].map(value => value.task)])
     this.memory?.close()
   }

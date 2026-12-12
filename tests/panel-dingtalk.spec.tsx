@@ -19,7 +19,7 @@ async function chat(unlock = true) {
   await f.service.idle()
   await mount()
   if (unlock) {
-    await click(find(zh['ding.account'], '.ding-rail button'))
+    await click(find(zh['ding.account'], '.ding-groups button'))
     await click(zh['ding.unlock'])
     await unlockPanel()
   }
@@ -308,12 +308,12 @@ it('opens the shared unlock dialog for a manual send and preserves the text with
   expect(composer.value).toBe('')
 })
 
-it('shows failed and blocked memory jobs in both the rail and the footer', async () => {
+it('shows failed and blocked memory jobs in both the groups and the footer', async () => {
   const f = await chat()
   vi.spyOn(f.service, 'jobsSummary').mockReturnValue({ queued: 1, running: 1, failed: 2, blocked: 3 })
   await update()
-  const rail = document.querySelector(`.ding-rail button[aria-label="${zh['ding.memory']}"]`)
-  expect(rail?.querySelector('.ding-counter')?.textContent).toBe('5')
+  const groupButton = document.querySelector(`.ding-groups button[aria-label="${zh['ding.memoryLibrary']}"]`)
+  expect(groupButton?.querySelector('.ding-group-count')?.textContent).toBe('5')
   const footer = document.querySelector('.ding-status button')
   expect(footer?.textContent).toBe(zh['ding.memoryFailed'].replace('{count}', '5'))
   expect(footer?.getAttribute('data-error')).toBe('true')
@@ -354,7 +354,7 @@ it('protects dirty editors through Escape, layered dismissals, conversation swit
   await click(action(zh['ding.correct']))
   const feedback = field<HTMLTextAreaElement>(zh['ding.feedback'])
   await type(feedback, 'Keep this correction')
-  await click(find(zh['ding.account'], '.ding-rail button'))
+  await click(find(zh['ding.account'], '.ding-groups button'))
   await escape(feedback)
   expect(all('.ding-account-popover')).toHaveLength(0)
   expect(all('[role="dialog"]')).toHaveLength(0)
@@ -382,7 +382,7 @@ it('protects dirty editors through Escape, layered dismissals, conversation swit
 
 it('closes both menus and the inspector through their own dismissal controls', async () => {
   await chat()
-  const accountButton = find(zh['ding.account'], '.ding-rail button')
+  const accountButton = find(zh['ding.account'], '.ding-groups button')
   const more = all('.ding-chat-menu summary')[0]!
   await click(accountButton)
   await outside()
@@ -419,4 +419,50 @@ it('requires a new send click after entering the operator secret and requests a 
   const writes = server.requests.filter(({ path }) => /dingtalk\/drafts\/.*\/(?:approval|send)$/.test(path))
   expect(writes.map(({ path }) => path.split('/').at(-1))).toEqual(['approval', 'approval', 'send'])
   expect(writes[2]?.body).toEqual(expect.objectContaining({ grant: expect.any(String) }))
+})
+
+it('filters all desktop groups and preserves global badge counts while searching', async () => {
+  const f = await fixture(undefined, dws => dws.directory.mockResolvedValue([
+    { ...dm, updatedAt: Date.now() }, { ...group, updatedAt: Date.now() },
+  ]))
+  close = f.close
+  server.dingtalk = f.service
+  f.ingest('private-alert', { target: group })
+  f.service.mark(group.id, account.profile, true, false)
+  await f.service.idle()
+  await mount()
+  const filter = (label: string) => find(label, '.ding-groups button')
+  const titles = () => all('.ding-conversation strong').map(item => item.textContent)
+  expect(titles()).toEqual([group.title, dm.title])
+  expect(all('.ding-group-button')).toHaveLength(8)
+  for (const label of ['ding.filter.pinned', 'ding.filter.unread', 'ding.filter.mention', 'ding.filter.group', 'ding.filter.review'] as const) {
+    const button = filter(zh[label])
+    await click(button)
+    expect(titles()).toEqual([group.title])
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(all('.ding-list-head h2')[0]?.textContent).toBe(zh[label])
+  }
+  await click(filter(zh['ding.filter.dm']))
+  expect(titles()).toEqual([dm.title])
+  await click(filter(zh['ding.filter.all']))
+  expect(titles()).toEqual([group.title, dm.title])
+  await type(field(zh['ding.search']), dm.title)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 220)) })
+  await settle()
+  expect(titles()).toEqual([dm.title])
+  expect(filter(zh['ding.filter.unread']).querySelector('.ding-group-count')?.textContent).toBe('1')
+})
+
+it('keeps Enter during IME composition inside the composer', async () => {
+  const f = await chat(false)
+  const composer = field<HTMLTextAreaElement>(zh['ding.compose'])
+  expect(composer.placeholder).toBe(zh['ding.composeTo'].replace('{name}', dm.title))
+  await type(composer, 'Synthetic input')
+  await act(async () => {
+    composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+  })
+  await settle()
+  expect(composer.value).toBe('Synthetic input')
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(server.requests.some(request => request.path.endsWith('/approval'))).toBe(false)
 })

@@ -356,6 +356,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
+| `src/dingtalk/avatar.ts` | Account-scoped avatar references, pinned public CDN requests and a bounded bitmap cache |
 | `src/dingtalk/approval.ts` | Operator bootstrap, origin-bound panel sessions and single-use send approvals |
 | `src/dingtalk/errors.ts` | Structured DingTalk operation refusals |
 | `src/dingtalk/text.ts` | Reply body normalization shared by drafting and delivery |
@@ -383,6 +384,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/admission-context.ts` | The bounded window an assessment starts from: the first pages of a Trigger's Thread, read through its kind, and the messages around the Trigger |
 | `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
+| `src/client/ding-avatar.tsx` | Protected image loading and conversation avatar fallbacks |
 | `src/client/dingtalk.tsx` | Conversation browser, draft review controls and read-only memory inspector |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
@@ -444,6 +446,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
+| `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |
+| `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
 | `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |

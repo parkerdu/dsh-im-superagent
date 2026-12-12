@@ -3,7 +3,8 @@ export interface Account {
   userId: string
   name: string
   org: string
-  openId?: string
+  selfOpenDingTalkId?: string
+  avatarUrl?: string
 }
 
 export interface DingTalkStatus {
@@ -24,11 +25,16 @@ export interface Conversation {
   pinned: boolean
   muted?: boolean
   members?: number
+  avatarUrl?: string
+  memberAvatars?: string[]
+  org?: string
+  groupTag?: string
   unreadCount: number
   pendingDraftCount: number
   hasMentionMe: boolean
   updatedAt: number
   preview: string
+  previewAt?: number
 }
 export interface ChatMessage {
   id: string
@@ -36,6 +42,9 @@ export interface ChatMessage {
   at: number
   sender: string
   senderId: string
+  senderOpenDingTalkId?: string
+  senderAvatarUrl?: string
+  readState?: 'sending' | 'sent' | 'read' | 'failed'
   text: string
   own: boolean
   mentioned: boolean
@@ -45,6 +54,7 @@ export interface ChatMessage {
   clientMsgId?: string
   draftId?: string
   edited?: boolean
+  aiSent?: true
 }
 
 export type DraftState = 'generating' | 'pending_review' | 'stale_pending' | 'sending' | 'send_failed'
