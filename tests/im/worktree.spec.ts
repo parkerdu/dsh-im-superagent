@@ -1,14 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 
-function fixture() {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'im-worktrees-'))
+function fixture(tmp = tmpdir()) {
+  const root = mkdtempSync(join(realpathSync(tmp), 'im-worktrees-'))
   roots.push(root)
   const origin = join(root, 'origin'), main = join(root, 'main'), linked = join(root, 'linked')
   const home = join(root, 'home'), data = join(home, '.dsh/data/dsh-im-superagent')
@@ -37,7 +38,7 @@ function fixture() {
     expect(result.status).toBe(1)
     expect(result.stderr).toMatch(reason)
   }
-  return { root, origin, main, linked, home, data, git, success, denied }
+  return { root, origin, main, linked, home, data, git, success, denied, env }
 }
 
 it('reserves the main endpoint and tree, including environment overrides and aliases, before any runtime writes', () => {
@@ -81,8 +82,7 @@ it('requires both the main branch and primary checkout, and refuses untracked ch
 it('fetches for dry runs, distinguishes fast-forwards from divergence and leaves HEAD and runtime alone', () => {
   const { main, origin, home, git, success, denied } = fixture()
   const head = git(main, 'rev-parse', 'HEAD')
-  expect(success(main, 'sync-main', '--dry-run')).toContain('up-to-date')
-  expect(success(main, 'sync-main')).toContain('up-to-date')
+  expect(success(main, 'sync-main', '--dry-run')).toContain('needs-deploy')
   expect(success(main, 'sync-main', '--force-deploy', '--dry-run')).toContain('would deploy')
   git(origin, 'commit', '-q', '--allow-empty', '-m', 'remote')
   const target = git(origin, 'rev-parse', 'HEAD')
@@ -95,15 +95,117 @@ it('fetches for dry runs, distinguishes fast-forwards from divergence and leaves
   expect(existsSync(join(home, '.dsh'))).toBe(false)
 })
 
-it('fast-forwards for real and stops at a failed frozen install, including a forced retry', () => {
+it('retries a failed build after fast-forward without requiring --force-deploy', () => {
   const { root, main, origin, home, git, denied } = fixture()
   git(origin, 'commit', '-q', '--allow-empty', '-m', 'remote')
   // Fail only the external package-manager boundary. No host or network is needed.
-  writeFileSync(join(root, 'pnpm'), '#!/bin/sh\necho "$@" >> "$HOME/commands"\nexit 17\n', { mode: 0o700 })
+  writeFileSync(join(root, 'pnpm'), '#!/bin/sh\necho "$@" >> "$HOME/commands"\nif [ "$1" = build ]; then exit 17; fi\n', { mode: 0o700 })
   const path = { PATH: root + ':' + process.env.PATH }
   denied(main, ['sync-main'], /exit status 17/, path)
   expect(git(main, 'rev-parse', 'HEAD')).toBe(git(origin, 'rev-parse', 'HEAD'))
-  denied(main, ['sync-main', '--force-deploy'], /exit status 17/, path)
-  expect(readFileSync(join(home, 'commands'), 'utf8')).toBe('install --frozen-lockfile\n'.repeat(2))
+  denied(main, ['sync-main'], /exit status 17/, path)
+  expect(readFileSync(join(home, 'commands'), 'utf8')).toBe('install --frozen-lockfile\nbuild\n'.repeat(2))
   expect(existsSync(join(home, '.dsh'))).toBe(false)
 })
+
+it('rejects Unicode-equivalent main paths, redirected runtime dependencies and exposed deployment records', () => {
+  const { root, linked, main, data, denied } = fixture()
+  const home = join(root, 'café')
+  const reserved = join(home, '.dsh/data/dsh-im-superagent')
+  mkdirSync(reserved, { recursive: true })
+  denied(linked, ['env', '--data-dir', reserved.normalize('NFD')], /main data directory/, { HOME: home })
+  denied(linked, ['env', '--data-dir', reserved.normalize('NFD') + '/state'], /main data directory/, { HOME: home })
+  const runtime = join(data, 'runtime')
+  for (const path of ['runtime-host', 'dsh-home/profiles/im-superagent/package.json', 'deployed-commit']) {
+    const link = join(runtime, path)
+    mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
+    symlinkSync(join(root, 'redirect'), link)
+    denied(main, ['env'], /redirected/)
+    rmSync(link)
+  }
+  const marker = join(runtime, 'deployed-commit')
+  writeFileSync(marker, 'unsafe')
+  chmodSync(marker, 0o644)
+  denied(main, ['sync-main', '--dry-run'], /0600/)
+  expect(readFileSync(marker, 'utf8')).toBe('unsafe')
+})
+
+it('deploys an unchanged checkout, verifies the live host before skipping and retries after shutdown', () => {
+  // Keep the Unix socket path below macOS sun_path. Only the external DSH service is synthetic.
+  const { main, origin, data, home, git, env, success, denied, root } = fixture('/tmp')
+  const runtime = join(data, 'runtime'), marker = join(runtime, 'deployed-commit')
+  const profile = join(runtime, 'dsh-home/profiles/im-superagent')
+  const modules = join(runtime, 'runtime-host/node_modules')
+  const settings = createRequire(import.meta.url).resolve('@deepseek-ai/dsh-settings/package.json')
+  const port = Number(execFileSync('python3', ['-c', `
+import random, socket
+with socket.socket() as s:
+    for port in random.sample(range(30000, 40000), 20):
+        try:
+            s.bind(('127.0.0.1', port))
+            print(port)
+            break
+        except OSError:
+            continue
+    else:
+        raise SystemExit('No free test port')
+`]))
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  mkdirSync(join(modules, '@deepseek-ai/dsh/lib'), { recursive: true })
+  writeFileSync(join(modules, '@deepseek-ai/dsh/lib/bin.js'), '')
+  symlinkSync(dirname(createRequire(settings).resolve('js-yaml/package.json')), join(modules, 'js-yaml'))
+  writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { 'dsh-superagent': 'link:' + main } }))
+  writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify([
+    { id: 'webserver', config: { host: '127.0.0.1', port } },
+    { id: 'dsh-superagent', config: { dingtalkEnabled: true, stateDir: join(data, 'state'), memoryDir: join(data, 'memory') } },
+  ]), { mode: 0o600 })
+  copyFileSync('scripts/dsh-im-superagent-model.mjs', join(origin, 'scripts/dsh-im-superagent-model.mjs'))
+  writeFileSync(join(origin, 'scripts/dsh-im-superagent-host.mjs'), `
+import { chmodSync, existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as socket } from 'node:net'
+import { join } from 'node:path'
+const path = join(process.env.DSH_HOME, '..', 'browser-' + process.pid + '.sock')
+socket().listen(path, () => chmodSync(path, 0o600))
+createServer((req, res) => {
+  if (req.url !== '/orchestrator/api/dingtalk/status' || req.headers['x-orchestrator-request'] !== '1') return res.end()
+  res.end(JSON.stringify({ connectionState: 'connected', historyIncomplete: existsSync(process.env.HOME + '/offline') }))
+}).listen(Number(process.argv.at(-1)), '127.0.0.1')
+setTimeout(() => process.exit(1), 30000).unref()
+`)
+  writeFileSync(join(origin, '.gitignore'), 'lib/\nnode_modules/\n')
+  writeFileSync(join(origin, 'package.json'), JSON.stringify({ name: 'fixture', packageManager: 'pnpm@11.7.0', scripts: {
+    build: 'mkdir -p lib && touch lib/index.js lib/client.js && echo built >> "$HOME/builds"',
+  } }))
+  execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: origin, env: { ...env, CI: '1' } })
+  git(origin, 'add', '.')
+  git(origin, 'commit', '-qm', 'isolated host')
+  git(main, 'pull', '-q', '--ff-only')
+  const target = git(main, 'rev-parse', 'HEAD')
+  // Redirect the controller's main port only inside this Python process. All CLI subprocesses
+  // use its regular deployment environment, real ps/lsof, private sockets and loopback HTTP.
+  const sync = (...args: string[]) => execFileSync('python3', ['-c', `
+import runpy, sys
+entry = runpy.run_path('scripts/dsh-im-superagent')['main']
+entry.__globals__['MAIN_PORT'] = ${port}
+sys.exit(entry())
+`, 'sync-main', ...args], { cwd: main, env: { ...env, CI: '1', npm_config_offline: 'true' }, encoding: 'utf8', stdio: 'pipe' })
+  try {
+    expect(sync()).toContain('"loopbackListening": true')
+    expect(readFileSync(marker, 'utf8').trim()).toBe(target)
+    expect(statSync(marker).mode & 0o777).toBe(0o600)
+    expect(sync().trim()).toBe('up-to-date')
+    expect(readFileSync(join(home, 'builds'), 'utf8')).toBe('built\n')
+    writeFileSync(marker, '0'.repeat(40))
+    expect(sync('--dry-run')).toContain('needs-deploy')
+    writeFileSync(marker, target)
+    writeFileSync(join(home, 'offline'), '')
+    expect(sync('--dry-run')).toContain('needs-deploy')
+  } finally {
+    success(main, 'stop', '--port', String(port))
+  }
+  expect(success(main, 'sync-main', '--dry-run')).toContain('needs-deploy')
+  writeFileSync(join(root, 'pnpm'), '#!/bin/sh\nexit 19\n', { mode: 0o700 })
+  denied(main, ['sync-main'], /exit status 19/, { PATH: root + ':' + env.PATH })
+  expect(existsSync(marker)).toBe(false)
+}, 15000)

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 
@@ -56,18 +57,55 @@ def configuration(args):
         if port == MAIN_PORT:
             raise RuntimeError('Port 58199 is reserved for main in the primary worktree.')
         # Include aliases, descendants and ancestors on case-insensitive volumes.
-        reserved = Path(str(MAIN_DATA.resolve()).casefold())
-        candidate = Path(str(data).casefold())
-        if reserved == candidate or reserved in candidate.parents or candidate in reserved.parents:
+        reserved = Path(unicodedata.normalize('NFC', str(MAIN_DATA.resolve())).casefold())
+        candidate = Path(unicodedata.normalize('NFC', str(data)).casefold())
+        same = MAIN_DATA.exists() and data.exists() and os.path.samefile(MAIN_DATA, data)
+        if same or reserved == candidate or reserved in candidate.parents or candidate in reserved.parents:
             raise RuntimeError('The main data directory is reserved for main in the primary worktree.')
     return dict(branch=branch, isMainWorktree=primary, port=port, dataDir=str(data))
 
 
-def check_clean():
+def check_clean(expected=None):
     if worktree() != ('main', True):
         raise RuntimeError('sync-main requires branch main in the primary worktree.')
     if git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'):
         raise RuntimeError('sync-main requires a clean worktree. Commit or move local changes first.')
+    if expected and git('rev-parse', 'HEAD') != expected:
+        raise RuntimeError('HEAD changed during deployment.')
+
+
+def check_runtime():
+    info = RUNTIME.lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise RuntimeError('The runtime directory must be owned by the current user with mode 0700.')
+
+
+def deployed_commit():
+    if not RUNTIME.exists():
+        return None
+    check_runtime()
+    try:
+        fd = os.open(DEPLOYED, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as entry:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
+            raise RuntimeError('deployed-commit must be a private regular file with mode 0600.')
+        return entry.read(128).removesuffix(b'\n') if info.st_size <= 128 else None
+
+
+def mark_deployed(target):
+    check_runtime()
+    with tempfile.NamedTemporaryFile(mode='w', dir=RUNTIME, delete=False) as entry:
+        try:
+            os.fchmod(entry.fileno(), 0o600)
+            entry.write(target + '\n')
+            entry.flush()
+            os.fsync(entry.fileno())
+            os.replace(entry.name, DEPLOYED)
+        finally:
+            Path(entry.name).unlink(missing_ok=True)
 
 
 def sync_main(args, config):
@@ -85,32 +123,37 @@ def sync_main(args, config):
     if subprocess.run(['git', 'merge-base', '--is-ancestor', old, target], cwd=ROOT).returncode:
         raise RuntimeError('Cannot fast-forward to origin/main. Resolve local commits before deployment.')
     check_clean()
-    if args.dry_run:
-        print('up-to-date' if old == target else f'fast-forward {old} -> {target}')
-        if old != target or args.force_deploy:
-            print('dry-run: would deploy to 127.0.0.1:58199')
-        return
     if git('rev-parse', '--verify', 'origin/main^{commit}') != target:
         raise RuntimeError('Ambiguous origin/main reference.')
-    git('merge', '--ff-only', '--no-overwrite-ignore', '--no-autostash', 'origin/main')
-    check_clean()
-    if git('rev-parse', 'HEAD') != target:
-        raise RuntimeError('Unexpected HEAD after merge. Deployment cancelled.')
-    if old == target and not args.force_deploy:
-        print('up-to-date')
-        return
+    if not args.dry_run:
+        git('merge', '--ff-only', '--no-overwrite-ignore', '--no-autostash', 'origin/main')
+        check_clean(target)
     deployment_env = dict(os.environ, DSH_IM_SUPERAGENT_PORT=str(MAIN_PORT),
                           DSH_IM_SUPERAGENT_DATA_DIR=str(MAIN_DATA))
+    matched = deployed_commit() == target.encode()
+    if old == target and matched and not args.force_deploy:
+        probe = subprocess.run(['scripts/dsh-im-superagent', 'status'], cwd=ROOT, env=deployment_env,
+                               stdout=subprocess.DEVNULL)
+        if probe.returncode == 0:
+            print('up-to-date')
+            return
+    if args.dry_run:
+        if old != target:
+            print(f'fast-forward {old} -> {target}')
+        print(f'needs-deploy (dry-run): would deploy to {ADDRESS}')
+        return
+    if matched:
+        DEPLOYED.unlink()  # A failed forced redeployment must also be retried.
     for command_line in (['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'build'],
                          ['scripts/dsh-im-superagent', 'restart'], ['scripts/dsh-im-superagent', 'status']):
-        check_clean()
-        if git('rev-parse', 'HEAD') != target:
-            raise RuntimeError('HEAD changed during deployment.')
+        check_clean(target)
         subprocess.run(command_line, cwd=ROOT, env=deployment_env, check=True)
+    check_clean(target)
+    mark_deployed(target)
 
 
 def configure_host(config):
-    global RUNTIME, DSH_HOME, CLI, ADDRESS, URL, PID_FILE, PORT
+    global RUNTIME, DSH_HOME, CLI, ADDRESS, URL, PID_FILE, PORT, DEPLOYED
     data = Path(config['dataDir'])
     PORT = config['port']
     RUNTIME = data / 'runtime'
@@ -119,8 +162,10 @@ def configure_host(config):
     ADDRESS = f'127.0.0.1:{PORT}'
     URL = 'http://' + ADDRESS
     PID_FILE = RUNTIME / 'host.json'
+    DEPLOYED = RUNTIME / 'deployed-commit'
+    profile = DSH_HOME / 'profiles' / PROFILE
     for path in (data / 'state', data / 'memory', RUNTIME, DSH_HOME, DSH_HOME / 'profiles',
-                 DSH_HOME / 'profiles' / PROFILE, RUNTIME / 'host.lock', PID_FILE):
+                 profile, profile / 'package.json', RUNTIME / 'runtime-host', RUNTIME / 'host.lock', PID_FILE, DEPLOYED):
         if path.is_symlink():
             raise RuntimeError('Refusing redirected host data, runtime or profile paths.')
 
@@ -361,10 +406,13 @@ def main():
             return sync_main(args, config)
         finally:
             os.close(lock_fd)
+    if action == 'status':
+        if RUNTIME.exists():
+            check_runtime()
+        return status()
     os.umask(0o077)
     RUNTIME.mkdir(parents=True, exist_ok=True)
-    if RUNTIME.is_symlink() or stat.S_IMODE(RUNTIME.stat().st_mode) != 0o700 or RUNTIME.stat().st_uid != os.getuid():
-        raise RuntimeError('The runtime directory must be owned by the current user with mode 0700.')
+    check_runtime()
     with (RUNTIME / 'host.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == 'restart':
@@ -378,7 +426,7 @@ def main():
             open_browser()
         if action == 'probe-model':
             return probe_model()
-        return status() if action == 'status' else 0
+        return 0
 
 
 if __name__ == '__main__':

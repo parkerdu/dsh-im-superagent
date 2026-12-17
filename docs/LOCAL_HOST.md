@@ -16,10 +16,10 @@
 scripts/dsh-im-superagent sync-main
 ```
 
-同步要求 `main` 主工作树完全干净，含未跟踪文件检查。先 `git fetch origin`，再 `git merge --ff-only origin/main`。本地领先或分叉时保留提交并报错。HEAD 未变输出 `up-to-date`，有更新才依次执行 `pnpm install --frozen-lockfile`、`pnpm build`、`scripts/dsh-im-superagent restart`、`scripts/dsh-im-superagent status`，核对 PID、回环监听、浏览器套接字和钉钉状态。任一步失败即停。
+同步要求 `main` 主工作树完全干净，含未跟踪文件检查。先 `git fetch origin`，再 `git merge --ff-only origin/main`。本地领先或分叉时保留提交并报错。只有本地 HEAD、远端目标与 `runtime/deployed-commit` 三者一致且 `status` 健康，才输出 `up-to-date`。否则依次执行 `pnpm install --frozen-lockfile`、`pnpm build`、`scripts/dsh-im-superagent restart`、`scripts/dsh-im-superagent status`，核对 PID、回环监听、浏览器套接字和钉钉状态。全部成功后才原子写入已部署 SHA。任一步失败即停，下次同步自动重试。
 
-- `sync-main --dry-run` 仍会 fetch 并比较提交，不移动 HEAD、不安装、不构建、不启停。预期结果为 `up-to-date` 或 `fast-forward`。
-- 若已快进但部署失败，排除故障后用 `sync-main --force-deploy` 重试。此选项在 HEAD 未变时也执行部署，仍须通过全部安全检查。恢复旧版本通过回退 PR 合入 `main` 后再次同步。
+- `sync-main --dry-run` 仍会 fetch 并比较提交，不移动 HEAD、不安装、不构建、不启停。健康且已部署时输出 `up-to-date`。未部署、记录不匹配或宿主不健康时输出 `needs-deploy`，远端领先时另列出 `fast-forward` 范围。
+- 若已快进但部署失败，排除故障后直接重试 `sync-main`。`--force-deploy` 可在已部署且健康时强制重建，仍须通过全部安全检查。恢复旧版本通过回退 PR 合入 `main` 后再次同步。
 - 首次切换旧端口前，由运维者在维护窗口用旧版本控制器停止原宿主，将原专用 patch 中 webserver 的端口更新为 58199，保留文件权限、目录、链接和密钥。首次引入本命令时先快进到包含它的提交，再用 `sync-main --force-deploy`。脚本不会自动接管其他端口的进程。
 
 ## 专用目录
@@ -31,6 +31,7 @@ scripts/dsh-im-superagent sync-main
 | `~/.dsh/data/dsh-im-superagent/runtime` | 运行目录，权限 `0700` |
 | `runtime/dsh-home/profiles/im-superagent/cordis.patch.yml` | 独立 DSH 配置，权限 `0600`。同目录的 `package.json` 将 bundle 链接到本工作树 |
 | `runtime/runtime-host` | 专用 DSH 安装，版本固定为 `0.2.1-alpha.2` |
+| `runtime/deployed-commit` | 最近成功部署的提交 SHA，权限 `0600`，禁止软链接 |
 | `runtime/host.json`、`runtime/host-*.log` | 实际宿主 PID 记录和每次启动的本机私有日志，权限 `0600` |
 | `~/.dsh/data/dsh-im-superagent/approval-secret` | 操作者审批密钥，权限 `0600`。配置中仅保存其 SHA-256 十六进制摘要 |
 

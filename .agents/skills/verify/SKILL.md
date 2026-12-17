@@ -47,5 +47,5 @@ git status --short --untracked-files=all
 - **AC-01** 用 `mktemp -d` 建空目录，运行 `node scripts/guard.mjs --root "$tmp"` 做合法对照。逐项加入越界 import、451 行新文件、repos.json、临时归档或合成假密钥，每次只保留一项。必须非零退出并指明路径和原因，不能打印密钥。只清理自己的临时目录。
 - **AC-02** 核对缺头及未解锁均为 403，合法解锁后改正文和重放均为 403。合法原文可通过一次，换新 grant 重交相同 clientMsgId 后仍仅一条投递记录。不得在 58199 复刻本步骤。
 - **AC-03** 核对跨进程写者的任务并集、唯一版本、快照与 Markdown 一致。外部文件受阻后重开和恢复仍保留全部字节，任务未提交。检查 E2E 两个 quick_check 和临时目录清理。
-- **工作树隔离** 在临时 HOME、临时 Git 远端、主仓和 linked worktree 中运行 `tests/im/worktree.spec.ts` 所覆盖的场景。尝试主端口、主目录及其别名，检查非零退出且未创建运行目录。脏树或错误工作树拒绝同步。干净 `main` 的 `sync-main --dry-run` 区分已同步、可快进与分叉，HEAD 不变。
+- **工作树隔离** 在临时 HOME、临时 Git 远端、主仓和 linked worktree 中运行 `tests/im/worktree.spec.ts` 所覆盖的场景。尝试主端口、主目录及其别名，检查非零退出且未创建运行目录。脏树或错误工作树拒绝同步。干净 `main` 的 `sync-main --dry-run` 区分健康且已部署、需部署、可快进与分叉，HEAD 不变。记录缺失或宿主停机时禁止误报 `up-to-date`，构建失败后普通同步必须重试。
 - 任何异常均报告最小复现、预期、实际和受影响条款，禁止通过修改裁判或反复运行挑选绿色结果。
