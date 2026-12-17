@@ -421,7 +421,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 
 | Test | Covers |
 | --- | --- |
-| `tests/contracts/guard-negative.spec.ts` | Guard exit codes on isolated legal and violating worktrees |
+| `tests/contracts/guard-negative.spec.ts` | Guard exit codes and per-file diagnostics for imports, outbound access, credentials, artifacts, file limits and test integrity in temporary trees |
 | `tests/contracts/im-invariants.spec.ts` | Single-use approval bindings, concurrent memory commits and foreign-file protection |
 | `tests/core-engine.spec.ts` | Domain rules on in-memory repositories: receiving, Eval, fan-out, resume and stop, interrupted Assignments, the pause, Policy changes, reports and outcomes, attaching, replies, failed deliveries and dismissed problems |
 | `tests/stage.spec.ts` | The Ticket stages, row by row |
