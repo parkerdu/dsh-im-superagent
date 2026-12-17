@@ -53,6 +53,8 @@ else if (args.includes('+chat-messages')) {
 
 const denied = { server_error_code: 'CrossOrgPermissionDenied', retryable: false }
 const systemDenial = { ...denied, message: '接口暂不支持读取无组织归属的系统账号单聊' }
+const cliDenial = { code: 1, server_error_code: 'CrossOrgPermissionDenied', category: 'permission',
+  message: '接口暂不支持读取无组织归属的系统账号单聊', operation: 'chat.messages' }
 const direct = { conversationId: dm.id, type: 'direct' }
 const service = { ...direct, peerType: 'service' }
 let historyCli: string
@@ -71,10 +73,29 @@ esac
 })
 
 it.concurrent.each([
+  { name: 'DWS numeric wrapper without retryable', target: dm, rows: [direct], stderr: { error: cliDenial }, skip: true },
+  { name: 'numeric wrapper with false', target: dm, rows: [direct], stderr: { error: { ...cliDenial, retryable: false } }, skip: true },
+  { name: 'server message without retryable', target: dm, rows: [], stderr: { error: {
+    server_error_code: cliDenial.server_error_code, message: cliDenial.message } }, skip: true },
+  ...[true, 'false', null].map(retryable => ({ name: 'invalid retryable ' + retryable, target: dm, rows: [direct],
+    stderr: { error: { ...cliDenial, retryable } }, skip: false })),
+  { name: 'nested retry conflict', target: dm, rows: [direct], stderr: { error: { ...cliDenial, details: { retryable: true } } }, skip: false },
+  ...['Unauthenticated', '1', 2].map(code => ({ name: 'conflicting CLI code ' + code, target: dm, rows: [direct],
+    stderr: { error: { ...cliDenial, code } }, skip: false })),
+  { name: 'numeric wrapper cannot use nested server code', target: dm, rows: [service],
+    stderr: { error: { code: 1, message: cliDenial.message, details: denied } }, skip: false },
+  { name: 'no message or retry flag', target: dm, rows: [service],
+    stderr: { error: { code: 1, server_error_code: cliDenial.server_error_code } }, skip: false },
+  { name: 'missing retry flag cannot borrow nested message', target: dm, rows: [service],
+    stderr: { error: { server_error_code: cliDenial.server_error_code, details: { message: cliDenial.message } } }, skip: false },
+  { name: 'missing retry flag cannot use code alone', target: dm, rows: [direct],
+    stderr: { error: { code: cliDenial.server_error_code, message: cliDenial.message } }, skip: false },
+  { name: 'CLI directory conflict', target: dm, rows: [{ ...direct, corpId: 'corp' }], stderr: { error: cliDenial }, skip: false },
+  { name: 'CLI group', target: group, rows: [], stderr: { error: cliDenial }, skip: false },
   { name: 'unflagged direct', target: dm, rows: [direct], stderr: { error: systemDenial }, skip: true },
   { name: 'missing optional corpId', target: dm, rows: [direct], stderr: { error: denied }, skip: false },
   { name: 'directory service marker', target: dm, rows: [service], stderr: denied, skip: true },
-  { name: 'generic tool wrapper', target: dm, rows: [], stderr: { error: { ...systemDenial, code: 'MCP_TOOL_ERROR' } }, skip: true },
+  { name: 'string tool wrapper', target: dm, rows: [], stderr: { error: { ...systemDenial, code: 'MCP_TOOL_ERROR' } }, skip: false },
   { name: 'message evidence alone', target: dm, rows: [], stderr: { error: systemDenial }, skip: true },
   { name: 'unknown affiliation', target: dm, rows: [], stderr: { error: denied }, skip: false },
   { name: 'organization member', target: dm, rows: [{ ...direct, corpId: 'corp' }], stderr: { error: denied }, skip: false },
@@ -86,7 +107,7 @@ it.concurrent.each([
     stderr: { error: { code: 'Unauthenticated', retryable: false, details: { server_error_code: denied.server_error_code, message: '无组织归属' } } }, skip: false },
   { name: 'unknown wrapper', target: dm, rows: [service], stderr: { error: { ...systemDenial, code: 'Unknown' } }, skip: false },
   ...[401, 408, 429, 503].map(status_code => ({ name: 'status_code ' + status_code, target: dm, rows: [service],
-    stderr: { error: { ...systemDenial, status_code } }, skip: false })),
+    stderr: { error: { ...cliDenial, status_code } }, skip: false })),
   { name: 'nested HTTP status', target: dm, rows: [service], stderr: { error: { ...systemDenial, details: { http_status: '429' } } }, skip: false },
   { name: 'plain text', target: dm, rows: [service], stderr: 'CrossOrgPermissionDenied 无组织归属的系统账号单聊 retryable=false', skip: false },
   { name: 'group', target: group, rows: [], stderr: { error: systemDenial }, skip: false },

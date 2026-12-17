@@ -393,25 +393,30 @@ function systemAccount(row: Record<string, unknown>) {
   const type = str(row.senderType, row.peerType, row.accountType, record(row.peer).type).toLowerCase()
   return row.isSystem === true || row.isSystemAccount === true || ['system', 'service', 'service_account'].includes(type)
 }
+const systemMessage = (row: Record<string, unknown>) => /无组织归属|系统账号单聊/.test(str(row.message))
 function unaffiliatedSystem(row: Record<string, unknown>) {
   if (hasOrganization(row)) return false
-  return systemAccount(row) || /无组织归属|系统账号单聊/.test(str(row.message))
+  return systemAccount(row) || systemMessage(row)
 }
 function historyDenial(value: unknown) {
   const envelope = record(value)
   const error = record(envelope.error ?? value)
   const details = record(error.details)
   const layers = [envelope, error, details]
-  if (layers.some(hasOrganization) || !layers.some(row => row.retryable === false)) return
+  if (layers.some(hasOrganization)) return
+  // DWS may omit retryable only for a server denial with an explicit system DM message.
+  const serverDenial = envelope.error === error && error.server_error_code === 'CrossOrgPermissionDenied'
+  if (layers.every(row => row.retryable === undefined) && !(serverDenial && systemMessage(error))) return
   let matched = false
   for (const row of layers) {
     if (row.retryable !== undefined && row.retryable !== false) return
     const statuses = [row.status, row.statusCode, row.status_code, row.http_status]
     if (statuses.some(value => Number(value) >= 500 || [401, 408, 429].includes(Number(value)))) return
-    // MCP_TOOL_ERROR wraps a server code. No specific failure may be masked by another layer.
-    for (const code of [row.server_error_code, row.code, row.errorCode]) {
+    // Numeric CLI exit code 1 wraps only the server code on this same error object.
+    const wrapped = row === error && serverDenial && row.code === 1
+    for (const code of [row.server_error_code, wrapped ? undefined : row.code, row.errorCode]) {
       if (code === 'CrossOrgPermissionDenied') matched = true
-      else if (code !== undefined && code !== 'MCP_TOOL_ERROR') return
+      else if (code !== undefined) return
     }
   }
   if (matched) return new HistoryDenied(unaffiliatedSystem(error) || unaffiliatedSystem(details))
