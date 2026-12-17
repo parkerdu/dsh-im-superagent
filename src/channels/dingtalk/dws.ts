@@ -77,17 +77,18 @@ export class Dws implements Connection {
     })
     child.stdin.end(body)
     const result = await done
-    return { ...result, value: parse(Buffer.concat(chunks).toString()), diagnostic: parse(Buffer.concat(errors).toString()), truncated }
+    return { ...result, value: parse(Buffer.concat(chunks).toString()), diagnostic: parse(Buffer.concat(errors).toString()),
+      truncated, aborted: timed.aborted, diagnosticTruncated: errorBytes > 64 * 1024 }
   }
   private async query(args: string[], signal?: AbortSignal) {
     const result = await this.run(args, signal)
     const envelope = record(result.value)
-    if (args[3] === '+chat-messages' && !result.truncated && !result.error && result.code !== null &&
+    if (args[3] === '+chat-messages' && !result.truncated && !result.diagnosticTruncated && !result.aborted && !result.error && result.code !== null &&
       !signal?.aborted && (result.code !== 0 || envelope.ok === false || envelope.success === false || envelope.status === 'error')) {
-      const error = record(record(result.diagnostic).error ?? envelope.error ?? result.diagnostic ?? envelope)
-      if (isCrossOrg(error)) throw new HistoryDenied(unaffiliatedSystem(error) || unaffiliatedSystem(record(error.details)))
+      const denial = historyDenial(result.diagnostic ?? envelope)
+      if (denial) throw denial
     }
-    if (result.error || result.truncated || result.code !== 0 || !result.value || envelope.error || envelope.ok === false ||
+    if (result.error || result.aborted || result.truncated || result.code !== 0 || !result.value || envelope.error || envelope.ok === false ||
       envelope.success === false || envelope.status === 'error') throw new Error('dws read failed')
     return unwrap(result.value)
   }
@@ -163,7 +164,7 @@ export class Dws implements Connection {
     // The CLI excludes the upper boundary. Keep the local window inclusive at millisecond precision.
     const end = iso(until + 1)
     const route = new Map(targets.map(target => [target.id, target]))
-    const systemPeers = new Set<string>()
+    const unaffiliated = new Map<string, boolean>()
     const mentions = new Map<string, Set<string>>()
     const admitted = (value: unknown, target: HistoryTarget, threadId?: string) => {
       const row = record(value)
@@ -205,7 +206,8 @@ export class Dws implements Connection {
         const row = record(value)
         const id = str(row.conversationId, row.openConversationId)
         if (!id || row.type !== 'direct') continue
-        if (unaffiliatedSystem(row)) systemPeers.add(id)
+        // A missing directory row proves nothing. Conflicting rows retain the organization evidence.
+        unaffiliated.set(id, unaffiliated.get(id) !== false && !hasOrganization(row))
         if (route.has(id)) continue
         route.set(id, { id, kind: 'dm', title: str(row.name, id), peerId: str(row.peerOpenDingTalkId, row.openDingTalkId) || undefined, threads: [] })
       }
@@ -219,9 +221,9 @@ export class Dws implements Connection {
         const flags = target.kind === 'dm' && !target.peerId ? ['--conversation-id', target.id] : targetFlags(target)
         const history = await query(['+chat-messages', ...flags, '--start', iso(from), '--end', end,
           '--order', 'asc', '--page-all', '--limit', '100', '--no-reactions'])
-        const errors = list(history.failures)
-        if (errors.length && errors.every(isCrossOrg) && history.hasMore !== true && !list(history.messages ?? history.items).length)
-          throw new HistoryDenied(errors.every(error => unaffiliatedSystem(record(error))))
+        const denials = list(history.failures).map(historyDenial)
+        if (denials.length && denials.every(Boolean) && history.hasMore !== true && !list(history.messages ?? history.items).length)
+          throw new HistoryDenied(denials.every(denial => denial?.system))
         if (!Array.isArray(history.messages ?? history.items)) throw new Error('Missing history result')
         for (const value of list(history.messages ?? history.items)) {
           const thread = record(value)
@@ -231,7 +233,7 @@ export class Dws implements Connection {
         }
         if (history.complete === false || history.hasMore === true || list(history.failures).length) throw new Error('dws history incomplete')
       } catch (error) {
-        if (target.kind === 'dm' && error instanceof HistoryDenied && (error.system || systemPeers.has(target.id)) && !signal.aborted) {
+        if (target.kind === 'dm' && error instanceof HistoryDenied && (error.system || unaffiliated.get(target.id)) && !signal.aborted) {
           this.historySkipped.push({ conversation: target.id, reason: 'CrossOrgPermissionDenied' })
         } else failures.push(error)
       }
@@ -379,16 +381,29 @@ const targetFlags = (target: Target) => target.kind === 'group' ? ['--group', ta
 class HistoryDenied extends Error {
   constructor(readonly system: boolean) { super('History unavailable') }
 }
+function hasOrganization(row: Record<string, unknown>) {
+  const peer = record(row.peer)
+  return [row.peerCorpId, row.peerOrgId, row.corpId, row.orgId, row.org, row.orgName, row.corpName,
+    peer.corpId, peer.orgId, peer.org, peer.orgName, peer.corpName].some(value => value != null && value !== '')
+}
 function unaffiliatedSystem(row: Record<string, unknown>) {
+  if (/无组织归属|系统账号单聊/.test(str(row.message))) return true
   const type = str(row.senderType, row.peerType, row.accountType, record(row.peer).type).toLowerCase()
   const system = row.isSystem === true || row.isSystemAccount === true || ['system','service','service_account'].includes(type)
-  return system && !str(row.peerCorpId, row.corpId, row.orgId, record(row.peer).corpId)
+  return system && !hasOrganization(row)
 }
-function isCrossOrg(value: unknown): boolean {
-  const error = record(value)
+function historyDenial(value: unknown) {
+  const envelope = record(value)
+  const error = record(envelope.error ?? value)
   const details = record(error.details)
-  const status = Number(error.status ?? error.statusCode ?? details.status ?? details.statusCode)
-  if (error.retryable === true || details.retryable === true || status >= 500 || [401,408,429].includes(status)) return false
-  const code = error.code ?? error.errorCode ?? details.code ?? details.errorCode ?? error.message
-  return code === 'CrossOrgPermissionDenied' || (code === undefined && value === 'CrossOrgPermissionDenied')
+  const code = error.server_error_code ?? envelope.server_error_code ?? details.server_error_code ??
+    error.code ?? error.errorCode ?? details.code ?? details.errorCode
+  if (code !== 'CrossOrgPermissionDenied') return
+  const layers = [envelope, error, details]
+  if (!layers.some(row => row.retryable === false)) return
+  for (const row of layers) {
+    if (row.retryable !== undefined && row.retryable !== false) return
+    if ([row.status, row.statusCode].some(value => Number(value) >= 500 || [401, 408, 429].includes(Number(value)))) return
+  }
+  return new HistoryDenied(unaffiliatedSystem(error) || unaffiliatedSystem(details))
 }
