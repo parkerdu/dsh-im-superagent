@@ -1,39 +1,41 @@
-# dsh-superagent
+# IM Superagent
 
-> **Research prototype for reference only, not an official DeepSeek product.** This code grew out of our team's day-to-day development work, with much of the engineering done by coding agents. Treat it as research code, not production-ready software. It may still contain bugs, and its coding style and engineering practices may be inconsistent. Review and adapt it before using it in your own environment.
->
-> We have adapted it for publication, so it is not identical to our internal version or the implementation described in *Exploring Super-agent Design: Towards a More Autonomous Agent System*. Some designs discussed in the article are directions for future development and are not implemented in this prototype.
+`dsh-im-superagent` 在一个 DeepSeek Harness（DSH）插件包里提供钉钉工作台和 Superagent 工单治理。安装包、Cordis 主入口和面板继续使用 `dsh-superagent`。这是研究原型，部署前请审查权限和数据目录。
 
-dsh-superagent is a proactive coding agent for one GitHub repository, packaged as a bundle for [DeepSeek Harness](https://www.deepseek.com/en/harness/). It listens to GitHub and, optionally, Feishu. When someone allowed asks the agent for work, it opens a work item, works on it in its own agent session and directory, and answers in the original conversation, for example with a pull request. A web panel shows what needs a person.
+当前首页是 **钉钉消息**。工作台支持双流接收、目录与历史浏览、消息内拟稿审核、人工解锁和会话记忆。概览、来源、触发、评估、执行和设置沿用原面板。飞书机器人事件源与个人 IM 工作台是不同功能，多 IM 切换仍在规划中。
 
-It is also a way of working with an agent: **take as little human attention as possible, and give as much value as possible.** An agent that can act for a whole team can also waste a whole team's attention, so it acts only when asked or when a rule the team wrote allows it, and speaks only when someone must act or can use a result. [docs/000-philosophy.md](docs/000-philosophy.md) explains the principle and what it asks of the operator.
+## 快速启动
 
-## Setup
+需要 Node.js `^22.19.0 || >=24.0.0`、pnpm 11.7.0。仅开发及离线验收时运行以下命令，无需 DWS 账号。
 
-Setup has many steps, so an agent does it with you. Ask your coding agent:
+```sh
+pnpm install --frozen-lockfile
+pnpm verify
+pnpm smoke:pack
+pnpm e2e
+```
 
-> Read SETUP.md in this repository and set up dsh-superagent with me.
+真实本机运行另需已登录的 `dws` 和专用 DSH 0.2.1-alpha.2。首次请按[本机配置](docs/LOCAL_HOST.md)建立 profile。已有部署先确认链接指向本工作树，再运行以下命令。
 
-It asks one short question at a time, shows the full plan once, and then installs and configures everything. [SETUP.md](SETUP.md) is what it follows.
+```sh
+scripts/dsh-im-superagent start
+scripts/dsh-im-superagent status
+scripts/dsh-im-superagent open
+```
 
-## Documentation
+在 <http://127.0.0.1:3082/> 从侧栏进入 **Superagent → 钉钉消息**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型和其他来源。未经 Owner 明确指定安全目标和授权，禁止操作真实发信及发送授权接口。
 
-Read the numbered documents in order; each builds only on the ones before it.
+变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 同端口重启。保留 `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}`。通用 GitHub / 飞书来源部署另见 [SETUP](SETUP.md)。
 
-- [000 Philosophy](docs/000-philosophy.md)
-- [001 Domain model](docs/001-domain.md)
-- [002 Authorization](docs/002-authorization.md)
-- [003 Execution](docs/003-execution.md)
-- [004 Prompts](docs/004-prompts.md)
-- [005 Panel](docs/005-panel.md)
-- [006 Deployment](docs/006-deployment.md): manual setup, configuration, upgrades and troubleshooting
-- [007 Architecture](docs/007-architecture.md)
-- [008 Cookbook](docs/008-cookbook.md): adding a Source
+## 验证和设计
 
-## Development
+`pnpm guard` 单独运行静态守卫。`pnpm verify` 顺序运行类型检查、守卫、`pnpm test:im` 和构建。`pnpm verify:full` 追加 `pnpm test:legacy`。原有 `pnpm check` 仍运行类型检查、全量测试和构建。
+`pnpm smoke:pack` 解包核验发布内容，`pnpm e2e` 使用当前构建、临时 HTTP 服务、真实 SQLite 与隔离投递桥。源码变更后先重建。
 
-`pnpm check` runs the typecheck, the tests and the build.
+- [协作契约](AGENTS.md) · [架构与迁移边界](ARCHITECTURE.md) · [已否决方案](IMPOSSIBLE.md)
+- [可靠性](docs/RELIABILITY.md) · [测试标准](docs/TESTING_STANDARD.md) · [质量基线](docs/QUALITY_SCORE.md) · [债本](docs/exec-plans/debt.md)
+- [000 Philosophy](docs/000-philosophy.md) · [001 Domain model](docs/001-domain.md) · [002 Authorization](docs/002-authorization.md)
+- [003 Execution](docs/003-execution.md) · [004 Prompts](docs/004-prompts.md) · [005 Panel](docs/005-panel.md)
+- [006 Deployment](docs/006-deployment.md) · [007 Architecture](docs/007-architecture.md) · [008 Cookbook](docs/008-cookbook.md)
 
-## License
-
-[MIT](LICENSE)
+[MIT License](LICENSE)

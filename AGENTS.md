@@ -1,128 +1,49 @@
-# 本地真实 DSH 插件运行与同端口重启规范
+# IM Superagent 协作契约
 
-本工作树以 DingTalk-only 模式运行真实 DeepSeek Harness Web 宿主。固定监听 `127.0.0.1:3082`。在本机打开 <http://127.0.0.1:3082/>，从宿主侧栏进入 **Superagent**，首个 Tab 为 **钉钉消息**。面板没有独立网页路径。新浏览器先运行 `scripts/dsh-im-superagent open` 完成 DSH 登录，浏览器随后回到固定根 URL。
+本仓库 `dsh-im-superagent` 只交付一个 DeepSeek Harness 插件包。保留包名、Cordis 主入口与面板 ID `dsh-superagent`。
+Owner 决定产品行为、安全策略和契约变更。开发者实现最小变更，用可复现证据说明结果。独立验收者以冻结提交为基准，记录失败，禁止代修。
 
-## 专用目录
+## 当前基线（M0）
 
-| 路径 | 用途 |
+- 从 [README](README.md) 和 [架构边界](ARCHITECTURE.md) 开始。模块与测试索引在 [007](docs/007-architecture.md)。
+- `src/app/runtime.ts` 组装宿主，`src/core/` 维护工单领域，`src/dingtalk/` 承载钉钉服务，`src/client/` 渲染面板。
+- 首页由 `src/client/route.ts` 定义，首个 Tab 为 **钉钉消息**。保留现有钉钉桌面工作台、审核、记忆和治理页交互。
+- 当前 `orchestrator.sqlite` 也包含 `dt_*` 表。浏览历史只进展示缓存，不能改变未读、补采进度、拟稿或记忆队列。
+- M0 增加工程门禁和契约，禁止借机迁移存储、重构渠道或更改工作台布局。
+
+## 目标分层（M1）与四条红线
+
+以下目录与接口是 UI 原型定稿后的迁移目标。多 IM 切换、独立归档库和规矩中心尚未落地。
+
+1. **大脑无外发能力。** `brain` 不依赖 IM 协议、渠道或 UI。模型只能给出高层结果，不能取得发送凭据或调用渠道。
+2. **渠道不穿透执行器。** `im-core` 经 BrainPort 和 BrainMemoryPort 协作。渠道只实现适配器，禁止接触 Worker、Session 和记忆账本。
+3. **写者唯一。** 编排、归档和长期记忆各有唯一写入口。Steward 不得修改 `notes/rules/*`。外部非受管文件必须保留原字节。
+4. **前后端隔离，发送默认拒绝。** 客户端只走 HTTP、类型和白名单共享导出。IM 外发必须经过审核和最终复核。禁止绕过解锁、一次性授权及幂等校验。
+
+## 开发与裁判
+
+使用 `package.json` 指定的 Node 和 pnpm，先运行 `pnpm install --frozen-lockfile`。以下命令都从仓库根目录执行。
+
+| 命令 | 验收内容 |
 | --- | --- |
-| `~/.dsh/data/dsh-im-superagent/state` | `stateDir`，包含 `orchestrator.sqlite` |
-| `~/.dsh/data/dsh-im-superagent/memory` | `memoryDir`，保存实际接收后生成的记忆 |
-| `~/.dsh/data/dsh-im-superagent/runtime` | 运行目录，权限 `0700` |
-| `runtime/dsh-home/profiles/im-superagent/cordis.patch.yml` | 独立 DSH 配置，权限 `0600`。同目录的 `package.json` 将 bundle 链接到本工作树 |
-| `runtime/runtime-host` | 专用 DSH 安装，版本固定为 `0.2.1-alpha.2` |
-| `runtime/host.json`、`runtime/host-*.log` | 实际宿主 PID 记录和每次启动的本机私有日志，权限 `0600` |
-| `~/.dsh/data/dsh-im-superagent/approval-secret` | 操作者审批密钥，权限 `0600`。配置中仅保存其 SHA-256 十六进制摘要 |
+| `pnpm guard` | 依赖、凭据、产物、体积、空测试与测试行数比 |
+| `pnpm test:im` | IM、核心、文档和裁判测试，目标低于 15 秒 |
+| `pnpm verify` | typecheck → guard → test:im → build，首错即停 |
+| `pnpm verify:full` | 追加 `pnpm test:legacy`，覆盖历史宿主、迁移和其余回归 |
+| `pnpm smoke:pack` | 构建后运行 `node scripts/smoke-pack.mjs`，检查真实归档 |
+| `pnpm e2e` | 构建后用临时回环端口、独立目录和计数测试桥验收，禁止连接真实账号 |
 
-`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub 和飞书，默认关闭模型适配器。保留真实 DWS 监听、本地归档和已有记忆投影的恢复。专用启动器暂停拟稿和记忆抽取，保留待处理任务。
+- 新增源码和脚本控制在 450 行内。已有超限文件按[债本](docs/exec-plans/debt.md)只减不增，缩减时同步下调上限。
+- 修改模块或增加测试后更新 007 索引。禁止修改、跳过或替换 `tests/contracts/` 来通过开发验收。
+- 提交前检查 `git diff --check` 和 `git status --short`，交付冻结 SHA、命令、实测耗时、失败与回滚方法。
+- 参阅[测试标准](docs/TESTING_STANDARD.md)、[独立验收手册](.agents/skills/verify/SKILL.md)、[禁例](IMPOSSIBLE.md)。
 
-## 首次配置
+## 本机真实宿主
 
-在特性工作树根目录执行以下命令。已经存在的专用 profile 和审批密钥应沿用。使用符合 `package.json` 要求的 Node.js、pnpm，以及已登录的本机 `dws`。
-
-```sh
-pnpm install --frozen-lockfile
-pnpm build
-(
-  set -eu
-  umask 077
-  dsh_im_root="$HOME/.dsh/data/dsh-im-superagent"
-  mkdir -p "$dsh_im_root/state" "$dsh_im_root/memory" "$dsh_im_root/runtime/runtime-host"
-  npm install --prefix "$dsh_im_root/runtime/runtime-host" --cache "$dsh_im_root/runtime/npm-cache" \
-    --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.1-alpha.2
-  export DSH_HOME="$dsh_im_root/runtime/dsh-home"
-  export DSH_TELEMETRY_DISABLED=1
-  dsh_im_cli="$dsh_im_root/runtime/runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js"
-  node "$dsh_im_cli" --profile im-superagent --from-default-profile web --dump-config >/dev/null
-  node "$dsh_im_cli" plugin --profile im-superagent add "link:$PWD"
-  python3 - <<'PY'
-import hashlib
-import json
-import os
-from pathlib import Path
-import secrets
-import shutil
-import stat
-
-root = Path.home() / '.dsh/data/dsh-im-superagent'
-secret = root / 'approval-secret'
-try:
-    fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-except FileExistsError:
-    pass
-else:
-    with os.fdopen(fd, 'w') as stream:
-        stream.write(secrets.token_hex(32) + '\n')
-if secret.is_symlink() or not secret.is_file() or stat.S_IMODE(secret.stat().st_mode) != 0o600:
-    raise SystemExit('Approval secret must be a local regular file with mode 0600.')
-value = secret.read_text().strip()
-if len(value) != 64 or any(ch not in '0123456789abcdefABCDEF' for ch in value):
-    raise SystemExit('Approval secret must encode 32 bytes as hexadecimal.')
-digest = hashlib.sha256(value.encode()).hexdigest()
-cli = shutil.which('dws')
-if not cli:
-    raise SystemExit('Put the local dws on PATH.')
-patch = root / 'runtime/dsh-home/profiles/im-superagent/cordis.patch.yml'
-if [line for line in patch.read_text().splitlines() if line.strip() and not line.startswith('#')] != ['[]']:
-    raise SystemExit('Preserve the existing dedicated profile patch.')
-patch.write_text(f'''- id: webserver
-  config:
-    host: 127.0.0.1
-    port: 3082
-- id: web-runtime
-  config:
-    printUrl: false
-    openBrowser: false
-- id: llm-deepseek
-  disabled: true
-- id: llm-deepseek-account
-  disabled: true
-- id: llm-pi-ai
-  disabled: true
-- id: dsh-superagent-github
-  disabled: true
-- id: dsh-superagent-feishu
-  disabled: true
-- id: dsh-superagent
-  config:
-    stateDir: {json.dumps(str(root / 'state'))}
-    memoryDir: {json.dumps(str(root / 'memory'))}
-    dingtalkEnabled: true
-    dingtalkCli: {json.dumps(cli)}
-    dingtalkApprovalDigest: "{digest}"
-''')
-patch.chmod(0o600)
-PY
-)
-```
-
-## 启停和只读核验
-
-```sh
-scripts/dsh-im-superagent start
-scripts/dsh-im-superagent status
-scripts/dsh-im-superagent stop
-# 代码或启动入口变更后，用本工作树重新构建并在同一端口和目录重启。
-pnpm check && scripts/dsh-im-superagent restart
-```
-
-命令检查 PID 的进程启动时间、所有者、启动命令和实际监听地址后再发停止信号。端口冲突时保留现有进程。保持同一个 `stateDir` 和 `memoryDir`。首轮持久化验收分别记录停前和重启后的 PID、监听地址、状态和 SQLite `PRAGMA quick_check`，比对 SQLite inode 与记忆目录原有文件。原始宿主日志留在本机。
-
-用 `dws auth status --readonly` 和 `dws profile list` 核对当前登录。处理输出时只保留认证布尔值、退出码和 profile 匹配结果。真实 `all-direct` 和 `at-me` 进程各通过 DWS ready 后，`GET /orchestrator/api/dingtalk/status` 才会进入 `connected`。核对 `historyIncomplete` 和 `reason`，如实报告补历史失败或断流。`GET /orchestrator/api/dingtalk/conversations` 验证本地会话列表，两条 GET 都使用 `X-Orchestrator-Request: 1`。验收记录只保留连接状态、查询窗口和数量。会话为零时单独标明真实入站尚未观察到，也检查是否已有 Markdown。
-
-连接后按当前 profile 从 DWS 读取最近会话目录，每轮最多 30 条。可用 **刷新会话** 重新读取。打开尚无本地消息的会话会读取最多 30 条近期历史，也可在 **会话操作 → 刷新消息** 手动读取。面板把浏览历史和真实入站合并展示。浏览历史只写独立的显示缓存，拟稿、记忆、未读和断流补采仍由原有业务归档处理。
-
-## 本机模型开关
-
-默认启动及同端口重启关闭模型。Owner 批准对指定模型做合成验证后，先通过 DSH 凭据存储为专用 profile 配置对应凭据，再使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
-
-启用后运行 `scripts/dsh-im-superagent probe-model`。宿主经权限为 `0600` 的本地 Unix socket 触发一条固定合成提示，命令只返回匹配或失败状态。专用 DSH 模型路由拦截其他调用，钉钉实时入站、补采和恢复的任务继续在本地归档和排队。
-`--enable-local-llm` 会读取并解析 `~/.dsh/settings.yaml`，生成权限为 `0600` 的专用配置时省略 provider 的内联 `apiKey` 和 `headers`，建议在源配置中使用 DSH 凭据引用。
-
-恢复关闭使用 `scripts/dsh-im-superagent restart`。默认启动会清除专用 patch 的默认模型覆盖并禁用模型适配器，保留宿主依赖的默认模型选择器。通过本机 `GET /orchestrator/api/models` 核对可路由 provider 数量为零，验收只记录数量。
-
-## 人工解锁与发信
-
-Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环解锁端点的负、正 HTTP 状态和 Cookie 属性布尔值。审批密钥从本机文件读入进程内存，记录不含密钥、Cookie 值、proof 或浏览器登录凭据。
-
-获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。进入 **钉钉消息 → 钉钉账号 → 解锁发送**，在本机面板输入受保护的审批密钥，再核对被授权的收件目标和正文。刷新页面或重启后重新解锁。始终使用同一个 `127.0.0.1:3082` origin。
+- [首次配置和只读核验](docs/LOCAL_HOST.md)只在指定工作树执行。已有专用 profile 与审批密钥必须沿用，临时验收工作树不得重定向链接。
+- 固定使用 <http://127.0.0.1:3082/>。新浏览器运行 `scripts/dsh-im-superagent open`，从宿主侧栏进入 **Superagent → 钉钉消息**。面板无独立网页路径。
+- `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}` 分别存放编排库、记忆和专用宿主。保持原目录与权限，runtime 为 0700，profile 补丁、日志及根下 approval-secret 为 0600。
+- 使用 `scripts/dsh-im-superagent start`、`status`、`stop` 管理。实际部署变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 在原端口重启。冲突时保留原进程。
+- 专用宿主固定 DSH 0.2.1-alpha.2，使用当前 DWS profile。GitHub 和飞书关闭，模型默认关闭。保留归档和投影恢复，拟稿与抽取任务排队。
+- Owner 批准指定模型的合成验证后才可开启本机模型探针。未经明确授权和安全目标，禁止真实发信、引用、直接发送及调用发送授权接口。
+- 只读验收记录状态、时间窗、数量和完整性结果。禁止输出聊天内容、账户标识、密钥、Cookie、proof、授权令牌和登录链接，原始宿主日志保留本机。

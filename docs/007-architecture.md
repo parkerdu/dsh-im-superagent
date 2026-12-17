@@ -11,6 +11,11 @@ flowchart TB
   plugins[Source plugins] -->|SourceContext| engine
   tools[Session tools] --> engine
   http[Management routes] --> engine
+  http --> ding[DingTalk]
+  ding -->|dt_* tables| store
+  ding --> approval[PanelApproval]
+  ding --> memory[Memory ledger and projections]
+  ding --> dws[DWS adapter]
   engine[Engine] -->|Repositories| store[Store]
   engine -->|Policy| policy[Policy]
   engine -->|SourceScope| registry[SourceRegistry]
@@ -262,6 +267,8 @@ Each model request binds the Session to the current prompt revision. The revisio
   | --- | --- |
   | Triggers, Threads, Decisions, Tickets, Assignments | Engine |
   | A Source's read positions, and the meta it keeps on its Threads (`label`, `url`, `facts` and its own keys) | That Source, through `SourceContext` |
+  | DingTalk archive, display cache, jobs, drafts and sends in the shared Store | DingTalk |
+  | Scoped memory ledger and managed Markdown | Memory under the canonical root lock |
   | Settings and their history | Settings |
   | Prompt versions | Prompts |
   | Effect rows | Effects |
@@ -414,6 +421,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 
 | Test | Covers |
 | --- | --- |
+| `tests/contracts/guard-negative.spec.ts` | Guard exit codes on isolated legal and violating worktrees |
+| `tests/contracts/im-invariants.spec.ts` | Single-use approval bindings, concurrent memory commits and foreign-file protection |
 | `tests/core-engine.spec.ts` | Domain rules on in-memory repositories: receiving, Eval, fan-out, resume and stop, interrupted Assignments, the pause, Policy changes, reports and outcomes, attaching, replies, failed deliveries and dismissed problems |
 | `tests/stage.spec.ts` | The Ticket stages, row by row |
 | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |

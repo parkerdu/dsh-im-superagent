@@ -68,7 +68,7 @@ export async function fixture(generate: Generate = async task => task === 'draft
   const send = (id: string, input: SendInput) => service.send(id, input, auth, service.approve(id, 'draft', input, auth).grant)
   const manual = (id: string, input: ManualInput) => service.manual(id, input, auth, service.approve(id, 'manual', input, auth).grant)
   service.start()
-  if (wait) await vi.waitFor(() => { if (service.status().connectionState !== 'connected' || service.status().historyIncomplete) throw new Error('Mock streams are not ready') })
+  if (wait) await vi.waitFor(() => { if (service.status().connectionState !== 'connected' || service.status().historyIncomplete) throw new Error('Mock streams are not ready') }, { interval: 5 })
   const ingest = (id: string, options: Parameters<typeof event>[1] = {}) => {
     const raw = event(id, { at: now, ...options })
     const kind = options.target?.kind === 'group' ? 'at-me' : 'all-direct'
