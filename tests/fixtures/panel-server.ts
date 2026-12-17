@@ -12,6 +12,8 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   ThreadRow, TicketPageView,
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
+import { imRoutes } from '../../src/app/im-http.ts'
+import type { HttpHost } from '../../src/app/http.ts'
 import { panelOrigin } from './dingtalk.ts'
 import { DingTalkError, type DingTalk } from '../../src/dingtalk/service.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
@@ -87,6 +89,7 @@ export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000
 
 type Settings = ReturnType<typeof SettingsSchema.parse>
 export interface PanelServer {
+  pickLocalSkill?: HttpHost['pickLocalSkill']
   dingtalk?: DingTalk
   joined?: Record<string, string>; joining?: Record<string, string>
   joinError?: string
@@ -444,8 +447,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   } },
 }
 
-function match(method: string, segments: string[]) {
-  for (const key of Object.keys(ROUTES) as (keyof Api)[]) {
+function match<K extends string>(routes: Record<K, unknown>, method: string, segments: string[]) {
+  for (const key of Object.keys(routes) as K[]) {
     const [verb, path] = key.split(' ') as [string, string]
     const pattern = path.split('/')
     if (verb !== method || pattern.length !== segments.length || !pattern.every((part, index) => part.startsWith(':')
@@ -486,10 +489,22 @@ export function usePanelServer(cleanup: () => void) {
       const method = init?.method ?? 'GET'
       const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined
       server.requests.push({ path: decodeURIComponent(`${path}${address.search}`), method, ...body === undefined ? {} : { body } })
-      const route = match(method, path.split('/'))
-      if (!route) return new Reply({ error: 'Unknown operation' }, 404)
+      const proof = new Headers(init?.headers).get('x-im-panel-proof') ?? undefined
+      const im = imRoutes({ dingtalk: server.dingtalk, pickLocalSkill: server.pickLocalSkill ?? (async () => undefined) } as HttpHost)
+      const operation = match(im, method, path.split('/'))
+      const route = match(ROUTES, method, path.replace(/^im\/dingtalk\//, 'dingtalk/').split('/'))
       let answer
-      try { answer = await run(route.key, route.params, address.searchParams, body, new Headers(init?.headers).get('x-dingtalk-panel-proof') ?? undefined) }
+      try {
+        if (operation) {
+          // Disk-backed memory mutations can still be pending before the Reply exists.
+          server.pending++
+          try { return new Reply(await im[operation.key]({ params: { id: '', ...operation.params }, query: Object.fromEntries(address.searchParams),
+            panel: () => panelAuth(proof), body: async () => body }), 200) }
+          finally { server.pending-- }
+        }
+        if (!route) return new Reply({ error: 'Unknown operation' }, 404)
+        answer = await run(route.key, route.params, address.searchParams, body, proof)
+      }
       catch (error) {
         if (!(error instanceof DingTalkError)) throw error
         answer = refuse(error.status, error.code, { dingtalkCode: error.code })

@@ -1,14 +1,17 @@
 /** Shared panel React contexts, state polling, restart detection, and action runner hook. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { caller, usePoll, type ApiMessages, type Call, type SetupView, type StateView } from './api.ts'
+import { imCaller, caller, usePoll, type ApiMessages, type Call, type SetupView, type StateView } from './api.ts'
 import type { Route } from './route.ts'
+import IM from './im/workbench.css?raw'
+import ADAPTIVE from './im/adaptive.css?raw'
 import STYLES from './client.css?raw'
 import { errorText, setupText, valueLabel, type T } from './text.ts'
 
 export interface PanelContext {
   t: T
   call: Call
+  im: ReturnType<typeof imCaller>
   navigate: (route: Route, replace?: boolean) => void
   back: () => void
   backLabel: string
@@ -96,12 +99,12 @@ export function PanelProvider({ t, interval = 5000, openSession = noSession, nav
     const timer = setTimeout(() => setRestarting(undefined), 30_000)
     return () => clearTimeout(timer)
   }, [restarting])
-  const context = useMemo(() => ({ t, call, navigate, back, backLabel, openSession, notify, restart }), [t, call, navigate, back, backLabel,
+  const context = useMemo(() => ({ t, call, im: imCaller(() => messages(copy.current)), navigate, back, backLabel, openSession, notify, restart }), [t, call, navigate, back, backLabel,
     openSession, notify, restart])
   const data = useMemo(() => ({ state, error, reload, setup: state?.setup, running: state?.load.running ?? 0, restarts }), [state, error,
     reload, restarts])
   return <Panel.Provider value={context}><PanelState.Provider value={data}>
-    <style>{STYLES}</style>
+    <style>{STYLES}{IM}{ADAPTIVE}</style>
     {children}
     {toast && <Toast key={toast.id} text={toast.text} onDone={() => setToast(undefined)} />}
   </PanelState.Provider></Panel.Provider>

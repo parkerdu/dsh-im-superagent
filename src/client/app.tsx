@@ -1,7 +1,8 @@
 /** Root panel shell: header with global search and glossary, top-level navigation tabs, and active route view. */
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { usePoll, type SearchView } from './api.ts'
-import { DingTalkPage, DINGTALK_POLL } from './dingtalk.tsx'
+import { ImWorkbench } from './im/im-workbench.tsx'
+import { MemoryCenterPage } from './memory/center.tsx'
 import { Button, Dot, Icon, Input, Modal, SegmentedTabs } from './controls.tsx'
 import type { DeploymentForm } from './deployment.tsx'
 import { EvalStatus } from './eval.tsx'
@@ -142,14 +143,15 @@ function Header({ masterId }: { masterId: string | undefined }) {
 function Pages({ route, openTab, deploymentForm }: { route: Route; openTab: (tab: Tab) => void; deploymentForm: DeploymentForm }) {
   const { t, call } = usePanel()
   const { state, error, reload } = usePanelData()
-  const chatting = route.page === 'dingtalk'
-  const pending = usePoll(() => call('GET dingtalk/pending'), [call], chatting ? DINGTALK_POLL : 5000).data?.count ?? 0
+  const chatting = route.page === 'im' || route.page === 'memory'
+  const pending = usePoll(() => call('GET dingtalk/pending'), [call], chatting ? 1800 : 5000).data?.count ?? 0
   // Keep the active tab scrolled into view on narrow screens when routes change via links.
   useEffect(() => { document.getElementById(`dt-tab-${route.page}`)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) }, [route.page])
   const waiting = error ? <p className="dt-error" role="alert">{error.message}</p> : <p className="dt-hint">{t('loading')}</p>
   const page = (() => {
     switch (route.page) {
-      case 'dingtalk': return <DingTalkPage />
+      case 'im': return <ImWorkbench channel={route.query.channel} pending={pending} />
+      case 'memory': return <MemoryCenterPage conversation={route.query?.conversation} />
       case 'overview': return <OverviewPage />
       case 'source': return <SourceStatus />
       case 'trigger': return route.id !== undefined ? <ThreadPage key={route.id} id={route.id} target={route.query?.trigger} />
@@ -167,7 +169,7 @@ function Pages({ route, openTab, deploymentForm }: { route: Route; openTab: (tab
       <Header masterId={state?.masterId} />
       {error && (state || chatting) && <p className="dt-error" role="status">{error.message}</p>}
       <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
-        items={TABS.map(value => ({ value, label: value === 'dingtalk' && pending ? t('ding.tabCount', { count: pending }) : t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
+        items={TABS.map(value => ({ value, label: value === 'im' && pending ? <>IM<span className="im-count">{pending}</span></> : t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
       <main id="dt-page" role="tabpanel" aria-labelledby={`dt-tab-${route.page}`} className={chatting ? 'dt-main dt-main--chat' : 'dt-main'}>{page}</main>
     </div>
   </div>
@@ -185,7 +187,7 @@ export function App({ t, openSession, deploymentForm }: AppProps) {
     stack: replace ? current.stack : [...current.stack, current.route].slice(-20) })), [move])
   const back = useCallback(() => move(current => ({ route: current.stack.at(-1) ?? HOME, stack: current.stack.slice(0, -1) })), [move])
   const openTab = useCallback((tab: Tab) => move(current => ({ stack: [], route: tab === 'settings'
-    ? settingsRoute(lastSettingsGroup(current)) : { page: tab, id: undefined } })), [move])
+    ? settingsRoute(lastSettingsGroup(current)) : tab === 'im' ? HOME : { page: tab, id: undefined } })), [move])
   return <PanelProvider t={t} openSession={openSession} navigate={navigate} back={back} backLabel={routeLabel(t, location.stack.at(-1) ?? HOME)}>
     <Pages route={location.route} openTab={openTab} deploymentForm={deploymentForm} />
   </PanelProvider>

@@ -7,8 +7,8 @@ import { SETUP_PROBLEMS } from '../setup.ts'
 import { HEALTH_TEXT } from '../sources/host.ts'
 
 const TEXT = {
-  'tab.dingtalk': ['钉钉消息', 'DingTalk'],
-  'ding.tabCount': ['钉钉消息 ({count})', 'DingTalk ({count})'],
+  'tab.im': ['IM', 'IM'],
+  'tab.memory': ['记忆', 'Memory'],
   'ding.tools': ['钉钉工具', 'DingTalk tools'],
   'ding.account': ['钉钉账号', 'DingTalk account'],
   'ding.lastEvent': ['最近收到消息 {time}', 'Last message received {time}'],
@@ -73,7 +73,7 @@ const TEXT = {
   ...draftLabels,
   'ding.staleOne': ['会话新增 1 条消息。', '1 new message in this conversation.'],
   'ding.staleCount': ['会话新增 {count} 条消息。', '{count} new messages in this conversation.'],
-  'ding.send': ['发送', 'Send'],
+  'ding.send': ['确认发送', 'Confirm send'],
   'ding.manualSend': ['发送', 'Send'],
   'ding.sendEdited': ['发送编辑后的消息', 'Send edited message'],
   'ding.edit': ['编辑', 'Edit'],

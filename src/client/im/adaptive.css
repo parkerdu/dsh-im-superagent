@@ -1,0 +1,121 @@
+/* Keep the shared DSH controls and their portals independent of workspace button defaults. */
+.dt-page--chat-workspace { container-name:workspace }
+.dt-page .im-count { display:inline-grid; place-items:center; margin-left:6px; padding-inline:5px; min-width:17px; height:17px; border-radius:999px; background:#ff5238; color:white; font:600 11px/1 system-ui; box-sizing:border-box }
+.dt-page .dt-search-results { z-index:30 }
+.im-app [hidden], .im-app .ding-back { display:none }
+.im-app .dt-list { margin:0; gap:0 }
+.im-app .dt-list-header h2 { margin:0; flex:1; font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.im-app .dt-list-header { flex-wrap:wrap }
+.im-app .dt-list-header .dt-list-seg { margin-left:auto }
+.im-app .dt-conv-av { display:inline-flex }
+.im-app .dt-conv .im-av { width:40px; height:40px; font-size:14px }
+.im-app .dt-account-anchor .im-av { width:28px; height:28px; font-size:11px; border-radius:7px }
+.im-app .dt-account-anchor small { color:var(--im-text-2); font-size:10px }
+.im-app .im-av-dot.warn { background:var(--im-warn) }
+.im-app :is(.dt-feed,.dt-right-body,.dt-list-scroll,.dt-groups-scroll) { overscroll-behavior:contain }
+.im-app :is(.dt-feed,.dt-right-body) > * { flex:none }
+.im-app .dt-chat { container:chat / inline-size; min-width:min(300px,100%) }
+.im-app .dt-columns { overflow-x:auto }
+.im-app .dt-right { max-width:100% }
+.im-app .dt-dir-txt { max-width:100% }
+.im-app .dt-dir-top { width:100%; overflow-wrap:anywhere }
+.im-app .dt-right-head { flex-wrap:wrap; min-height:54px; height:auto; padding-block:8px }
+.im-app .dt-right-head .dt-seg button { padding-inline:6px }
+.im-app .dt-set-card, .im-app .sa-rule, .im-app .im-popover { overflow-wrap:anywhere }
+.im-app .dt-set-card .dt-seg, .im-app .im-settings-tabs { display:flex; flex:none }
+.im-app .dt-set-card .dt-seg button, .im-app .im-settings-tabs button { flex:1; padding-inline:5px }
+.im-app .im-settings-tabs { margin:8px 12px 0 }
+.im-app .sk-st, .im-app .sa-rule-top .dt-switch { margin-left:auto }
+.im-app .sk-card .sk-name { flex:1 }
+.im-app .dt-set-card textarea, .im-app select { border:1px solid var(--im-border); border-radius:7px; padding:6px 8px; background:var(--im-bg); max-width:100% }
+.im-app .dt-set-card textarea { width:100%; resize:vertical }
+.im-app .dt-head-sep, .im-app .dt-chat-head { flex-shrink:0 }
+.im-app .dt-btn.dt-btn-primary { background:var(--im-accent); color:white; border-color:var(--im-accent) }
+.im-app .dt-btn.dt-btn-primary:hover:not(:disabled) { background:var(--im-accent-hover); border-color:transparent }
+.im-app .dt-btn.dt-btn-ghost { background:transparent; color:var(--im-text-2); border-color:transparent }
+.im-app .dt-btn { justify-content:center; flex:none }
+.im-app .dt-btn:disabled { opacity:.45; cursor:not-allowed }
+.im-app .ding-entry textarea { color:var(--im-text) }
+.im-app .ding-chat-menu { position:relative; flex:none }
+.im-app .ding-chat-menu summary { list-style:none; cursor:pointer; display:flex; align-items:center; color:var(--im-icon) }
+.im-app .ding-chat-menu summary::-webkit-details-marker { display:none }
+.im-app .ding-chat-menu > div { position:absolute; z-index:15; right:0; top:24px; padding:6px; border:1px solid var(--im-border); border-radius:10px; background:var(--im-bg); box-shadow:var(--im-shadow); display:grid; gap:4px }
+.im-app .ding-no-chat { flex:1; min-width:0; display:grid; place-content:center; justify-items:center; text-align:center; color:var(--im-muted) }
+.im-app .im-muted, .im-app .ding-empty, .im-app .dt-set-card small { color:var(--im-muted); font-size:12px }
+.im-app .ding-empty { text-align:center; padding:24px 8px }
+.im-app .ding-banner, .im-app .ding-compose-quote, .im-app .ding-composer > p { margin:0; padding:5px 12px; display:flex; align-items:center; gap:8px; font-size:12px; background:var(--im-warn-bg); color:var(--im-warn); overflow-wrap:anywhere; flex:none }
+.im-app .ding-compose-quote span { flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.im-app .ding-composer { margin:0; flex:none; max-height:80%; overflow:auto }
+.im-app .dt-compose-box textarea { min-height:16px; padding:0 }
+.im-app .dt-tool-left { min-width:0; overflow-x:auto; scrollbar-width:none }
+.im-app .dt-tbtn { flex:none }
+.im-app .dt-tool-right .dt-tbtn:first-child { color:var(--im-accent); font-weight:700; font-size:11px }
+.im-app .dt-bubble .dt-quote-bar { display:block; margin-bottom:6px }
+.im-app .ding-memory-link, .im-app .ding-reply { color:var(--im-accent); font-size:11.5px }
+.im-app .ding-reply { opacity:0 }
+.im-app .dt-msg:hover .ding-reply, .im-app .ding-reply:focus-visible { opacity:1 }
+.im-app [data-highlight=true] { box-shadow:0 0 0 2px var(--im-accent-border) }
+.im-app .ding-undo, .im-app .ding-latest { position:absolute; bottom:18px; left:50%; transform:translateX(-50%); z-index:15; background:var(--im-bg); box-shadow:var(--im-shadow); border-radius:10px; padding:6px 12px; white-space:nowrap }
+.im-app .dt-skill-pill { align-self:flex-start }
+.im-app .dt-status > :is(button,span) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.im-app .dt-status > button { flex:none }
+.im-app .dt-status-hint { min-width:0 }
+.im-app:has(.dragging) { user-select:none }
+.im-app .sa-page { min-width:0 }
+.im-app .sa-card { overflow:auto }
+.im-app .sa-md-editor { margin-top:10px }
+.im-app .sa-head h3, .im-app h3.sa-head { font-size:14px }
+.im-app .dt-seg { max-width:100%; overflow-x:auto }
+.im-app .dt-groups-head { padding-inline:6px; gap:3px }
+.im-app .dt-g-item { padding-inline:7px; text-overflow:ellipsis }
+.im-app .dt-g-count { padding-inline:4px }
+.im-app .dt-search-pill button { display:grid; place-items:center }
+.im-confirm { display:flex; gap:8px; align-items:center; background:light-dark(#fff1f0,#411e28); color:light-dark(#cf1322,#ff7875); padding:10px; border-radius:8px }
+.ding-entry { display:grid; gap:8px }
+@container chat (max-width: 620px) {
+  .im-app .dt-chat-head { padding-inline:10px; gap:6px }
+  .im-app .dt-icon-cluster .dt-icon-btn { width:24px }
+  .im-app .dt-icon-cluster > :is(:first-child,:nth-child(3)) { display:none }
+  .im-app .dt-block-btn span { display:none }
+  .im-app .dt-feed { padding-inline:12px }
+  .im-app .dt-draft { flex:1; min-width:0 }
+}
+@container chat (max-width: 470px) {
+  .im-app .dt-chat-head { flex-wrap:wrap; height:auto; padding-block:6px }
+  .im-app .dt-chat-right { order:3; width:100%; justify-content:space-between; gap:2px; overflow:auto }
+  .im-app .dt-head-sep { margin-inline:auto }
+  .im-app .dt-chat-title { min-width:50px }
+  .im-app .dt-composer-wrap { padding-inline:10px }
+  .im-app .dt-draft-av { display:none }
+  .im-app .dt-estop-pill, .im-app .dt-block-btn, .im-app .dt-auto-pill { padding-inline:6px; gap:3px }
+}
+@container workspace (max-width: 1100px) {
+  .im-app .dt-right { position:absolute; inset:0 0 0 auto; z-index:18; box-shadow:var(--im-shadow) }
+  .im-app [data-resizer=right] { position:absolute; inset:0 var(--right-width) 0 auto; z-index:19 }
+  .im-app .dt-status-hint { display:none }
+}
+@container workspace (max-width: 815px) {
+  .im-app .dt-groups, .im-app [data-resizer=groups], .im-app [data-resizer=list] { display:none }
+  .im-app .ding-back { display:inline-flex }
+  .im-app .dt-shell[data-chat=true] .dt-list, .im-app .dt-shell[data-chat=false] :is(.dt-chat,.ding-no-chat) { display:none }
+  .im-app .dt-shell[data-chat=false] .dt-list { width:100% !important }
+  .im-app .sa-notes-layout { grid-template-columns:1fr }
+  .im-app .sa-file-list { flex-direction:row; overflow:auto }
+  .im-app .sa-page { padding:10px }
+  .im-app .sa-rules-grid { grid-template-columns:1fr }
+}
+.im-app .dt-msg-col .ding-reply { align-self:flex-start }
+.im-app .dt-chat .dt-quote-bar { max-width:100% }
+.im-app .dt-draft, .im-app .dt-gate-box { overflow-wrap:anywhere }
+.im-app .dt-state-tag.blocked { white-space:normal }
+.im-app .dt-set-card .dt-seg button.active { opacity:1 }
+.im-app .dt-dir-group h4 { margin-top:8px }
+.im-app .dt-dir-item small { overflow-wrap:anywhere }
+.im-app .dt-set-card label { display:grid; gap:6px }
+.im-app .dt-groups-head strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.im-app .dt-estop-pill { justify-content:center }
+.im-app .im-settings-tabs, .im-app .sa-file-btn { white-space:nowrap }
+.im-app .sa-table { white-space:nowrap }
+.im-app .dt-search-pill input { color:var(--im-text) }
+.im-app .dt-search-pill input::placeholder { color:var(--im-muted) }
+.im-app .im-resizer-h::after { background:var(--im-line) }

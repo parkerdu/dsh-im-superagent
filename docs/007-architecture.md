@@ -404,7 +404,15 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/feishu-image.ts` | Reads a Feishu message's image as an attachment for the assessing Session |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Manager |
 | `src/client/ding-avatar.tsx` | Protected image loading and conversation avatar fallbacks |
-| `src/client/dingtalk.tsx` | Conversation browser, draft review controls and read-only memory inspector |
+| `src/client/dingtalk.tsx` | DingTalk groups, directory, selection and per-conversation unsent inputs |
+| `src/client/im/im-registry.ts`, `im-workbench.tsx` | IM channel rail, active workbench and Feishu source status |
+| `src/client/im/panes.tsx`, `glyph.tsx`, `shared.tsx` | Bounded drag and reset, icons and shared IM controls |
+| `src/client/im/composer.tsx`, `draft-card.tsx`, `unlock.tsx` | Manual and reviewed sends, editing, correction, approval and unlock |
+| `src/client/im/reply-directory.tsx`, `skills.tsx` | Reply anchors, local skill references and disclosure preview |
+| `src/client/im/workbench.css`, `adaptive.css` | Scoped IM and memory styles, theme and responsive layout |
+| `src/client/channels/dingtalk/chat.tsx`, `chat-actions.tsx` | Timeline, history paging, release confirmation and emergency stop |
+| `src/client/channels/dingtalk/policy.ts`, `settings.tsx` | Channel settings, collaboration mode, filtering and persona |
+| `src/client/memory/center.tsx`, `activity.tsx` | Scoped rules, notes, injection preview, snapshots, job status and retries |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
@@ -474,10 +482,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
+| `tests/im/workbench.spec.tsx` | IM switching, resizer events, reply jumps, policy controls, review rejection, local skills and memory history |
 | `tests/im/worktree.spec.ts` | Real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |
 | `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |
-| `tests/panel-dingtalk.spec.tsx` | DingTalk home, review and manual send actions, polling, and the inspector |
+| `tests/panel-dingtalk.spec.tsx` | IM home, review and manual send actions, polling, and the settings drawer |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |

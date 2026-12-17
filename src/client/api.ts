@@ -1,5 +1,6 @@
 /** Same-origin client and polling hook for the orchestrator management API. */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ImResponses } from '../app/im-http.ts'
 import type { Api, ApiRequest, ApiResponse } from '../app/api.ts'
 import { USER_ERRORS, type UserErrorCode } from '../core/errors.ts'
 import type { TicketStage } from '../core/stage.ts'
@@ -36,8 +37,8 @@ export function setDingTalkPanelProof(proof: string) { dingTalkPanelProof = proo
 async function api<T>(messages: ApiMessages, path: string, method: string, body?: unknown): Promise<T> {
   let response: Response
   const json = body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-  const proof: Record<string, string> = dingTalkPanelProof && path.startsWith('dingtalk/') && /\/(?:approval|send)$/.test(path)
-    ? { 'x-dingtalk-panel-proof': dingTalkPanelProof } : {}
+  const proof: Record<string, string> = dingTalkPanelProof && path.startsWith('im/') && /\/(?:approval|send|mode|auto-release)$/.test(path)
+    ? { 'x-im-panel-proof': dingTalkPanelProof } : {}
   try {
     response = await fetch(`/orchestrator/api/${path}`, { method, ...json, headers: { 'x-orchestrator-request': '1', ...json.headers, ...proof } })
   } catch {
@@ -114,7 +115,7 @@ export function caller(messages: () => ApiMessages): Call {
   return (route, ...[request]) => {
     const [method, pattern] = route.split(' ') as [string, string]
     const values = (request ?? {}) as Record<string, unknown> & { query?: Record<string, unknown>; body?: unknown }
-    const path = pattern.replace(/:(\w+)/g, (_match, name: string) => encodeURIComponent(String(values[name])))
+    const path = pattern.replace(/^dingtalk\//, 'im/dingtalk/').replace(/:(\w+)/g, (_match, name: string) => encodeURIComponent(String(values[name])))
     const query = Object.entries(values.query ?? {}).filter(([, value]) => value !== undefined && value !== '')
       .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`).join('&')
     return api(messages(), query ? `${path}?${query}` : path, method, values.body)
@@ -143,3 +144,15 @@ export type PromptsView = ApiResponse<'GET prompts'>
 export type PromptConfig = PromptsView['defaults']
 export type ThreadFacts = TicketRow['threads'][number]
 export type Actor = TriggerRow['actor']
+
+/** M1 routes use the same origin, error handling and proof as explicit sends. */
+export function imCaller(messages: () => ApiMessages) {
+  return <K extends keyof ImResponses>(route: K, request: {
+    id?: string; query?: { scope: string; kind?: 'dm' | 'group' }; body?: object
+  } = {}): Promise<ImResponses[K]> => {
+    const [method, pattern] = route.split(' ') as [string, string]
+    const path = pattern.replace(':channel', 'dingtalk').replace(':id', () => encodeURIComponent(request.id ?? ''))
+    const query = request.query ? '?' + new URLSearchParams(request.query) : ''
+    return api(messages(), path + query, method, request.body)
+  }
+}
