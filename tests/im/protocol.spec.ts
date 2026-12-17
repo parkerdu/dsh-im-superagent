@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { beforeAll, expect, it, vi } from 'vitest'
 import { Dws } from '../../src/channels/dingtalk/dws.ts'
 import { account, dm, fixture, group } from '../fixtures/dingtalk.ts'
 
@@ -54,12 +54,41 @@ else if (args.includes('+chat-messages')) {
 const denied = { server_error_code: 'CrossOrgPermissionDenied', retryable: false }
 const systemDenial = { ...denied, message: '接口暂不支持读取无组织归属的系统账号单聊' }
 const direct = { conversationId: dm.id, type: 'direct' }
-it.each([
+const service = { ...direct, peerType: 'service' }
+let historyCli: string
+beforeAll(() => {
+  const root = mkdtempSync(join(tmpdir(), 'im-history-cli-'))
+  historyCli = join(root, 'cli')
+  writeFileSync(historyCli, `#!/bin/sh
+case "$4" in
+  message) test "$5" = list-mentions || exit 2; echo '{"conversationMessagesList":[]}' ;;
+  +recent-conversations) IFS= read -r rows < conversations; printf '%s\\n' "$rows" ;;
+  +chat-messages) IFS= read -r error < stderr; printf '%s\\n' "$error" >&2; exit 1 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+  return () => rmSync(root, { recursive: true, force: true })
+})
+
+it.concurrent.each([
   { name: 'unflagged direct', target: dm, rows: [direct], stderr: { error: systemDenial }, skip: true },
-  { name: 'directory evidence alone', target: dm, rows: [direct], stderr: denied, skip: true },
+  { name: 'missing optional corpId', target: dm, rows: [direct], stderr: { error: denied }, skip: false },
+  { name: 'directory service marker', target: dm, rows: [service], stderr: denied, skip: true },
+  { name: 'generic tool wrapper', target: dm, rows: [], stderr: { error: { ...systemDenial, code: 'MCP_TOOL_ERROR' } }, skip: true },
   { name: 'message evidence alone', target: dm, rows: [], stderr: { error: systemDenial }, skip: true },
   { name: 'unknown affiliation', target: dm, rows: [], stderr: { error: denied }, skip: false },
   { name: 'organization member', target: dm, rows: [{ ...direct, corpId: 'corp' }], stderr: { error: denied }, skip: false },
+  { name: 'directory org overrides message', target: dm, rows: [{ ...direct, corpId: 'corp' }], stderr: { error: systemDenial }, skip: false },
+  { name: 'duplicate directory conflict', target: dm, rows: [{ ...direct, orgId: 'corp' }, service], stderr: { error: systemDenial }, skip: false },
+  { name: 'error org overrides message', target: dm, rows: [service], stderr: { error: { ...systemDenial, corpId: 'corp' } }, skip: false },
+  { name: 'nested org conflict', target: dm, rows: [service], stderr: { error: { ...systemDenial, details: { orgId: 'corp' } } }, skip: false },
+  { name: 'auth overrides nested code', target: dm, rows: [direct],
+    stderr: { error: { code: 'Unauthenticated', retryable: false, details: { server_error_code: denied.server_error_code, message: '无组织归属' } } }, skip: false },
+  { name: 'unknown wrapper', target: dm, rows: [service], stderr: { error: { ...systemDenial, code: 'Unknown' } }, skip: false },
+  ...[401, 408, 429, 503].map(status_code => ({ name: 'status_code ' + status_code, target: dm, rows: [service],
+    stderr: { error: { ...systemDenial, status_code } }, skip: false })),
+  { name: 'nested HTTP status', target: dm, rows: [service], stderr: { error: { ...systemDenial, details: { http_status: '429' } } }, skip: false },
+  { name: 'plain text', target: dm, rows: [service], stderr: 'CrossOrgPermissionDenied 无组织归属的系统账号单聊 retryable=false', skip: false },
   { name: 'group', target: group, rows: [], stderr: { error: systemDenial }, skip: false },
   { name: 'timeout', target: dm, rows: [direct], stderr: { error: { code: 'ETIMEDOUT', retryable: true } }, skip: false },
   { name: 'authentication', target: dm, rows: [direct], stderr: { error: { code: 'Unauthenticated', retryable: false } }, skip: false },
@@ -67,31 +96,27 @@ it.each([
   { name: 'server failure', target: dm, rows: [direct], stderr: { error: { ...systemDenial, details: { statusCode: 503 } } }, skip: false },
   { name: 'conflicting retry flags', target: dm, rows: [direct], stderr: { error: systemDenial, retryable: true }, skip: false },
   { name: 'retryable', target: dm, rows: [direct], stderr: { error: { ...systemDenial, retryable: true } }, skip: false },
-  { name: 'missing retry flag', target: dm, rows: [direct], stderr: { error: { code: denied.server_error_code } }, skip: false },
+  { name: 'missing retry flag', target: dm, rows: [service], stderr: { error: { code: denied.server_error_code } }, skip: false },
   { name: 'unknown code', target: dm, rows: [direct], stderr: { error: { ...systemDenial, server_error_code: 'Unknown' } }, skip: false },
 ])('classifies DWS history stderr for $name', async ({ target, rows, stderr, skip }) => {
   const root = mkdtempSync(join(tmpdir(), 'im-stderr-'))
-  const cli = join(root, 'cli')
   const lifetime = new AbortController()
-  writeFileSync(cli, `#!/bin/sh
-case "$4" in
-  message) test "$5" = list-mentions || exit 2; echo '{"conversationMessagesList":[]}' ;;
-  +recent-conversations) echo '${JSON.stringify({ conversations: rows })}' ;;
-  +chat-messages) echo '${JSON.stringify(stderr)}' >&2; exit 1 ;;
-  *) exit 2 ;;
-esac
-`, { mode: 0o700 })
-  const client = new Dws(cli, root, lifetime.signal)
+  writeFileSync(join(root, 'conversations'), JSON.stringify({ conversations: rows }) + '\n')
+  writeFileSync(join(root, 'stderr'), (typeof stderr === 'string' ? stderr : JSON.stringify(stderr)) + '\n')
+  const client = new Dws(historyCli, root, lifetime.signal)
   const f = await fixture(undefined, mock => {
     mock.catchUp.mockImplementation((account, _, ...args) => client.catchUp(account, [{ ...target, threads: [] }], ...args))
     Object.assign(mock, { historySkipped: client.historySkipped })
   }, false)
   try {
-    await vi.waitFor(() => {
+    const status = await vi.waitFor(() => {
       const status = f.service.status()
-      expect(status.historyIncomplete).toBe(!skip)
-      expect(status.reason).toBe(skip ? undefined : 'catchup_failed')
-      expect(status.historySkipped).toEqual(skip ? [{ conversation: dm.id, reason: denied.server_error_code }] : undefined)
+      if (status.historyIncomplete !== false && status.reason !== 'catchup_failed') throw new Error('Waiting for catch-up')
+      return status
     }, { interval: 10, timeout: 2500 })
+    expect(status.historyIncomplete).toBe(!skip)
+    expect(status.reason).toBe(skip ? undefined : 'catchup_failed')
+    expect(status.historySkipped).toEqual(skip ? [{ conversation: dm.id, reason: denied.server_error_code }] : undefined)
+    expect(client.historySkipped).toEqual(status.historySkipped ?? [])
   } finally { lifetime.abort(); await f.close(); rmSync(root, { recursive: true, force: true }) }
 })

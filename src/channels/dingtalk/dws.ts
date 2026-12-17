@@ -164,7 +164,8 @@ export class Dws implements Connection {
     // The CLI excludes the upper boundary. Keep the local window inclusive at millisecond precision.
     const end = iso(until + 1)
     const route = new Map(targets.map(target => [target.id, target]))
-    const unaffiliated = new Map<string, boolean>()
+    const hasOrg = new Set<string>()
+    const systemPeers = new Set<string>()
     const mentions = new Map<string, Set<string>>()
     const admitted = (value: unknown, target: HistoryTarget, threadId?: string) => {
       const row = record(value)
@@ -205,9 +206,11 @@ export class Dws implements Connection {
       for (const value of list(result.conversations)) {
         const row = record(value)
         const id = str(row.conversationId, row.openConversationId)
-        if (!id || row.type !== 'direct') continue
-        // A missing directory row proves nothing. Conflicting rows retain the organization evidence.
-        unaffiliated.set(id, unaffiliated.get(id) !== false && !hasOrganization(row))
+        if (!id) continue
+        // Organization evidence on any row vetoes even an explicit system-account denial.
+        if (hasOrganization(row)) hasOrg.add(id)
+        if (row.type !== 'direct') continue
+        if (systemAccount(row)) systemPeers.add(id)
         if (route.has(id)) continue
         route.set(id, { id, kind: 'dm', title: str(row.name, id), peerId: str(row.peerOpenDingTalkId, row.openDingTalkId) || undefined, threads: [] })
       }
@@ -233,7 +236,8 @@ export class Dws implements Connection {
         }
         if (history.complete === false || history.hasMore === true || list(history.failures).length) throw new Error('dws history incomplete')
       } catch (error) {
-        if (target.kind === 'dm' && error instanceof HistoryDenied && (error.system || unaffiliated.get(target.id)) && !signal.aborted) {
+        if (target.kind === 'dm' && error instanceof HistoryDenied && !hasOrg.has(target.id) &&
+          (error.system || systemPeers.has(target.id)) && !signal.aborted) {
           this.historySkipped.push({ conversation: target.id, reason: 'CrossOrgPermissionDenied' })
         } else failures.push(error)
       }
@@ -382,28 +386,33 @@ class HistoryDenied extends Error {
   constructor(readonly system: boolean) { super('History unavailable') }
 }
 function hasOrganization(row: Record<string, unknown>) {
-  const peer = record(row.peer)
-  return [row.peerCorpId, row.peerOrgId, row.corpId, row.orgId, row.org, row.orgName, row.corpName,
-    peer.corpId, peer.orgId, peer.org, peer.orgName, peer.corpName].some(value => value != null && value !== '')
+  return [row, record(row.peer)].some(source => Object.entries(source).some(([key, value]) =>
+    /^(?:peer_?)?(?:corp|org|organization)(?:_?(?:id|name))?$/i.test(key) && value != null && value !== ''))
+}
+function systemAccount(row: Record<string, unknown>) {
+  const type = str(row.senderType, row.peerType, row.accountType, record(row.peer).type).toLowerCase()
+  return row.isSystem === true || row.isSystemAccount === true || ['system', 'service', 'service_account'].includes(type)
 }
 function unaffiliatedSystem(row: Record<string, unknown>) {
-  if (/无组织归属|系统账号单聊/.test(str(row.message))) return true
-  const type = str(row.senderType, row.peerType, row.accountType, record(row.peer).type).toLowerCase()
-  const system = row.isSystem === true || row.isSystemAccount === true || ['system','service','service_account'].includes(type)
-  return system && !hasOrganization(row)
+  if (hasOrganization(row)) return false
+  return systemAccount(row) || /无组织归属|系统账号单聊/.test(str(row.message))
 }
 function historyDenial(value: unknown) {
   const envelope = record(value)
   const error = record(envelope.error ?? value)
   const details = record(error.details)
-  const code = error.server_error_code ?? envelope.server_error_code ?? details.server_error_code ??
-    error.code ?? error.errorCode ?? details.code ?? details.errorCode
-  if (code !== 'CrossOrgPermissionDenied') return
   const layers = [envelope, error, details]
-  if (!layers.some(row => row.retryable === false)) return
+  if (layers.some(hasOrganization) || !layers.some(row => row.retryable === false)) return
+  let matched = false
   for (const row of layers) {
     if (row.retryable !== undefined && row.retryable !== false) return
-    if ([row.status, row.statusCode].some(value => Number(value) >= 500 || [401, 408, 429].includes(Number(value)))) return
+    const statuses = [row.status, row.statusCode, row.status_code, row.http_status]
+    if (statuses.some(value => Number(value) >= 500 || [401, 408, 429].includes(Number(value)))) return
+    // MCP_TOOL_ERROR wraps a server code. No specific failure may be masked by another layer.
+    for (const code of [row.server_error_code, row.code, row.errorCode]) {
+      if (code === 'CrossOrgPermissionDenied') matched = true
+      else if (code !== undefined && code !== 'MCP_TOOL_ERROR') return
+    }
   }
-  return new HistoryDenied(unaffiliatedSystem(error) || unaffiliatedSystem(details))
+  if (matched) return new HistoryDenied(unaffiliatedSystem(error) || unaffiliatedSystem(details))
 }
