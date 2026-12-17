@@ -9,7 +9,7 @@
 | 方法与路径 | 输入或行为 |
 | --- | --- |
 | GET im/status | channels、mode、activeReleases、brain、steward。渠道包含补采完整性和跳过明细 |
-| POST im/mode | mode 取 normal 或 drill。进入演练清空放行并拒绝外发和建群 |
+| POST im/mode | mode 取 normal 或 drill。进入演练清空放行并拒绝外发和建群。切回 normal 需有效解锁会话和 proof，否则返回 403 |
 | POST im/emergency-stop | 立即清空全部放行并返回 revoked。已提交给平台的消息无法撤回 |
 | GET / PATCH C/settings | 读取放行、屏蔽与过滤状态，可修改 filterEnterpriseBots 和 filterServiceAccounts |
 | POST C/conversations/:id/auto-release | profile、enabled。开启另需解锁与 confirmed=true，仅对开启后的实时新稿生效 |
@@ -21,7 +21,11 @@
 | POST C/groups/:id/create | 消费 grant，建群成功后持久化 openConversationId 再发开场白 |
 | GET C/groups/pending / POST C/groups/:id/resume | 仅 opening 可在解锁后续发。creating 或 delivery_unknown 需人工对账 |
 
-生成和投递均校验原消息、来源 URL、禁用内联图片和策略。未通过的草稿进入 blocked_for_review。DWS 普通发送遇到 Markdown 链接走富文本。当前 DWS 的个人原生引用回复只支持纯文本，保留引用，不自动改成无引用发送。
+拟稿后、面板审批与草稿投递均按当前账号合并 shared、渠道默认和会话三个作用域的启用规则，仅匹配本次消息类别。审稿默认时限 1,500 毫秒。规则不通过、审稿超时或异常分别记录 rule_violation、policy_timeout、policy_unavailable。草稿进入 blocked_for_review，审批或发送请求返回 409。无效、过期或已消费的授权不能改写草稿。最终投递前再次检查放行、会话、原消息、URL、内联图片与当前规则。
+
+可执行 checks 包括行数和字数上限（如 `3行`、`80字`）、同单位时长上限、`require:词语`、`forbid:词语`、文字超链接校验、禁裸长链接、禁内联图片、群内简洁校验、显式@锚点、行动项必填和时间节点明确。自动标签按规矩中的引号、链接限定和消息来源校验。未识别的显式检查项阻止投递。确定性文本检查无法证明自然语言陈述真实。
+
+DWS 普通发送遇到 Markdown 链接走富文本。当前 DWS 的个人原生引用回复只支持纯文本，保留引用，不自动改成无引用发送。
 
 ## 技能
 

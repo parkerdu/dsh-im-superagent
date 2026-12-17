@@ -8,14 +8,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { registerHttp, type HttpHost } from '../../src/app/http.ts'
 import { DingTalk } from '../../src/dingtalk/service.ts'
 import { openArchive } from '../../src/im-core/archive-store.ts'
-import { OutboundGate } from '../../src/im-core/outbound-gate.ts'
+import { setTimeout as delay } from 'node:timers/promises'
 import { account, approvalDigest, dm, event, fixture, historical, panelSecret, testPanel } from '../fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void> | void)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
 const profile = account.profile
-async function http(generate?: Parameters<typeof fixture>[0]) {
-  const f = await fixture(generate)
+async function http(generate?: Parameters<typeof fixture>[0], reviewTimeoutMs?: number) {
+  const f = await fixture(generate, undefined, true, reviewTimeoutMs)
   cleanup.push(f.close)
   const path = join(f.dir, 'skill')
   let handle!: (req: IncomingMessage, res: ServerResponse) => Promise<void>
@@ -61,7 +61,10 @@ it('gates real HTTP, rechecks changed content, and admits only new live drafts u
   const approval = channel + 'drafts/' + previous.id + '/approval'
   const input = { profile, revision: previous.revision }
   const { grant } = await f.post(approval, input)
-  await f.post(approval.replace('approval','send'), { ...input, grant, text: '[made up](https://untrusted.test)' }, 409)
+  const text = '[made up](https://untrusted.test)'
+  await f.post(approval.replace('approval','send'), { ...input, grant, text }, 403)
+  expect(f.draft()).toEqual(previous)
+  await f.post(approval, { ...input, text }, 409)
   expect(f.draft().state).toBe('blocked_for_review')
   f.service.ingest(account, historical('backfill', f.time() - 1000))
   await f.service.idle()
@@ -88,8 +91,6 @@ it('gates real HTTP, rechecks changed content, and admits only new live drafts u
   await f.post(release, allow, 409)
   expect(f.dws.send).toHaveBeenCalledTimes(1)
   expect(f.store.db.prepare('SELECT count(*) AS n FROM dt_send').get()?.n).toBe(1)
-  const gate = new OutboundGate(() => 'normal', Date.now, undefined, () => true, 0)
-  expect(gate.verifyContent('ok', [])).toEqual({ ok: false, issues: ['policy_unavailable'] })
 })
 
 it('keeps the local skill reference writable only as metadata and discloses the body on request', async () => {
@@ -242,4 +243,114 @@ it('protects versioned memory routes and separates the same conversation across 
   await vi.waitFor(() => expect(f.service.status().account?.profile).toBe('other:operator'), { interval: 5 })
   expect((await preview()).notes).toBe('')
   await f.post('memory/rollback', { ...rollback, baseRevision: 0 }, 409)
+})
+
+it('permits an immediate stop and drill but requires the current unlocked panel to resume', async () => {
+  const f = await http()
+  expect(await f.post('im/mode', { mode: 'drill' })).toEqual({ mode: 'drill' })
+  await f.post('im/emergency-stop', {})
+  await f.post('im/mode', { mode: 'normal' }, 403)
+  expect((await f.request('GET', 'im/status')).mode).toBe('drill')
+  await f.post(unlock, { secret: panelSecret })
+  expect(await f.post('im/mode', { mode: 'normal' })).toEqual({ mode: 'normal' })
+  f.advance(8 * 3600_000)
+  await f.post('im/mode', { mode: 'drill' })
+  await f.post('im/mode', { mode: 'normal' }, 403)
+  expect((await f.request('GET', 'im/status')).mode).toBe('drill')
+})
+
+it('rechecks committed rules after approval, consuming only a matching grant before recording a refusal', async () => {
+  const f = await http()
+  await f.post(unlock, { secret: panelSecret })
+  const scope = 'conv:' + dm.id
+  const rule = await f.post('memory/rules', { scope, baseRevision: 0, text: '不得超过 3 字', enabled: false })
+  await f.post('memory/rules', { scope: 'shared', baseRevision: 0, category: 'group', text: '最多 1 字' })
+  f.ingest('review')
+  await f.service.idle()
+  const before = f.draft()
+  expect(before.state).toBe('pending_review')
+  const path = channel + 'drafts/' + before.id
+  const input = { profile, revision: before.revision }
+  const expired = await f.post(path + '/approval', input)
+  f.advance(30_001)
+  const valid = await f.post(path + '/approval', input)
+  await f.request('PATCH', 'memory/rules/' + rule.rule.id, { scope, baseRevision: 1, enabled: true })
+  for (const auth of [expired, { grant: 'invalid' }, {}]) {
+    await f.post(path + '/send', { ...input, ...auth }, 403)
+    expect(f.draft()).toEqual(before)
+  }
+  expect(await f.post(path + '/send', { ...input, ...valid }, 409)).toMatchObject({ error: 'blocked_for_review' })
+  const blocked = f.draft()
+  expect(blocked).toMatchObject({ state: 'blocked_for_review', gateIssues: ['rule_violation'] })
+  await f.post(path + '/send', { ...input, ...valid }, 403)
+  expect(f.draft()).toEqual(blocked)
+  await f.post(path + '/approval', input, 409)
+  f.advance(1)
+  f.ingest('new')
+  await f.service.idle()
+  expect(f.draft()).toMatchObject({ replyTo: 'new', state: 'blocked_for_review', gateIssues: ['rule_violation'] })
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(f.store.db.prepare('SELECT count(*) AS n FROM dt_send').get()?.n).toBe(0)
+})
+
+it('fails closed over HTTP on an overdue or rejected policy read and ignores late success', async () => {
+  const f = await http(undefined, 40)
+  await f.post(unlock, { secret: panelSecret })
+  await f.post('memory/rules', { scope: 'shared', baseRevision: 0, text: '回复不超过 100 字' })
+  f.ingest('slow')
+  await f.service.idle()
+  const { id, revision } = f.draft()
+  const path = channel + 'drafts/' + id
+  const input = { profile, revision }
+  const original = f.service.memories.listRules.bind(f.service.memories)
+  const read = vi.spyOn(f.service.memories, 'listRules')
+  const approved = await f.post(path + '/approval', input)
+  let finished = false
+  read.mockImplementationOnce(async (...args) => {
+    const rules = await original(...args)
+    await delay(180)
+    finished = true
+    return rules
+  })
+  const start = performance.now()
+  const response = await f.post(path + '/send', { ...input, ...approved }, 409)
+  expect(performance.now() - start).toBeGreaterThanOrEqual(35)
+  expect(finished).toBe(false)
+  expect(response).toMatchObject({ error: 'blocked_for_review' })
+  expect(f.draft()).toMatchObject({ state: 'blocked_for_review', gateIssues: ['policy_timeout'] })
+  await vi.waitFor(() => expect(finished).toBe(true), { interval: 10 })
+  const retry = await f.post(path + '/approval', input)
+  read.mockRejectedValueOnce(new Error('rule storage unavailable'))
+  await f.post(path + '/send', { ...input, ...retry }, 409)
+  expect(f.draft()).toMatchObject({ state: 'blocked_for_review', gateIssues: ['policy_unavailable'] })
+  expect(f.dws.send).not.toHaveBeenCalled()
+  expect(f.store.db.prepare('SELECT count(*) AS n FROM dt_send').get()?.n).toBe(0)
+})
+
+it('revokes an automatic send while its final rule read is in flight', async () => {
+  const f = await http()
+  f.ingest('prior')
+  await f.service.idle()
+  await f.post(unlock, { secret: panelSecret })
+  await f.post(release, { profile, enabled: true, confirmed: true })
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  cleanup.push(() => resume.resolve())
+  const original = f.service.memories.listRules.bind(f.service.memories)
+  let reviews = 0
+  vi.spyOn(f.service.memories, 'listRules').mockImplementation(async (scope, account) => {
+    const rules = await original(scope, account)
+    if (scope === 'shared' && ++reviews === 2) {
+      started.resolve()
+      await resume.promise
+    }
+    return rules
+  })
+  f.advance(1)
+  f.ingest('in-flight')
+  await started.promise
+  expect(await f.post('im/emergency-stop', {})).toEqual({ revoked: 1 })
+  resume.resolve()
+  await f.service.idle()
+  expect(f.draft()).toMatchObject({ replyTo: 'in-flight', state: 'pending_review' })
+  expect(f.dws.send).not.toHaveBeenCalled()
 })

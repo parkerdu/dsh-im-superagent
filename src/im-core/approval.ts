@@ -44,9 +44,13 @@ export class PanelApproval {
     return { grant }
   }
 
-  consume(session: string, token: string | undefined, binding: string) {
+  validate(session: string, token: string | undefined, binding: string) {
     const key = token && sha256(token), grant = key && this.#grants.get(key)
     if (!key || !grant || grant.session !== session || grant.expiry <= this.now() || grant.binding !== binding) throw new ImError(403, 'approval_invalid')
-    this.#grants.delete(key)
+    return key
+  }
+
+  consume(session: string, token: string | undefined, binding: string) {
+    this.#grants.delete(this.validate(session, token, binding))
   }
 }

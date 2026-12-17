@@ -38,8 +38,8 @@ export class MemoryCenter {
   retryProjection(...args: Parameters<Memory['retryProjection']>) { return this.ledger.retryProjection(...args) }
   apply(id: string, input: MemoryInput, signal: AbortSignal) { return this.ledger.apply(id, input, signal) }
 
-  state(scope: string) { return this.ledger.workspace(this.key(scope)) }
-  async listRules(scope: string) { return this.state(scope).rules }
+  state(scope: string, account = this.account) { return this.ledger.workspace(this.key(scope, account)) }
+  async listRules(scope: string, account = this.account) { return this.state(scope, account).rules }
   async listSnapshots(scope: string) { return this.ledger.history(this.key(scope)).map(item => ({ ...item, scope })) }
   rollback(scope: string, id: string, baseRevision: number) {
     const key = this.key(scope)

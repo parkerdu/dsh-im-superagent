@@ -49,3 +49,17 @@ it('preserves checks and foreign bytes, serializes conflicting writes and rolls 
     expect(second.state(scope).revision).toBe(6)
   } finally { center.close(); second.close(); rmSync(root, { recursive: true, force: true }) }
 })
+
+it('redacts complete macOS paths containing spaces in both the preview layers and model XML', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-preview-'))
+  const center = new MemoryCenter(root, async () => ({}), 'example')
+  try {
+    const path = '/Users/fixture/Library/Application Support/orca/Private Folder/sensitive-name.md'
+    await center.note('shared', 0, 'style.md', '文件位于 ' + path + '。\nhttps://docs.example.test/home/help')
+    await center.rule('example:default', 0, { text: '查看 "' + path + '" 后回答' })
+    const view = await center.previewInjection('conv:example')
+    expect(view.notes).toBe('文件位于 [path]。\nhttps://docs.example.test/home/help')
+    expect(view.activeRules).toBe('查看 "[path]" 后回答')
+    expect(view.xml).not.toMatch(/fixture|Support|orca|Folder|sensitive-name/)
+  } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
+})

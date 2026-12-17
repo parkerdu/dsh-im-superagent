@@ -32,7 +32,11 @@ export function imRoutes(host: HttpHost) {
       mode: service().releases.mode(), activeReleases: service().releases.list().length,
       brain: service().brain.health(), steward: memory().steward(),
     }),
-    'POST im/mode': async ({ body }) => service().releases.setMode(z.object({ mode: z.enum(['normal','drill']) }).parse(await body()).mode),
+    'POST im/mode': async ({ body, panel }) => {
+      const { mode } = z.object({ mode: z.enum(['normal','drill']) }).strict().parse(await body())
+      if (mode === 'normal') service().checkPanel(panel())
+      return service().releases.setMode(mode)
+    },
     'POST im/emergency-stop': () => service().releases.stop(),
     'GET im/:channel/settings': () => ({ mode: service().releases.mode(), releases: service().releases.list(), blocked: service().blocked(), ...service().filters() }),
     'PATCH im/:channel/settings': async ({ body }) => {

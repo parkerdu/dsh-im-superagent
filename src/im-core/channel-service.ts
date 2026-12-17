@@ -23,13 +23,13 @@ export class ChannelService {
   constructor(db: DatabaseSync, atomic: <T>(work: () => T) => T, adapter: ChannelAdapter | undefined,
     identity: IdentityResolver, readonly brain: BrainPort, readonly memories: BrainMemoryPort,
     now: () => number, reconnectMs: number, report: (error: unknown) => void, selectedProfile?: string,
-    expected?: boolean, digest?: string, catchupRetryMs = 10_000, modelJobs = true) {
+    expected?: boolean, digest?: string, catchupRetryMs = 10_000, modelJobs = true, reviewTimeoutMs?: number) {
     this.store = new ArchiveStore(db, atomic, adapter, identity, now, report, selectedProfile, expected)
     memories.bindAccount(this.store.profile())
     this.previews = new PreviewScheduler(this.store)
     this.streams = new StreamSupervisor(this.store, this.previews, this.ingest.bind(this),
       profile => memories.bindAccount(profile), reconnectMs, catchupRetryMs)
-    this.review = new ReviewService(this.store, () => this.jobs.kick(), digest)
+    this.review = new ReviewService(this.store, memories, () => this.jobs.kick(), digest, reviewTimeoutMs)
     this.groups = new GroupCreateFSM(this.store, this.review)
     this.jobs = new DraftQueue(this.store, brain, memories, modelJobs, this.review)
     this.pending = this.store.pending.bind(this.store)
@@ -69,6 +69,7 @@ export class ChannelService {
   readonly checkPanel
   readonly unlockPanel
   readonly approve
+  approveDraft(...args: Parameters<ReviewService['approveDraft']>) { return this.review.approveDraft(...args) }
   send(...args: Parameters<ReviewService['deliverDraft']>) { return this.review.deliverDraft(...args) }
   readonly manual
   readonly correct

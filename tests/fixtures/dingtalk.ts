@@ -53,7 +53,7 @@ export class MockDws implements Connection {
 }
 
 export async function fixture(generate: Generate = async task => task === 'draft' ? { text: 'Initial review text' } : { entries: [] },
-  configure?: (mock: MockDws, advance: (value: number) => void) => void, wait = true) {
+  configure?: (mock: MockDws, advance: (value: number) => void) => void, wait = true, reviewTimeoutMs?: number) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-dingtalk-test-'))
   const db = join(dir, 'orchestrator.sqlite')
   const memory = join(dir, 'memory')
@@ -63,7 +63,7 @@ export async function fixture(generate: Generate = async task => task === 'draft
   const time = () => now
   const advance = (value: number) => { now += value }
   configure?.(dws, advance)
-  const service = new DingTalk(store.db, action => store.atomic(action), dws, generate, memory, time, 20, undefined, undefined, true, approvalDigest, 50)
+  const service = new DingTalk(store.db, action => store.atomic(action), dws, generate, memory, time, 20, undefined, undefined, true, approvalDigest, 50, true, reviewTimeoutMs)
   const auth = testPanel(service)
   const send = (id: string, input: SendInput) => service.send(id, input, auth, service.approve(id, 'draft', input, auth).grant)
   const manual = (id: string, input: ManualInput) => service.manual(id, input, auth, service.approve(id, 'manual', input, auth).grant)

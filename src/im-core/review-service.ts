@@ -1,9 +1,11 @@
+import type { BrainMemoryPort } from '../brain/memory-port.ts'
+import type { ReviewScope } from './review-policy.ts'
 import { ArchiveStore, conflict, hash, type SendRow, type DraftRow } from './archive-store.ts'
 import { ImError } from './errors.ts'
 import type { Account, Draft } from './types.ts'
 import { z } from 'zod'
 import { normalizeOutbound } from './text.ts'
-import { OutboundGate, sourceUrls } from './outbound-gate.ts'
+import { OutboundGate, sourceUrls, type GateDecision } from './outbound-gate.ts'
 import { AutoRelease } from './auto-release.ts'
 import { sha256, type PanelProof } from './approval.ts'
 import type { Delivery } from './adapter.ts'
@@ -17,8 +19,9 @@ const feedbackSchema = inputText.refine(value => !!value.trim())
 export class ReviewService {
   readonly gate: OutboundGate
   readonly releases: AutoRelease
-  constructor(private readonly store: ArchiveStore, private readonly kick: () => void, digest?: string) {
-    this.gate = new OutboundGate(() => this.releases.mode(), store.now, digest)
+  constructor(private readonly store: ArchiveStore, memory: BrainMemoryPort, private readonly kick: () => void,
+    digest?: string, timeoutMs?: number) {
+    this.gate = new OutboundGate(() => this.releases.mode(), memory, store.now, digest, timeoutMs)
     this.releases = new AutoRelease(store, this.gate)
   }
   private readonly sends = new Set<Promise<SendResult>>()
@@ -30,8 +33,31 @@ export class ReviewService {
   approve(id: string, action: 'draft' | 'manual', input: SendInput | ManualInput, auth: PanelProof) {
     const session = this.gate.approval.session(auth)
     const account = this.store.readyAccount(input.profile)
-    return this.gate.issueGrant(session, action === 'draft'
-      ? this.draftSend(account, id, input as SendInput).binding : this.manualSend(account, id, input as ManualInput).binding)
+    if (action === 'manual') return this.gate.issueGrant(session, this.manualSend(account, id, input as ManualInput).binding)
+    return this.issueDraft(account, session, this.draftSend(account, id, input as SendInput))
+  }
+
+  private issueDraft(account: Account, session: string, candidate: ReturnType<ReviewService['draftSend']>, review?: GateDecision) {
+    const { draft, text, binding } = candidate
+    if (this.reviewing.has(draft.id)) throw conflict()
+    const check = review && !review.ok ? review : this.inspect(account.profile, draft, text)
+    if (!check.ok) {
+      this.store.put({ ...draft, state: 'blocked_for_review', gateIssues: check.issues })
+      throw new ImError(409, 'blocked_for_review')
+    }
+    return this.gate.issueGrant(session, binding)
+  }
+
+  async approveDraft(id: string, input: SendInput, auth: PanelProof) {
+    this.checkPanel(auth)
+    const before = this.draftSend(this.store.readyAccount(input.profile), id, input)
+    const review = await this.reviewDraft(input.profile, before.draft, before.text)
+    this.store.lifetime.signal.throwIfAborted()
+    const session = this.gate.approval.session(auth)
+    const account = this.store.readyAccount(input.profile)
+    const current = this.draftSend(account, id, input)
+    if (before.binding !== current.binding) throw conflict()
+    return this.issueDraft(account, session, current, review)
   }
 
   private outboundReference(profile: string, id: string, replyTo?: string | null) {
@@ -42,11 +68,22 @@ export class ReviewService {
     if (replyTo != null) throw new ImError(409, 'blocked_for_review')
   }
 
+  private scope(profile: string, conversation: string, replyTo?: string): ReviewScope {
+    const source = replyTo ? this.store.message(profile, replyTo) : undefined
+    const group = this.store.conversation(profile, conversation).kind === 'group'
+    return { profile, conversation, category: group ? 'group' : replyTo ? 'dm-reply' : 'proactive-dm',
+      sender: source?.sender, senderId: source?.senderId }
+  }
+
+  async reviewDraft(profile: string, draft: Draft, text: string) {
+    return this.gate.review(text, this.scope(profile, draft.conversation, draft.replyTo))
+  }
+
   inspect(profile: string, draft: Draft, text: string) {
     const source = this.store.message(profile, draft.replyTo ?? '')
     const anchored = !!source && !source.own && source.conversation === draft.conversation &&
       hash(profile, source.id) === draft.id && !this.store.blocked(profile, draft.conversation)
-    return this.gate.verifyContent(text, sourceUrls(source?.text ?? ''), anchored)
+    return this.gate.verifyContent(text, sourceUrls(source?.text ?? ''), this.scope(profile, draft.conversation, draft.replyTo), anchored)
   }
 
   private draftSend(account: Account, id: string, input: SendInput) {
@@ -56,11 +93,6 @@ export class ReviewService {
     const source = this.store.message(account.profile, draft.replyTo ?? '')
     if (!source && !draft.replyTo) this.outboundReference(account.profile, draft.conversation)
     const text = textSchema.parse(input.text ?? draft.submittedText ?? draft.text)
-    const decision = this.inspect(account.profile, draft, text)
-    if (!decision.ok) {
-      this.store.put({ ...draft, state: 'blocked_for_review', gateIssues: decision.issues })
-      throw new ImError(409, 'blocked_for_review')
-    }
     const replyTo = source?.id ?? null
     const staleNewMsgCount = this.store.newer(account.profile, draft.conversation, stored.cutoff, source?.at)
     const incomplete = !!this.store.statusValue.historyIncomplete || this.store.statusValue.reason === 'catchup_failed'
@@ -77,22 +109,22 @@ export class ReviewService {
     const text = textSchema.parse(input.text)
     const evidence = source ? sourceUrls(source.text)
       : this.store.context(account.profile, id).filter(item => !item.own).flatMap(item => sourceUrls(item.text))
-    if (!this.gate.verifyContent(text, evidence, !this.store.blocked(account.profile, id)).ok)
+    if (!this.gate.verifyContent(text, evidence, this.scope(account.profile, id, source?.id), !this.store.blocked(account.profile, id)).ok)
       throw new ImError(409, 'blocked_for_review')
     const peer = replyTo ? null : this.store.conversation(account.profile, id).peerId
     const binding = JSON.stringify(['manual', account.profile, id, peer, replyTo, sha256(text), input.clientMsgId])
     return { text, replyTo, binding }
   }
 
-  releaseNew(profile: string, draft: Draft) {
-    const session = this.releases.take(profile, draft.conversation, draft.id)
-    if (!session || draft.revision !== 1 || draft.state !== 'pending_review' || draft.jobId) return
+  async releaseNew(profile: string, draft: Draft) {
+    const release = this.releases.take(profile, draft.conversation, draft.id)
+    if (!release || draft.revision !== 1 || draft.state !== 'pending_review' || draft.jobId) return
     const input = { profile, revision: draft.revision }
     try {
       const account = this.store.readyAccount(profile)
       const { binding } = this.draftSend(account, draft.id, input)
-      const { grant } = this.gate.issueGrant(session, binding)
-      return this.submitDraft(draft.id, input, session, grant, true)
+      const { grant } = this.gate.issueGrant(release.session, binding)
+      return await this.submitDraft(draft.id, input, release.session, grant, release.active)
     } catch {
       // Connection, session, stale or policy failure leaves the draft for manual review.
       return
@@ -102,17 +134,37 @@ export class ReviewService {
   deliverDraft(id: string, input: SendInput, auth: PanelProof, grant?: string) {
     return this.submitDraft(id, input, this.gate.approval.session(auth), grant)
   }
-  private submitDraft(id: string, input: SendInput, session: string, grant?: string, autoReleased = false) {
+  private readonly reviewing = new Set<string>()
+  private submitDraft(id: string, input: SendInput, session: string, grant?: string, releaseActive?: () => boolean) {
     const account = this.store.readyAccount(input.profile)
-    const { draft, staleNewMsgCount, text, replyTo, binding } = this.draftSend(account, id, input)
-    const row = this.store.atomic(() => {
-      this.gate.authorizeAndConsume(session, grant, binding)
-      const key = hash('draft-send', account.profile, draft.id, String(draft.revision), text)
-      const row = this.claimSend({ key, profile: account.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo })
-      this.store.put({ ...draft, autoReleased, staleNewMsgCount, submittedText: text, state: 'sending' })
-      return row
-    })
-    return this.#deliver(account, row)
+    const candidate = this.draftSend(account, id, input)
+    this.gate.assertNormal()
+    this.gate.approval.validate(session, grant, candidate.binding)
+    if (this.reviewing.has(id)) throw conflict()
+    this.reviewing.add(id)
+    const task = this.reviewDraft(account.profile, candidate.draft, candidate.text).then(review => {
+      this.store.lifetime.signal.throwIfAborted()
+      const current = this.store.readyAccount(input.profile)
+      const row = this.store.atomic(() => {
+        const { draft, staleNewMsgCount, text, replyTo, binding } = this.draftSend(current, id, input)
+        if (releaseActive && !releaseActive()) throw conflict()
+        this.gate.authorizeAndConsume(session, grant, binding)
+        const decision = review.ok ? this.inspect(current.profile, draft, text) : review
+        if (!decision.ok) {
+          this.store.put({ ...draft, state: 'blocked_for_review', gateIssues: decision.issues })
+          return
+        }
+        const key = hash('draft-send', current.profile, draft.id, String(draft.revision), text)
+        const claimed = this.claimSend({ key, profile: current.profile, conversation: draft.conversation, clientId: key, draftId: draft.id, text, replyTo })
+        this.store.put({ ...draft, autoReleased: !!releaseActive, staleNewMsgCount, submittedText: text, state: 'sending' })
+        return claimed
+      })
+      // Commit the refusal before surfacing 409. Never hold a SQLite transaction over an await.
+      if (!row) throw new ImError(409, 'blocked_for_review')
+      return this.#deliver(current, row)
+    }).finally(() => { this.reviewing.delete(id); this.sends.delete(task) })
+    this.sends.add(task)
+    return task
   }
 
   manual(id: string, input: ManualInput, auth: PanelProof, grant?: string) {

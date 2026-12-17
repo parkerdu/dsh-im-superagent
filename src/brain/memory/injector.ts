@@ -1,6 +1,6 @@
 import type { Workspace } from './snapshots.ts'
 export function redactPaths(text: string) {
-  const paths = /https?:\/\/[^\s<>"']+|(?:file:\/\/|\b[A-Za-z]:[\\/]|~\/|\/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|Applications|Library|mnt|usr|srv|data|workspace)\/|(?<![\w/:])\/(?=[^/\s]+\/))[^\s<>"']*/gi
+  const paths = /https?:\/\/[^\s<>"']+|(?:file:\/\/|\b[A-Za-z]:[\\/]|~\/|\/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|Applications|Library|mnt|usr|srv|data|workspace)\/|(?<![\w/:])\/(?=[^/\s]+\/))(?:(?![ \t]https?:\/\/)[^\r\n<>"'`，。；！？\]\)])*/gi
   return text.replace(paths, value => /^https?:/i.test(value) ? value : '[path]')
 }
 export const escapeXml = (text: string) => redactPaths(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')

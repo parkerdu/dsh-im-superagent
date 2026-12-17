@@ -219,7 +219,7 @@ function routes(runtime: HttpHost): Routes {
     'POST dingtalk/drafts/:id/approval': async ({ params, body, panel }) => {
       const auth = panel()
       ding().checkPanel(auth)
-      return ding().approve(params.id, 'draft', DraftSend.parse(await body()), auth)
+      return ding().approveDraft(params.id, DraftSend.parse(await body()), auth)
     },
     'POST dingtalk/conversations/:id/send': async ({ params, body, panel }) => {
       const auth = panel()

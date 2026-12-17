@@ -11,10 +11,10 @@ export class DingTalk extends ChannelService {
   constructor(db: DatabaseSync, atomic: <T>(work: () => T) => T, connection: Connection | undefined,
     generate: Generate, memoryPath?: string, now = Date.now, reconnectMs = 2000,
     report: (error: unknown) => void = () => {}, selectedProfile?: string, expected = !!connection,
-    digest?: string, catchupRetryMs = 10_000, modelJobs = true) {
+    digest?: string, catchupRetryMs = 10_000, modelJobs = true, reviewTimeoutMs?: number) {
     const brain = createBrain(memoryPath, generate, 'dingtalk', modelJobs)
     const adapter = connection && asAdapter(connection)
     super(db, atomic, adapter, identity, brain, brain.memory, now, reconnectMs, report, selectedProfile, expected,
-      digest, catchupRetryMs, modelJobs)
+      digest, catchupRetryMs, modelJobs, reviewTimeoutMs)
   }
 }

@@ -371,7 +371,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
 | `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-proxy.ts` | Catch-up, display cache, archive migration and pinned image fetching |
 | `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
-| `src/im-core/approval.ts`, `outbound-gate.ts`, `auto-release.ts`, `text.ts` | Panel sessions, content checks, per-conversation release and normalization |
+| `src/im-core/approval.ts`, `outbound-gate.ts`, `review-policy.ts`, `auto-release.ts`, `text.ts` | Panel sessions, scoped rule evaluation, review deadlines, per-conversation release and normalization |
 | `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts` | Protocol transport, mapping, verified identities and avatar hosts |
 | `src/client/draft-labels.ts` | Bilingual draft status labels |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
@@ -467,8 +467,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
-| `tests/im/backend.spec.ts` | Loopback review, skill loading, group recovery, external replies and archive migration |
-| `tests/im/memory.spec.ts` | File protection, competing revisions, injection, rules and rollback |
+| `tests/im/backend.spec.ts` | Loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
+| `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
 | `tests/im/protocol.spec.ts` | Isolated CLI for permanent refusals, transient errors and rich text |
 | `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |
 | `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |

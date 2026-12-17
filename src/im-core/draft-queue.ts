@@ -139,6 +139,8 @@ export class DraftQueue {
         const result = await this.brain.submitInbound({ id: draft.id, scope, source, context, kind: this.store.conversation(row.profile, draft.conversation).kind,
           ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}) }, this.store.lifetime.signal)
         if (this.store.lifetime.signal.aborted) return
+        const review = result.kind === 'reply' ? await this.review.reviewDraft(row.profile, draft, result.text) : undefined
+        if (this.store.lifetime.signal.aborted) return
         const completed = this.store.atomic(() => {
           const current = this.store.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
           if (!current || this.store.draftValue(current).revision !== draft.revision || this.store.draftValue(current).state !== draft.state) return
@@ -151,7 +153,7 @@ export class DraftQueue {
           }
           const text = textSchema.parse(result.text)
           const staleNewMsgCount = this.store.newer(row.profile, draft.conversation, cutoff, source?.at)
-          const check = this.review.inspect(row.profile, draft, text)
+          const check = review && !review.ok ? review : this.review.inspect(row.profile, draft, text)
           const updated: Draft = { ...draft, ownerClue: undefined, at: this.store.now(), gateIssues: check.issues, invokedSkills: result.invokedSkills,
             state: !check.ok ? 'blocked_for_review' : staleNewMsgCount ? 'stale_pending' : 'pending_review', staleNewMsgCount,
             revision: draft.state === 'regenerating' ? draft.revision + 1 : draft.revision, text, originalText: text, submittedText: undefined,

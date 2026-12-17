@@ -1,9 +1,11 @@
+import { setTimeout, clearTimeout } from 'node:timers'
+import type { BrainMemoryPort } from '../brain/memory-port.ts'
+import { checkRules, scopes, type ReviewScope } from './review-policy.ts'
 import { PanelApproval, panelDenied } from './approval.ts'
 import { ImError } from './errors.ts'
 import { normalizeOutbound } from './text.ts'
 
 export type GateDecision = { ok: boolean; issues: string[] }
-export type Policy = (text: string) => boolean
 const urlPattern = /https?:\/\/[^\s<>"'`()[\]，。！？；、]+/gi
 
 /** Only server-side evidence is eligible. Never trust a model's own citations or a client allowlist. */
@@ -22,12 +24,31 @@ function safeLink(raw: string) {
 /** Checks outbound evidence and the current mode before any bound grant can be spent. */
 export class OutboundGate {
   readonly approval: PanelApproval
-  constructor(private readonly mode: () => 'normal' | 'drill', now = Date.now, digest?: string,
-    private readonly policy: Policy = () => true, private readonly timeoutMs = 1500) {
+  constructor(private readonly mode: () => 'normal' | 'drill', private readonly memory: BrainMemoryPort,
+    now = Date.now, digest?: string, private readonly timeoutMs = 1500) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid review timeout')
     this.approval = new PanelApproval(now, digest)
   }
 
-  verifyContent(raw: string, evidence: readonly string[], anchored = true): GateDecision {
+  /** Read every applicable layer through the async port, independently of the draft model. */
+  async review(text: string, scope: ReviewScope): Promise<GateDecision> {
+    const started = performance.now()
+    const denied = (issue: string) => ({ ok: false, issues: [issue] })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const deadline = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), this.timeoutMs) })
+      const reads = scopes(this.memory, scope).map(key => this.memory.listRules(key, scope.profile))
+      const layers = await Promise.race([Promise.all(reads), deadline])
+      if (!layers) return denied('policy_timeout')
+      const ok = checkRules(layers.flat(), scope, normalizeOutbound(text))
+      if (performance.now() - started >= this.timeoutMs) return denied('policy_timeout')
+      return ok ? { ok, issues: [] } : denied('rule_violation')
+    } catch { return denied('policy_unavailable') }
+    finally { clearTimeout(timer) }
+  }
+
+  /** Re-read the committed snapshot synchronously at the claim boundary, after any async review. */
+  verifyContent(raw: string, evidence: readonly string[], scope: ReviewScope, anchored = true): GateDecision {
     const issues: string[] = []
     const started = performance.now()
     try {
@@ -45,7 +66,9 @@ export class OutboundGate {
         const url = match[1]!.trim()
         if (!match[0].endsWith(')') || !safeLink(url) || !allowed.has(url)) issues.push('unsafe_link')
       }
-      if (this.policy(text) !== true || performance.now() - started >= this.timeoutMs) issues.push('policy_unavailable')
+      const rules = scopes(this.memory, scope).flatMap(key => this.memory.state(key, scope.profile).rules)
+      if (!checkRules(rules, scope, text)) issues.push('rule_violation')
+      if (performance.now() - started >= this.timeoutMs) issues.push('policy_timeout')
     } catch { issues.push('policy_unavailable') }
     return { ok: !issues.length, issues: [...new Set(issues)] }
   }

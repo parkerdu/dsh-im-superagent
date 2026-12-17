@@ -66,6 +66,8 @@ export class AutoRelease {
     const row = this.store.one<{ epoch: string }>(`SELECT epoch FROM im_eligible JOIN im_release USING(epoch)
       WHERE profile=? AND id=? AND draft=?`, profile, id, draft)
     this.store.run('DELETE FROM im_eligible WHERE draft=?', draft)
-    return row && this.session(row.epoch)
+    const session = row && this.session(row.epoch)
+    if (session) return { session, active: () => this.sessions.get(row.epoch) === session &&
+      !!this.store.one('SELECT 1 FROM im_release WHERE epoch=?', row.epoch) }
   }
 }
