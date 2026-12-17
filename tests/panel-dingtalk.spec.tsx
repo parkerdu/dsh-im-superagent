@@ -41,10 +41,10 @@ it.each(['fresh', 'legacy Overview'])('opens DingTalk on %s, keeps Overview seco
   const routeKey = 'dsh-superagent/route'
   if (initial === 'legacy Overview') sessionStorage.setItem(routeKey, JSON.stringify({ route: { page: 'overview' }, stack: [] }))
   await mount(en)
-  expect(JSON.parse(sessionStorage.getItem(routeKey)!)).toMatchObject({ version: 1, route: { page: 'dingtalk' } })
+  expect(JSON.parse(sessionStorage.getItem(routeKey)!)).toMatchObject({ version: 1, route: { page: 'im', query: { channel: 'dingtalk' } } })
   expect(server.requests.some(request => request.path === 'overview')).toBe(false)
-  expect(tab('DingTalk').getAttribute('aria-selected')).toBe('true')
-  expect(all('[role="tab"]').slice(0, 2).map(element => element.textContent)).toEqual(['DingTalk', 'Overview'])
+  expect(tab('IM').getAttribute('aria-selected')).toBe('true')
+  expect(all('[role="tab"]').slice(0, 2).map(element => element.textContent)).toEqual(['IM', 'Overview'])
   expect(all('.dt-page--chat-workspace')).toHaveLength(1)
   await click(tab('Overview'))
   expect(all('.dt-page--chat-workspace')).toHaveLength(0)
@@ -85,8 +85,8 @@ it('opens directory history and refreshes it independently of directory refresh 
 
 it('uses four independent buttons, sends a plain edited draft and preserves input through a refresh', async () => {
   const f = await chat()
-  expect(all('.ding-draft-actions button').map(button => button.textContent)).toEqual(['发送', '编辑', '矫正', '关闭'])
-  expect(tab('钉钉消息 (1)')).toBeDefined()
+  expect(all('.ding-draft-actions button').map(button => button.textContent)).toEqual(['确认发送', '编辑', '矫正', '关闭'])
+  expect(tab('IM1')).toBeDefined()
   await click(action(zh['ding.edit']))
   const editor = field<HTMLTextAreaElement>(zh['ding.editText'])
   await type(editor, 'New **plain** text')
@@ -161,7 +161,7 @@ it('shows a 409 without discarding the editor and blocks a blind submit against 
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
-it('retains unsaved correction on polling, confirms closing, supports undo, and redrafts only after saving memory', async () => {
+it('retains unsaved correction on polling, confirms closing, supports undo, and keeps a case-only correction out of shared memory', async () => {
   const f = await chat()
   await click(action(zh['ding.correct']))
   const editor = field<HTMLTextAreaElement>(zh['ding.feedback'])
@@ -186,10 +186,8 @@ it('retains unsaved correction on polling, confirms closing, supports undo, and 
   await update()
   expect(text()).toContain('Short revised text')
   expect(f.dws.send).not.toHaveBeenCalled()
-  await click(find(zh['ding.memory'], '.ding-chat-head button'))
-  await click(zh['ding.file.memory'])
-  expect(text()).toContain('Concise and direct')
-  expect(text()).toContain(zh['ding.jobState.committed'])
+  expect(text()).toContain('仅修正本条')
+  expect(f.service.memories.state('dingtalk:default').revision).toBe(0)
 })
 
 it('sends manual text explicitly and renders unknown delivery without any retry button', async () => {
@@ -235,7 +233,7 @@ it('localizes a server-side peer change and restores the retained Composer with 
   const message = 'Retained through the peer change'
   await type(composer, message)
   expect(send.disabled).toBe(false)
-  expect(server.requests.some(({ path }) => path === `dingtalk/conversations/${dm.id}/mark`)).toBe(true)
+  expect(server.requests.some(({ path }) => path === `im/dingtalk/conversations/${dm.id}/mark`)).toBe(true)
   const conversations = f.service.conversations()
   const staleList = vi.spyOn(f.service, 'conversations').mockReturnValue(conversations)
   f.store.db.prepare('UPDATE dt_conversation SET peerId=? WHERE profile=? AND id=?').run(' \t', account.profile, dm.id)
@@ -289,7 +287,7 @@ it('opens the shared unlock dialog for a manual send and preserves the text with
   expect(all('.ding-composer [role="alert"]')).toHaveLength(0)
   expect(all('.ding-composer button').some(button => button.textContent === zh['ding.retrySend'])).toBe(false)
   expect(f.dws.send).not.toHaveBeenCalled()
-  expect(server.requests.some(({ path }) => path === 'dingtalk/panel/unlock' || path.endsWith('/send'))).toBe(false)
+  expect(server.requests.some(({ path }) => path === 'im/dingtalk/panel/unlock' || path.endsWith('/send'))).toBe(false)
 
   await click(find(zh['ding.manualSend'], '.ding-composer button'))
   expect(field<HTMLInputElement>(zh['ding.approvalSecret']).value).toBe('')
@@ -384,7 +382,7 @@ it('protects dirty editors through Escape, layered dismissals, conversation swit
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
-it('closes both menus and the inspector through their own dismissal controls', async () => {
+it('closes both menus and the settings drawer through their own dismissal controls', async () => {
   await chat()
   const accountButton = find(zh['ding.account'], '.ding-groups button')
   const more = all('.ding-chat-menu summary')[0]!
@@ -403,12 +401,14 @@ it('closes both menus and the inspector through their own dismissal controls', a
   await click(more)
   await click(zh['ding.refreshChat'])
   expect(all('.ding-chat-menu[open]')).toHaveLength(0)
-  await click(find(zh['ding.memory'], '.ding-chat-head button'))
-  await click(all('.ding-inspector-mask')[0]!)
-  expect(all('.ding-inspector')).toHaveLength(0)
-  await click(find(zh['ding.memory'], '.ding-chat-head button'))
+  await click(find('工作台设置', '.ding-chat-head button'))
+  expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(1)
+  await click(find('关闭', '.dt-right-head button'))
+  expect(all('.dt-right')).toHaveLength(0)
+  await click(find('工作台设置', '.ding-chat-head button'))
+  expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(1)
   await escape()
-  expect(all('.ding-inspector')).toHaveLength(0)
+  expect(all('.dt-right')).toHaveLength(0)
 })
 
 it('requires a new send click after entering the operator secret and requests a grant before sending', async () => {
@@ -438,7 +438,7 @@ it('filters all desktop groups and preserves global badge counts while searching
   const filter = (label: string) => find(label, '.ding-groups button')
   const titles = () => all('.ding-conversation strong').map(item => item.textContent)
   expect(titles()).toEqual([group.title, dm.title])
-  expect(all('.ding-group-button')).toHaveLength(8)
+  expect(all('.ding-group-button')).toHaveLength(7)
   expect(all('.ding-group-scroll > hr.ding-group-divider')).toHaveLength(1)
   for (const label of ['ding.filter.pinned', 'ding.filter.unread', 'ding.filter.mention', 'ding.filter.group', 'ding.filter.review'] as const) {
     const button = filter(zh[label])

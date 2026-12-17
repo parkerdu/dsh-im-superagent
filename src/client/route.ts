@@ -4,18 +4,20 @@ import type { SetupPlace } from '../setup.ts'
 import { DECISION_FILTERS, type DecisionFilter } from './api.ts'
 import type { T } from './text.ts'
 
-export const TABS = ['dingtalk', 'overview', 'source', 'trigger', 'eval', 'execution', 'settings'] as const
+export const TABS = ['im', 'overview', 'source', 'trigger', 'eval', 'execution', 'memory', 'settings'] as const
 export type Tab = typeof TABS[number]
 export const SETTINGS_GROUPS = ['source', 'eval', 'execution', 'prompts', 'deployment'] as const
 export type SettingsGroup = typeof SETTINGS_GROUPS[number]
-export type Route = { page: 'dingtalk' | 'overview' | 'source'; id?: undefined; query?: undefined }
+export type Route = { page: 'im'; id?: undefined; query: { channel: import('./im/im-registry.ts').Channel } }
+  | { page: 'memory'; id?: undefined; query?: { conversation: string } }
+  | { page: 'overview' | 'source'; id?: undefined; query?: undefined }
   | { page: 'trigger'; id?: undefined; query?: { filter?: ThreadFilter } }
   | { page: 'trigger'; id: string; query?: { trigger?: string } }
   | { page: 'eval'; id?: undefined; query?: { filter?: DecisionFilter; window?: '24h' } }
   | { page: 'execution'; id?: undefined; query?: { filter?: TicketFilter } }
   | { page: 'execution'; id: string; query?: undefined }
   | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; source?: string; version?: string } }
-export const HOME: Route = { page: 'dingtalk' }
+export const HOME: Route = { page: 'im', query: { channel: 'dingtalk' } }
 export const settingsRoute = (group: SettingsGroup, query: { source?: string; version?: string } = {}): Route =>
   ({ page: 'settings', query: { group, ...query } })
 export const setupPage = (place: SetupPlace): Route =>
@@ -34,7 +36,9 @@ export function parseRoute(value: unknown): Route | undefined {
   const text = (name: string) => typeof query?.[name] === 'string' ? query[name] as string : undefined
   const record = typeof id === 'string' && id ? id : undefined
   switch (page) {
-    case 'dingtalk': case 'overview': case 'source': return { page }
+    case 'dingtalk': return HOME
+    case 'im': return { page, query: { channel: query?.channel === 'feishu' ? 'feishu' : 'dingtalk' } }
+    case 'memory': case 'overview': case 'source': return { page }
     case 'trigger': return record ? { page, id: record, query: compact({ trigger: text('trigger') }) }
       : { page, query: compact({ filter: pick(THREAD_FILTERS, query?.filter) }) }
     case 'eval': return { page, query: compact({ filter: pick(DECISION_FILTERS, query?.filter),
@@ -66,5 +70,6 @@ export function initialLocation(): Location {
   return { route: HOME, stack: [] }
 }
 export function remember(location: Location): void {
-  try { sessionStorage.setItem(ROUTE_KEY, JSON.stringify({ version: ROUTE_VERSION, ...location })) } catch (failure) { void failure /* Route memory is a convenience. */ }
+  try { sessionStorage.setItem(ROUTE_KEY, JSON.stringify({ version: ROUTE_VERSION, ...location },
+    (key, value) => key === 'conversation' ? undefined : value)) } catch (failure) { void failure /* Route memory is a convenience. */ }
 }

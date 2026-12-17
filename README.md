@@ -2,7 +2,7 @@
 
 `dsh-im-superagent` 在一个 DeepSeek Harness（DSH）插件包里提供钉钉工作台和 Superagent 工单治理。安装包、Cordis 主入口和面板继续使用 `dsh-superagent`。这是研究原型，部署前请审查权限和数据目录。
 
-当前首页是 **钉钉消息**。工作台支持双流接收、目录与历史浏览、消息内拟稿审核、人工解锁和会话记忆。概览、来源、触发、评估、执行和设置沿用原面板。飞书机器人事件源与个人 IM 工作台是不同功能，当前仅注册钉钉。开发者可查阅 [M1-A 接口和升级说明](docs/IM_API.md)。
+当前首页为 **IM → 钉钉**。工作台支持双流接收、历史浏览、回复目录、消息内拟稿审核、人工解锁、安全演练、放行与急停。工作台设置可引用本地 SKILL.md。顶栏 **记忆** 管理跨渠道、账号和会话的规矩、笔记与快照。概览、来源、触发、评估、执行和设置沿用原面板。飞书机器人事件源与个人 IM 工作台是不同功能，当前仅注册钉钉。开发者可查阅 [M1-A 接口和升级说明](docs/IM_API.md)。
 
 ## 快速启动
 
@@ -37,7 +37,7 @@ scripts/dsh-im-superagent status
 scripts/dsh-im-superagent open
 ```
 
-在 <http://127.0.0.1:58199/> 从侧栏进入 **Superagent → 钉钉消息**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型和其他来源。未经 Owner 明确指定安全目标和授权，禁止操作真实发信及发送授权接口。
+在 <http://127.0.0.1:58199/> 从侧栏进入 **Superagent → IM → 钉钉**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型和其他来源。未经 Owner 明确指定安全目标和授权，禁止操作真实发信及发送授权接口。
 
 变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 同端口重启。保留 `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}`。通用 GitHub / 飞书来源部署另见 [SETUP](SETUP.md)。
 

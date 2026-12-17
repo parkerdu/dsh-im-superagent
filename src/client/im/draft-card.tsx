@@ -1,0 +1,181 @@
+import { useId, useRef, useState } from 'react'
+import type { ChatMessage, Draft, SendState } from '../../im-core/types.ts'
+import { ApiError } from '../api.ts'
+import { Button, Modal } from '../controls.tsx'
+import { usePanel } from '../provider.tsx'
+import { readableMarkers } from '../text.ts'
+import { failureKey, gateReason, modalOpen, reviewable, RichText } from './shared.tsx'
+import { SkillPreview } from './skills.tsx'
+
+export type DraftEntry = {
+  mode: 'edit' | 'correct' | 'clue' | 'saved'
+  revision: number; original: string; initial: string; value: string
+  saved?: { text: string; version: number }
+}
+
+export function DraftCard({ draft, profile, connected, lockReason, refresh, source, jump, highlighted, showMemory, dismiss,
+  entry, setEntry, unlock, historyIncomplete }: {
+  draft: Draft; profile: string; connected: boolean; lockReason?: string; refresh: () => Promise<void>; source?: ChatMessage
+  entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; unlock: () => void; historyIncomplete: boolean
+  jump: () => void; highlighted: boolean; showMemory: () => void; dismiss: (value: { revision: number; expiresAt: number }) => void
+}) {
+  const { t, call, im } = usePanel()
+  const entryId = useId()
+  const [confirm, setConfirm] = useState<'stale' | 'close' | 'discard'>()
+  const [error, setError] = useState<ReturnType<typeof failureKey>>()
+  const [busy, setBusy] = useState(false)
+  const [sendState, setSendState] = useState<SendState>()
+  const running = useRef(false)
+  const stale = draft.staleNewMsgCount > 0
+  const changedRevision = entry !== undefined && entry.revision !== draft.revision
+  const visible = sendState === 'delivery_unknown' ? sendState : draft.state
+  const available = reviewable({ ...draft, state: visible })
+  const payload = { profile, revision: entry?.revision ?? draft.revision }
+
+  const [route, setRoute] = useState<string>()
+  const [preview, setPreview] = useState(false)
+  const saved = entry?.saved
+  const version = saved?.version ?? draft.revision
+  const text = saved?.text ?? draft.submittedText ?? draft.text
+  const editing = entry && entry.mode !== 'saved'
+  const discard = () => setEntry(entry && saved ? { ...entry, mode: 'saved', value: saved.text, initial: saved.text } : undefined)
+  const start = (mode: 'edit' | 'correct' | 'clue') => {
+    if (changedRevision) return
+    const initial = mode === 'edit' ? text : ''
+    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, saved })
+    setError(undefined)
+  }
+  const working = async (action: () => Promise<void>) => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setError(undefined)
+    try { await action() } catch (failure) {
+      if (failureKey(failure) === 'ding.error.approvalRequired') unlock()
+      else if (!(failure instanceof ApiError && failure.details.dingtalkCode === 'blocked_for_review')) setError(failureKey(failure))
+      if (failure instanceof ApiError && failure.details.dingtalkCode === 'stale') setConfirm('stale')
+    } finally {
+      await refresh()
+      running.current = false
+      setBusy(false)
+    }
+  }
+  const send = (force = false) => {
+    if (busy || !connected || changedRevision || !available || visible === 'ask_owner' || entry?.mode === 'correct' || entry?.mode === 'clue') return
+    if ((stale || historyIncomplete) && !force) { setConfirm('stale'); return }
+    void working(async () => {
+      const body = { ...payload, ...(entry && (entry.mode === 'edit' || entry.mode === 'saved') ? { text: entry.value } : {}), forceSendIfStale: force }
+      const { grant } = await call('POST dingtalk/drafts/:id/approval', { id: draft.id, body })
+      const result = await call('POST dingtalk/drafts/:id/send', { id: draft.id, body: { ...body, grant } }).catch(error => {
+        if (!(error instanceof ApiError) || ![400,403,404,409,503].includes(error.status)) setSendState('delivery_unknown')
+        throw error
+      })
+      setSendState(result.state)
+      if (result.state === 'sent') setEntry(undefined)
+    })
+  }
+
+  const correction = () => {
+    if (!entry || !entry.value.trim() || changedRevision || !available) return
+    void working(async () => {
+      if (entry.mode === 'clue') {
+        await im('POST im/:channel/drafts/:id/clue', { id: draft.id, body: { ...payload, ownerClue: entry.value } })
+        setRoute('已补充本次拟稿线索')
+      } else {
+        const result = await im('POST im/:channel/drafts/:id/correct', { id: draft.id, body: { ...payload, correctionFeedback: entry.value } })
+        setRoute(({ case_only: '仅修正本条', rule: '已写入工作规矩', knowledge: '已写入背景记忆' })[result.route])
+      }
+      setEntry(undefined)
+    })
+  }
+  const dirty = !!entry && entry.value !== entry.initial
+  const cancel = () => { if (dirty) setConfirm('discard'); else discard() }
+  const close = (force = false) => {
+    if (!force && dirty) { setConfirm('close'); return }
+    void working(async () => {
+      dismiss(await call('POST dingtalk/drafts/:id/dismiss', { id: draft.id, body: payload }))
+      setEntry(undefined)
+    })
+  }
+  const closeAvailable = available || ['generating', 'generation_failed', 'regenerating', 'deferred'].includes(visible)
+  const invalidEdit = entry?.mode === 'edit' && !entry.value.trim()
+  return <article className={'ding-draft dt-draft' + (visible === 'blocked_for_review' ? ' blocked'
+    : visible === 'ask_owner' ? ' ask' : visible === 'replied_externally' ? ' terminal' : '')} data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}
+    onKeyDown={event => {
+      if (modalOpen()) return
+      if (event.key === 'Escape' && editing && !busy) { event.stopPropagation(); cancel() }
+      if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && available && !invalidEdit) {
+        event.preventDefault()
+        if (entry?.mode === 'correct' || entry?.mode === 'clue') correction()
+        else if (visible !== 'ask_owner') send()
+      }
+    }}>
+
+    <header className="dt-draft-head"><strong>✦ {t('ding.draft')}</strong>
+      <span className={'dt-state-tag ' + (visible === 'blocked_for_review' ? 'blocked' : available ? 'pending' : 'muted')}>
+        {t(`ding.state.${visible}`)}</span><span className="im-badge muted">{saved ? '面板暂存 ' : ''}v{version}</span>
+    </header>
+    <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + readableMarkers(t, source.text) : t('ding.reference')}</button>
+    {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>记忆中心</button></div>}
+    {entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
+    {visible === 'blocked_for_review' && <div className="dt-gate-box" role="alert">
+      <strong>拦截原因</strong>{draft.gateIssues?.map(issue => <span key={issue} title={issue}>{gateReason(issue)}</span>)}</div>}
+    {!!draft.invokedSkills?.length && <button className="dt-skill-pill" onClick={() => setPreview(true)}>
+      ✦ 拟稿 Worker 按需调用了技能 · {draft.invokedSkills.length}</button>}
+    {preview && <SkillPreview invoked={draft.invokedSkills} close={() => setPreview(false)} />}
+    {draft.memory?.sources.length ? <button type="button" className="dt-textlink ding-memory-link" title={[...draft.memory.sources, ...draft.memory.sourceIds].join(', ')} onClick={showMemory}>
+      {t('ding.memoryUsed', { count: draft.memory.sources.length, version: draft.memory.version })}</button> : null}
+    {draft.jobId && <button type="button" className="dt-textlink ding-memory-link" onClick={showMemory}>{t('ding.memoryActivity')}</button>}
+    {stale && available && <div className="ding-banner">
+      <span>{t(draft.staleNewMsgCount === 1 ? 'ding.staleOne' : 'ding.staleCount', { count: draft.staleNewMsgCount })}</span>
+      {!entry && <Button size="sm" disabled={busy} onClick={() => void working(async () => {
+        await call('POST dingtalk/drafts/:id/regenerate', { id: draft.id, body: payload })
+      })}>{t('ding.regenerate')}</Button>}
+    </div>}
+    {visible === 'send_failed' && <p className="dt-error" role="alert">{t('ding.sendFailed')}</p>}
+    {visible === 'delivery_unknown' && <p className="dt-error" role="alert">{t('ding.sendUnknown')}</p>}
+    {(error || changedRevision) && <p className="dt-error" role="alert">{t(error ?? 'ding.error.conflict')}</p>}
+
+    {changedRevision && <button className="im-chip" disabled={busy} onClick={() => setEntry(undefined)}>放弃本地修改，读取新版本</button>}
+    {visible === 'ask_owner' && !editing && <Button size="sm" disabled={busy || changedRevision} onClick={() => start('clue')}>补充线索</Button>}
+    {editing ? <div className="ding-entry dt-inline-box">
+      <label htmlFor={entryId}>{entry.mode === 'clue' ? '补充关键事实' : t(entry.mode === 'edit' ? 'ding.editText' : 'ding.feedback')}</label>
+      <textarea id={entryId} className="dt-textarea" autoFocus rows={3} value={entry.value} disabled={busy} maxLength={entry.mode === 'edit' ? 24000 : 4000}
+        onChange={event => setEntry({ ...entry, value: event.target.value })} />
+      <div className="ding-draft-actions dt-draft-actions">
+        {entry.mode === 'edit' ? <>
+          <Button variant="primary" size="sm" disabled={!connected || busy || !available || changedRevision || invalidEdit}
+            title={!connected ? lockReason ?? t('ding.error.offline') : undefined} onClick={() => send()}>{t('ding.sendEdited')}</Button>
+          <Button size="sm" disabled={busy || invalidEdit || changedRevision} onClick={() =>
+            setEntry({ ...entry, mode: 'saved', initial: entry.value, saved: { text: entry.value, version: version + 1 } })}>暂存 v{version + 1}</Button>
+          <Button size="sm" disabled={busy || entry.value === entry.original} onClick={() => setEntry({ ...entry, value: entry.original })}>{t('ding.revert')}</Button>
+        </> : <Button variant="primary" size="sm" disabled={busy || changedRevision || !entry.value.trim() || !available}
+          onClick={correction}>{entry.mode === 'clue' ? '提交线索并重拟' : t('ding.submitCorrection')}</Button>}
+        <Button size="sm" disabled={busy} onClick={cancel}>{t('cancel')}</Button>
+        {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
+      </div>
+    </div> : visible === 'ask_owner' ? <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button> : available ? <div className="ding-draft-actions dt-draft-actions">
+      <Button size="sm" variant="primary" disabled={!connected || busy || changedRevision} title={!connected ? lockReason ?? t('ding.error.offline') : undefined} onClick={() => send()}>
+        {t(busy ? 'ding.state.sending' : visible === 'send_failed' ? 'ding.retrySend' : 'ding.send')}</Button>
+      <Button size="sm" variant="outline" disabled={busy || changedRevision} onClick={() => start('edit')}>{t('ding.edit')}</Button>
+      <Button size="sm" variant="outline" disabled={busy || changedRevision} onClick={() => start('correct')}>{t('ding.correct')}</Button>
+      <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>
+    </div> : <div className="ding-draft-actions dt-draft-actions">
+      {visible === 'generation_failed' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void working(async () => {
+        await call('POST dingtalk/drafts/:id/regenerate', { id: draft.id, body: payload })
+      })}>{t('ding.regenerate')}</Button>}
+      {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
+    </div>}
+    <Modal open={!!confirm} title={t(confirm === 'close' ? 'ding.confirmClose' : confirm === 'discard' ? 'ding.confirmDiscard'
+      : historyIncomplete ? 'ding.confirmIncomplete' : 'ding.confirmStale')} closeLabel={t('close')}
+      onClose={() => setConfirm(undefined)} footer={<>
+        <Button onClick={() => setConfirm(undefined)}>{t('cancel')}</Button>
+        <Button variant="primary" onClick={() => {
+          setConfirm(undefined)
+          if (confirm === 'close') close(true)
+          else if (confirm === 'discard') discard()
+          else send(true)
+        }}>{t('confirm')}</Button>
+      </>} />
+  </article>
+}

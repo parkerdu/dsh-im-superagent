@@ -44,7 +44,7 @@ function AvatarImage({ path, onError }: { path: string; onError: (path: string) 
   return image?.path === path ? <img src={image.url} alt="" decoding="async" onError={() => onError(path)} /> : null
 }
 
-export function DingAvatar({ name, group, avatarUrl, memberAvatars }: {
+export function ImAvatar({ name, group, avatarUrl, memberAvatars }: {
   name: string; group?: boolean; avatarUrl?: string; memberAvatars?: string[]
 }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set())
@@ -56,7 +56,7 @@ export function DingAvatar({ name, group, avatarUrl, memberAvatars }: {
   const letters = [...name].filter(char => /[\p{L}\p{N}]/u.test(char))
   const initials = (letters.some(char => /\p{Script=Han}/u.test(char)) ? letters.slice(-2) : letters.slice(0, 2)).join('')
   const tone = (letters[0]?.codePointAt(0) ?? 0) % 4
-  return <span className="ding-avatar" aria-hidden="true" data-tone={tone}
+  return <span className="ding-avatar im-av md" aria-hidden="true" data-tone={tone}
     data-mode={photo ? 'photo' : collage ? 'collage' : initials ? 'initials' : 'icon'}>
     <span className="ding-avatar-fallback">{initials || <Icon name={group ? 'group' : 'user'} />}</span>
     {photo ? <AvatarImage key={photo} path={photo} onError={reject} /> : collage &&
@@ -64,3 +64,4 @@ export function DingAvatar({ name, group, avatarUrl, memberAvatars }: {
         <span key={path}><AvatarImage path={path} onError={reject} /></span>)}</span>}
   </span>
 }
+export { ImAvatar as DingAvatar }

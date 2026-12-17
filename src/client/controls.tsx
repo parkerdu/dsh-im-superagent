@@ -84,7 +84,7 @@ function walk<V extends string>(event: KeyboardEvent, values: readonly V[], valu
   const list = event.currentTarget as HTMLElement
   requestAnimationFrame(() => list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus())
 }
-interface TabItem<V extends string> { value: V; label: string; id: string; panelId: string }
+interface TabItem<V extends string> { value: V; label: ReactNode; id: string; panelId: string }
 /** Page-level tab bar that re-emits `onChange` when clicking the active tab so callers can reset to the tab root. */
 export function SegmentedTabs<V extends string>({ items, value, onChange, label, className }: {
   items: readonly TabItem<V>[]; value: V; onChange: (next: V) => void; label: string; className?: string

@@ -44,17 +44,17 @@ it('reopens the page this tab showed last, and DingTalk for a route that no long
   expect(initialLocation()).toEqual({ route: { page: 'eval', query: { filter: 'stop' } }, stack: [{ page: 'overview' }] })
   // The Eval tab was previously named Policy; a route saved under the old name falls back to DingTalk.
   sessionStorage.setItem('dsh-superagent/route', JSON.stringify({ route: { page: 'policy' }, stack: [] }))
-  expect(initialLocation()).toEqual({ route: { page: 'dingtalk' }, stack: [] })
+  expect(initialLocation()).toEqual({ route: { page: 'im', query: { channel: 'dingtalk' } }, stack: [] })
   sessionStorage.setItem('dsh-superagent/route', JSON.stringify({ route: { page: 'trigger', id: 'github:1' }, stack: [{ page: 'policy' }, { page: 'trigger' }] }))
   expect(initialLocation().stack).toEqual([{ page: 'trigger' }])
   sessionStorage.setItem('dsh-superagent/route', '{')
-  expect(initialLocation().route).toEqual({ page: 'dingtalk' })
+  expect(initialLocation().route).toEqual({ page: 'im', query: { channel: 'dingtalk' } })
 })
 it('migrates an unversioned active Overview while retaining valid history and the saved Settings group', () => {
   sessionStorage.setItem('dsh-superagent/route', JSON.stringify({
     route: { page: 'overview' }, stack: [{ page: 'source' }, { page: 'overview' }], group: 'prompts',
   }))
-  expect(initialLocation()).toEqual({ route: { page: 'dingtalk' }, stack: [{ page: 'source' }, { page: 'overview' }], group: 'prompts' })
+  expect(initialLocation()).toEqual({ route: { page: 'im', query: { channel: 'dingtalk' } }, stack: [{ page: 'source' }, { page: 'overview' }], group: 'prompts' })
   expect(parseRoute({ page: 'overview' })).toEqual({ page: 'overview' })
   remember({ route: { page: 'overview' }, stack: [] })
   expect(JSON.parse(sessionStorage.getItem('dsh-superagent/route')!)).toEqual({

@@ -8,7 +8,7 @@
 2. `src/core/` 表达工单、触发、评估与分配规则。`src/sources/` 管理 GitHub 和飞书机器人来源。`src/executor/` 适配 DSH 执行。
 3. `src/dingtalk/service.ts` 保留构造器，装配 `src/channels/dingtalk/` 协议适配器、`src/im-core/` 渠道服务和 `src/brain/` 端口。无工具模型请求由 `src/app/draft-model.ts` 注入。
 4. `src/app/http.ts` 统一校验回环同源请求，委派到 [M1-A 接口](docs/IM_API.md) 或兼容的 `/orchestrator/api/dingtalk/*`。
-5. `src/client/route.ts` 的 HOME 是 `{ page: 'dingtalk' }`，现有工作台和治理页保留。当前仅注册钉钉。
+5. `src/client/route.ts` 的 HOME 是 `{ page: 'im', query: { channel: 'dingtalk' } }`。旧钉钉路由和无版本的概览首页迁移至 IM。飞书轨道显示机器人配置状态，个人 IM 仍在规划中。顶栏记忆中心通过 HTTP 管理规矩、笔记与快照。
 
 Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_message`，业务入站进 `dt_message`。记忆中心复用原账本，新增工作区隔离大小写不敏感卷上的新旧索引。
 

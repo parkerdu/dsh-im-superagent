@@ -9,9 +9,9 @@ export const draftLabels = {
   'ding.state.regenerating': ['正在保存矫正并重拟', 'Saving correction and redrafting'],
   'ding.state.generation_failed': ['拟稿失败', 'Drafting failed'],
   'ding.state.dismissed': ['已关闭', 'Dismissed'],
-  'ding.state.replied_externally': ['已在原生端回复', 'Replied elsewhere'],
-  'ding.state.blocked_for_review': ['已拦截，需复核', 'Blocked for review'],
-  'ding.state.ask_owner': ['需补充线索', 'More context needed'],
+  'ding.state.replied_externally': ['你已在钉钉回复（草稿未发出）', 'Replied elsewhere'],
+  'ding.state.blocked_for_review': ['409 外发审稿拦截 · 待复核', 'Blocked for review'],
+  'ding.state.ask_owner': ['求助主人', 'More context needed'],
   'ding.state.deferred': ['稍后重试', 'Deferred'],
   'ding.state.no_reply': ['无需回复', 'No reply needed'],
 } as const
