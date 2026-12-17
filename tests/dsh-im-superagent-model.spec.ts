@@ -22,8 +22,9 @@ function fixture() {
   temporary.push(dir)
   const patch = join(dir, 'cordis.patch.yml')
   const settings = join(dir, 'settings.yaml')
-  const web = { id: 'webserver', config: { host: '127.0.0.1', port: 3082 } }
-  const app = { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: false } }
+  const web = { id: 'webserver', config: { host: '127.0.0.1', port: 58199 } }
+  const app = { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: false,
+    stateDir: join(dir, 'state'), memoryDir: join(dir, 'memory') } }
   const provider = {
     api: 'openai-completions', baseURL: 'http://127.0.0.1:12345/v1', apiKeyEnv: 'FIXTURE_REFERENCE',
     displayName: 'Fixture provider', models: [{ id: 'fixture/model', name: 'Fixture model', input: ['text', 'image'] }],
@@ -33,10 +34,10 @@ function fixture() {
     [selected.provider]: { ...provider, apiKey: 'SYNTHETIC_IGNORED_VALUE', headers: { Authorization: 'SYNTHETIC_IGNORED_HEADER' } },
     other: { api: 'openai-completions', baseURL: 'http://localhost:12346' },
   } }, unrelated: { dummy: true } }
-  writeFileSync(patch, yaml.dump([web, { id: app.id, config: { dingtalkEnabled: true } }, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
+  writeFileSync(patch, yaml.dump([web, { id: app.id, config: { ...app.config, dingtalkModelJobs: true } }, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
   writeFileSync(settings, yaml.dump(original), { mode: 0o600 })
   const run = (enable: boolean, operation = 'write') => spawnSync(process.execPath,
-    [script, manifest, patch, settings, enable ? 'enabled' : 'disabled', operation], { encoding: 'utf8' })
+    [script, manifest, patch, settings, enable ? 'enabled' : 'disabled', operation, String(web.config.port), dir], { encoding: 'utf8' })
   return { patch, settings, web, app, provider, selected, original, run }
 }
 
@@ -60,6 +61,20 @@ it('opts in to the selected provider and default model with an atomic private pa
     { id: 'llm-pi-ai', disabled: true },
   ])
   expect(statSync(f.patch).mode & 0o777).toBe(0o600)
+})
+
+it('rejects mismatched host ports and storage paths before rewriting the patch', () => {
+  const f = fixture()
+  for (const [web, app] of [
+    [{ ...f.web.config, port: 58200 }, f.app.config],
+    [f.web.config, { ...f.app.config, stateDir: '/other/state' }],
+    [f.web.config, { ...f.app.config, memoryDir: '/other/memory' }],
+  ]) {
+    const previous = yaml.dump([{ id: f.web.id, config: web }, { id: f.app.id, config: app }])
+    writeFileSync(f.patch, previous)
+    expect(f.run(false).status).toBe(1)
+    expect(readFileSync(f.patch, 'utf8')).toBe(previous)
+  }
 })
 
 it('refuses an invalid opt-in and rejects exposed or redirected profile patches without printing settings', () => {

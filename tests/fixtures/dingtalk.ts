@@ -10,7 +10,7 @@ import type { Generate } from '../../src/dingtalk/memory.ts'
 import type { Account, ManualInput, SendInput } from '../../src/dingtalk/types.ts'
 
 export const account: Account = { profile: 'corp:me', userId: 'me', selfOpenDingTalkId: 'D-self', name: 'Operator', org: 'Example' }
-export const panelOrigin = 'http://127.0.0.1:3082'
+export const panelOrigin = 'http://127.0.0.1:58199'
 export const panelSecret = '27'.repeat(32)
 export const approvalDigest = sha256(panelSecret)
 export function testPanel(service: DingTalk): PanelProof {

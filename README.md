@@ -15,7 +15,21 @@ pnpm smoke:pack
 pnpm e2e
 ```
 
-真实本机运行另需已登录的 `dws` 和专用 DSH 0.2.1-alpha.2。首次请按[本机配置](docs/LOCAL_HOST.md)建立 profile。已有部署先确认链接指向本工作树，再运行以下命令。
+## 多需求协作与本机宿主
+
+每个需求从最新 `origin/main` 检出独立分支。以下命令在仓库根目录执行，示例分支和路径按需替换。
+
+```sh
+git fetch origin
+git worktree add -b feature/example ../im-example origin/main
+(cd ../im-example && scripts/dsh-im-superagent env)
+```
+
+非 `main` 或 linked worktree 默认使用独立端口（58200–58999）和独立数据目录。只读 `env` 返回 JSON，可用 `--port`、`--data-dir` 指定其他隔离配置。开发和独立对抗验收使用合成数据，禁止连接常驻宿主。冻结提交独立验收通过后提 PR 合并 `main`。
+
+Orca 的 `github.pr_merged` 事件仅对目标为 `main` 的合并在干净主工作树调用 `scripts/dsh-im-superagent sync-main`，快进后重部署 58199。预检用 `sync-main --dry-run`，失败处置见[本机配置](docs/LOCAL_HOST.md)。
+
+主工作树的 `main` 运行真实宿主另需已登录的 `dws` 和专用 DSH 0.2.1-alpha.2。首次请按[本机配置](docs/LOCAL_HOST.md)建立 profile。已有部署先确认链接指向本工作树，再运行以下命令。
 
 ```sh
 scripts/dsh-im-superagent start
@@ -23,7 +37,7 @@ scripts/dsh-im-superagent status
 scripts/dsh-im-superagent open
 ```
 
-在 <http://127.0.0.1:3082/> 从侧栏进入 **Superagent → 钉钉消息**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型和其他来源。未经 Owner 明确指定安全目标和授权，禁止操作真实发信及发送授权接口。
+在 <http://127.0.0.1:58199/> 从侧栏进入 **Superagent → 钉钉消息**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型和其他来源。未经 Owner 明确指定安全目标和授权，禁止操作真实发信及发送授权接口。
 
 变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 同端口重启。保留 `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}`。通用 GitHub / 飞书来源部署另见 [SETUP](SETUP.md)。
 

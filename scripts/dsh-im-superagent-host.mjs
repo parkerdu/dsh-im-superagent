@@ -2,7 +2,7 @@ import { chmodSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
-import { guardedLlm, guardedLlmId } from './dsh-im-superagent-model.mjs'
+import { assertHostProfile, guardedLlm, guardedLlmId } from './dsh-im-superagent-model.mjs'
 import { hasProbeGate, probeModel } from './dsh-im-superagent-probe-llm.mjs'
 
 // Boot the installed DSH Web profile without importing any .env credentials.
@@ -15,17 +15,17 @@ const hostRequire = createRequire(hostManifest)
 const { load } = hostRequire('js-yaml')
 const config = join(process.env.DSH_HOME, 'profiles', profile, 'cordis.patch.yml')
 const patch = load(readFileSync(config, 'utf8'))
-const bind = patch.filter(row => row.id === 'webserver')
 const web = patch.filter(row => row.id === 'web-runtime')
 const llm = patch.filter(row => row.id === 'llm')
 const guards = patch.filter(row => row.id === undefined).flatMap(row => row.insert ?? []).filter(row => row.id === guardedLlmId)
 const app = patch.filter(row => row.id === 'dsh-superagent')
 const modelEnabled = patch.some(row => row.id === 'llm-pi-ai' && row.disabled === false)
 const address = '127.0.0.1'
-const port = 3082
-if (bind.length !== 1 || bind[0].config?.host !== address || bind[0].config?.port !== port) {
-  throw new Error('The dedicated profile must bind to 127.0.0.1:3082.')
+const port = Number(args[4])
+if (args.length !== 5 || args.slice(0, 4).join(' ') !== `--no-open --host ${address} --port`) {
+  throw new Error('Use the dedicated worktree launcher.')
 }
+assertHostProfile(patch, port, dirname(runtime))
 if (web.length !== 1 || web[0].config?.printUrl !== false || web[0].config?.openBrowser !== false) {
   throw new Error('Disable DSH browser URL logging and native handoff in the dedicated profile.')
 }

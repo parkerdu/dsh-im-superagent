@@ -1,6 +1,26 @@
 # 本地真实 DSH 插件运行与同端口重启规范
 
-本工作树以 DingTalk-only 模式运行真实 DeepSeek Harness Web 宿主。固定监听 `127.0.0.1:3082`。在本机打开 <http://127.0.0.1:3082/>，从宿主侧栏进入 **Superagent**，首个 Tab 为 **钉钉消息**。面板没有独立网页路径。新浏览器先运行 `scripts/dsh-im-superagent open` 完成 DSH 登录，浏览器随后回到固定根 URL。
+主工作树的 `main` 分支以 DingTalk-only 模式运行真实 DeepSeek Harness Web 宿主。固定监听 `127.0.0.1:58199`。在本机打开 <http://127.0.0.1:58199/>，从宿主侧栏进入 **Superagent**，首个 Tab 为 **钉钉消息**。面板没有独立网页路径。新浏览器先运行 `scripts/dsh-im-superagent open` 完成 DSH 登录，浏览器随后回到固定根 URL。
+
+## 多需求与隔离验证
+
+每个需求先 `git fetch origin`，从最新 `origin/main` 检出独立分支和工作树。运行 `scripts/dsh-im-superagent env` 只读获取 JSON。只有 `branch` 为 `main` 且 `isMainWorktree` 为 true 才使用常驻默认值。脚本从 Git 分支、git-dir 和 git-common-dir 判断，分离 HEAD 和 linked worktree 一律隔离。
+
+其他工作树按绝对路径哈希选择 58200–58999 的端口和 `~/.dsh/data/dsh-im-superagent-worktrees/<hash>`。端口冲突时保留原进程，用 `--port 59001` 和 `--data-dir <独立目录>` 指定配置，也可设置 `DSH_IM_SUPERAGENT_PORT`、`DSH_IM_SUPERAGENT_DATA_DIR`，命令行优先。所有启停命令应使用相同配置。显式或隐式引用 58199、主目录及其子目录均会被拒绝。独立 profile 的端口、stateDir、memoryDir 和插件链接必须匹配当前配置，禁止复用主 profile 或审批密钥。日常验证用 `pnpm e2e` 的临时回环端口和合成数据。
+
+## 合并与重部署
+
+冻结提交经独立对抗验收后提 PR 合入 `main`。将 Orca 的 `github.pr_merged` 限定为本仓库目标分支 `main`，在常驻主工作树根目录执行以下命令。
+
+```sh
+scripts/dsh-im-superagent sync-main
+```
+
+同步要求 `main` 主工作树完全干净，含未跟踪文件检查。先 `git fetch origin`，再 `git merge --ff-only origin/main`。本地领先或分叉时保留提交并报错。HEAD 未变输出 `up-to-date`，有更新才依次执行 `pnpm install --frozen-lockfile`、`pnpm build`、`scripts/dsh-im-superagent restart`、`scripts/dsh-im-superagent status`，核对 PID、回环监听、浏览器套接字和钉钉状态。任一步失败即停。
+
+- `sync-main --dry-run` 仍会 fetch 并比较提交，不移动 HEAD、不安装、不构建、不启停。预期结果为 `up-to-date` 或 `fast-forward`。
+- 若已快进但部署失败，排除故障后用 `sync-main --force-deploy` 重试。此选项在 HEAD 未变时也执行部署，仍须通过全部安全检查。恢复旧版本通过回退 PR 合入 `main` 后再次同步。
+- 首次切换旧端口前，由运维者在维护窗口用旧版本控制器停止原宿主，将原专用 patch 中 webserver 的端口更新为 58199，保留文件权限、目录、链接和密钥。首次引入本命令时先快进到包含它的提交，再用 `sync-main --force-deploy`。脚本不会自动接管其他端口的进程。
 
 ## 专用目录
 
@@ -26,7 +46,14 @@ pnpm build
 (
   set -eu
   umask 077
-  dsh_im_root="$HOME/.dsh/data/dsh-im-superagent"
+  host_config=$(scripts/dsh-im-superagent env)
+  dsh_im_root=$(printf '%s' "$host_config" | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+if config["branch"] != "main" or not config["isMainWorktree"] or config["port"] != 58199:
+    raise SystemExit("Use the primary main checkout and its default port.")
+print(config["dataDir"])')
+  test "$dsh_im_root" = "$HOME/.dsh/data/dsh-im-superagent"
   mkdir -p "$dsh_im_root/state" "$dsh_im_root/memory" "$dsh_im_root/runtime/runtime-host"
   npm install --prefix "$dsh_im_root/runtime/runtime-host" --cache "$dsh_im_root/runtime/npm-cache" \
     --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.1-alpha.2
@@ -68,7 +95,7 @@ if [line for line in patch.read_text().splitlines() if line.strip() and not line
 patch.write_text(f'''- id: webserver
   config:
     host: 127.0.0.1
-    port: 3082
+    port: 58199
 - id: web-runtime
   config:
     printUrl: false
@@ -126,4 +153,4 @@ pnpm verify && scripts/dsh-im-superagent restart
 
 Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环解锁端点的负、正 HTTP 状态和 Cookie 属性布尔值。审批密钥从本机文件读入进程内存，记录不含密钥、Cookie 值、proof 或浏览器登录凭据。
 
-获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。进入 **钉钉消息 → 钉钉账号 → 解锁发送审核**，在本机面板输入受保护的审批密钥，再核对被授权的收件目标和正文。刷新页面或重启后重新解锁。始终使用同一个 `127.0.0.1:3082` origin。
+获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。进入 **钉钉消息 → 钉钉账号 → 解锁发送审核**，在本机面板输入受保护的审批密钥，再核对被授权的收件目标和正文。刷新页面或重启后重新解锁。始终使用同一个 `127.0.0.1:58199` origin。

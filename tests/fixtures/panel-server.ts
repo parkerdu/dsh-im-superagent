@@ -481,7 +481,7 @@ export function usePanelServer(cleanup: () => void) {
     dingTalkCookie = undefined
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
       if (server.down) return new Response(null, { status: 404 })
-      const address = new URL(url, 'http://127.0.0.1:3082')
+      const address = new URL(url, 'http://127.0.0.1:58199')
       const path = address.pathname.replace('/orchestrator/api/', '')
       const method = init?.method ?? 'GET'
       const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined

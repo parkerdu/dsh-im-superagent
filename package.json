@@ -54,8 +54,8 @@
     "verify:full": "node scripts/verify.mjs --full",
     "smoke:pack": "node scripts/smoke-pack.mjs",
     "e2e": "node scripts/e2e.mjs",
-    "test:im": "vitest run tests/contracts/ tests/dingtalk tests/ding-avatar.spec tests/panel-dingtalk.spec tests/navigation.spec tests/core-engine.spec tests/dsh-im-superagent-model.spec tests/docs.spec",
-    "test:legacy": "vitest run --exclude 'tests/contracts/**' --exclude 'tests/{dingtalk*,ding-avatar,panel-dingtalk,navigation,core-engine,dsh-im-superagent-model,docs}.spec.{ts,tsx}'"
+    "test:im": "vitest run tests/contracts/ tests/im/ tests/dingtalk tests/ding-avatar.spec tests/panel-dingtalk.spec tests/navigation.spec tests/core-engine.spec tests/dsh-im-superagent-model.spec tests/docs.spec",
+    "test:legacy": "vitest run --exclude 'tests/contracts/**' --exclude 'tests/im/**' --exclude 'tests/{dingtalk*,ding-avatar,panel-dingtalk,navigation,core-engine,dsh-im-superagent-model,docs}.spec.{ts,tsx}'"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",

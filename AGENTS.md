@@ -38,10 +38,17 @@ Owner 决定产品行为、安全策略和契约变更。开发者实现最小�
 - 提交前检查 `git diff --check` 和 `git status --short`，交付冻结 SHA、命令、实测耗时、失败与回滚方法。
 - 参阅[测试标准](docs/TESTING_STANDARD.md)、[独立验收手册](.agents/skills/verify/SKILL.md)、[禁例](IMPOSSIBLE.md)。
 
+## 多需求协作
+
+1. 每个需求先 `git fetch origin`，从最新 `origin/main` 检出独立分支和工作树。运行 `scripts/dsh-im-superagent env` 核对分支、工作树、端口和目录。
+2. 非 `main` 分支、分离 HEAD 和所有 linked worktree 只用独立端口与独立目录。禁止占用 58199、复用主数据或重定向主 profile。验收使用临时 HOME 与合成数据。
+3. 冻结提交后由独立工作树对抗验收，通过后提 PR 合入 `main`。Orca 收到目标为 `main` 的 `github.pr_merged` 后，在常驻主工作树执行 `scripts/dsh-im-superagent sync-main`。
+4. 自动同步要求主工作树在 `main` 且完全干净。只允许快进，更新后安装、构建、重启并检查 58199。失败即停，修复后按[本机手册](docs/LOCAL_HOST.md)重试。
+
 ## 本机真实宿主
 
 - [首次配置和只读核验](docs/LOCAL_HOST.md)只在指定工作树执行。已有专用 profile 与审批密钥必须沿用，临时验收工作树不得重定向链接。
-- 固定使用 <http://127.0.0.1:3082/>。新浏览器运行 `scripts/dsh-im-superagent open`，从宿主侧栏进入 **Superagent → 钉钉消息**。面板无独立网页路径。
+- 主工作树的 `main` 固定使用 <http://127.0.0.1:58199/>。新浏览器运行 `scripts/dsh-im-superagent open`，从宿主侧栏进入 **Superagent → 钉钉消息**。面板无独立网页路径。
 - `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}` 分别存放编排库、记忆和专用宿主。保持原目录与权限，runtime 为 0700，profile 补丁、日志及根下 approval-secret 为 0600。
 - 使用 `scripts/dsh-im-superagent start`、`status`、`stop` 管理。实际部署变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 在原端口重启。冲突时保留原进程。
 - 专用宿主固定 DSH 0.2.1-alpha.2，使用当前 DWS profile。GitHub 和飞书关闭，模型默认关闭。保留归档和投影恢复，拟稿与抽取任务排队。

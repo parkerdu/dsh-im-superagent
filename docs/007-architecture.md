@@ -459,6 +459,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
+| `tests/im/worktree.spec.ts` | Real Git worktree isolation and fast-forward deployment checks for `scripts/dsh-im-superagent` |
 | `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |
 | `tests/panel-dingtalk.spec.tsx` | DingTalk home, review and manual send actions, polling, and the inspector |

@@ -3,6 +3,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,15 +20,109 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNTIME = Path.home() / '.dsh/data/dsh-im-superagent/runtime'
-DSH_HOME = RUNTIME / 'dsh-home'
-CLI = RUNTIME / 'runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js'
+MAIN_DATA = Path.home() / '.dsh/data/dsh-im-superagent'
+MAIN_PORT = 58199
 HOST = ROOT / 'scripts/dsh-im-superagent-host.mjs'
 MODEL_CONFIG = ROOT / 'scripts/dsh-im-superagent-model.mjs'
 PROFILE = 'im-superagent'
-ADDRESS = '127.0.0.1:3082'
-URL = 'http://' + ADDRESS
-PID_FILE = RUNTIME / 'host.json'
+
+
+def git(*args):
+    return subprocess.run(['git', *args], cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+def worktree():
+    if any(key in os.environ for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')):
+        raise RuntimeError('Remove Git directory and index overrides before running the host controller.')
+    top, local, common = git('rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir').splitlines()
+    if Path(top).resolve() != ROOT:
+        raise RuntimeError('Run the controller from its own Git repository.')
+    return git('rev-parse', '--abbrev-ref', 'HEAD'), (ROOT / local).resolve() == (ROOT / common).resolve()
+
+
+def configuration(args):
+    branch, primary = worktree()
+    main = primary and branch == 'main'
+    slug = hashlib.sha256(os.fsencode(ROOT)).hexdigest()[:12]
+    default_port = MAIN_PORT if main else 58200 + int(slug, 16) % 800
+    default_data = MAIN_DATA if main else MAIN_DATA.with_name('dsh-im-superagent-worktrees') / slug
+    port = args.port if args.port is not None else default_port
+    if not 1 <= port <= 65535:
+        raise RuntimeError('Port must be between 1 and 65535.')
+    if args.data_dir == '':
+        raise RuntimeError('Empty data directory.')
+    data = Path(args.data_dir or default_data).expanduser().resolve()
+    if not main:
+        if port == MAIN_PORT:
+            raise RuntimeError('Port 58199 is reserved for main in the primary worktree.')
+        # Include aliases, descendants and ancestors on case-insensitive volumes.
+        reserved = Path(str(MAIN_DATA.resolve()).casefold())
+        candidate = Path(str(data).casefold())
+        if reserved == candidate or reserved in candidate.parents or candidate in reserved.parents:
+            raise RuntimeError('The main data directory is reserved for main in the primary worktree.')
+    return dict(branch=branch, isMainWorktree=primary, port=port, dataDir=str(data))
+
+
+def check_clean():
+    if worktree() != ('main', True):
+        raise RuntimeError('sync-main requires branch main in the primary worktree.')
+    if git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'):
+        raise RuntimeError('sync-main requires a clean worktree. Commit or move local changes first.')
+
+
+def sync_main(args, config):
+    check_clean()
+    if config['port'] != MAIN_PORT or Path(config['dataDir']) != MAIN_DATA.resolve():
+        raise RuntimeError('sync-main requires the default main port and data directory.')
+    git('fetch', 'origin')
+    old = git('rev-parse', 'HEAD')
+    target = git('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}')
+    # A deleted or excluded remote branch can leave a stale tracking ref.
+    fetched = ROOT / git('rev-parse', '--git-path', 'FETCH_HEAD')
+    if not any(line.startswith(target.encode() + b'\t') and b"\tbranch 'main' of " in line
+               for line in fetched.read_bytes().splitlines()):
+        raise RuntimeError('origin/main was not fetched.')
+    if subprocess.run(['git', 'merge-base', '--is-ancestor', old, target], cwd=ROOT).returncode:
+        raise RuntimeError('Cannot fast-forward to origin/main. Resolve local commits before deployment.')
+    check_clean()
+    if args.dry_run:
+        print('up-to-date' if old == target else f'fast-forward {old} -> {target}')
+        if old != target or args.force_deploy:
+            print('dry-run: would deploy to 127.0.0.1:58199')
+        return
+    if git('rev-parse', '--verify', 'origin/main^{commit}') != target:
+        raise RuntimeError('Ambiguous origin/main reference.')
+    git('merge', '--ff-only', '--no-overwrite-ignore', '--no-autostash', 'origin/main')
+    check_clean()
+    if git('rev-parse', 'HEAD') != target:
+        raise RuntimeError('Unexpected HEAD after merge. Deployment cancelled.')
+    if old == target and not args.force_deploy:
+        print('up-to-date')
+        return
+    deployment_env = dict(os.environ, DSH_IM_SUPERAGENT_PORT=str(MAIN_PORT),
+                          DSH_IM_SUPERAGENT_DATA_DIR=str(MAIN_DATA))
+    for command_line in (['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'build'],
+                         ['scripts/dsh-im-superagent', 'restart'], ['scripts/dsh-im-superagent', 'status']):
+        check_clean()
+        if git('rev-parse', 'HEAD') != target:
+            raise RuntimeError('HEAD changed during deployment.')
+        subprocess.run(command_line, cwd=ROOT, env=deployment_env, check=True)
+
+
+def configure_host(config):
+    global RUNTIME, DSH_HOME, CLI, ADDRESS, URL, PID_FILE, PORT
+    data = Path(config['dataDir'])
+    PORT = config['port']
+    RUNTIME = data / 'runtime'
+    DSH_HOME = RUNTIME / 'dsh-home'
+    CLI = RUNTIME / 'runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js'
+    ADDRESS = f'127.0.0.1:{PORT}'
+    URL = 'http://' + ADDRESS
+    PID_FILE = RUNTIME / 'host.json'
+    for path in (data / 'state', data / 'memory', RUNTIME, DSH_HOME, DSH_HOME / 'profiles',
+                 DSH_HOME / 'profiles' / PROFILE, RUNTIME / 'host.lock', PID_FILE):
+        if path.is_symlink():
+            raise RuntimeError('Refusing redirected host data, runtime or profile paths.')
 
 
 def command():
@@ -35,7 +130,7 @@ def command():
     if not node or not CLI.is_file():
         raise RuntimeError('Install the pinned DSH host and put Node.js on PATH.')
     return [str(Path(node).resolve()), str(HOST), PROFILE,
-            '--no-open', '--host', '127.0.0.1', '--port', '3082']
+            '--no-open', '--host', '127.0.0.1', '--port', str(PORT)]
 
 
 def identity(pid, args):
@@ -50,10 +145,10 @@ def identity(pid, args):
 
 
 def listeners():
-    result = subprocess.run(['lsof', '-nP', '-iTCP:3082', '-sTCP:LISTEN', '-Fpn'],
+    result = subprocess.run(['lsof', '-nP', f'-iTCP:{PORT}', '-sTCP:LISTEN', '-Fpn'],
                             capture_output=True, text=True)
     if result.returncode not in (0, 1) or result.stderr:
-        raise RuntimeError('Could not inspect the fixed port with lsof.')
+        raise RuntimeError('Could not inspect the selected port with lsof.')
     pid = None
     sockets = set()
     for line in result.stdout.splitlines():
@@ -129,9 +224,17 @@ def status():
 def configure_model(enable_model, operation):
     args = [command()[0], str(MODEL_CONFIG), str(CLI.parent.parent / 'package.json'),
             str(DSH_HOME / 'profiles' / PROFILE / 'cordis.patch.yml'), str(Path.home() / '.dsh/settings.yaml'),
-            'enabled' if enable_model else 'disabled', operation]
+            'enabled' if enable_model else 'disabled', operation, str(PORT), str(RUNTIME.parent)]
     if subprocess.run(args, cwd=ROOT, capture_output=True).returncode:
-        raise RuntimeError('Could not prepare the private DSH model configuration. Check the profile mode and local provider settings.')
+        raise RuntimeError('Could not prepare the private DSH model configuration. Check profile permissions, port, stateDir, memoryDir and provider settings.')
+
+
+def check_install():
+    if not (ROOT / 'lib/index.js').is_file() or not (ROOT / 'lib/client.js').is_file():
+        raise RuntimeError('Run pnpm build in this worktree before starting.')
+    manifest = json.loads((DSH_HOME / 'profiles' / PROFILE / 'package.json').read_text())
+    if manifest.get('dependencies', {}).get('dsh-superagent') != 'link:' + str(ROOT):
+        raise RuntimeError('The dedicated profile must link to this worktree.')
 
 
 def start(enable_model):
@@ -141,13 +244,9 @@ def start(enable_model):
             raise RuntimeError('Use restart --enable-local-llm to enable the model on a running host.')
         return status()
     if listeners():
-        raise RuntimeError('The fixed port is in use. No process was stopped.')
+        raise RuntimeError('The selected port is in use. No process was stopped.')
     args = command()
-    if not (ROOT / 'lib/index.js').is_file() or not (ROOT / 'lib/client.js').is_file():
-        raise RuntimeError('Run pnpm build in this worktree before starting.')
-    manifest = json.loads((DSH_HOME / 'profiles' / PROFILE / 'package.json').read_text())
-    if manifest.get('dependencies', {}).get('dsh-superagent') != 'link:' + str(ROOT):
-        raise RuntimeError('The dedicated profile must link to this worktree.')
+    check_install()
     configure_model(enable_model, 'write')
     environment = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'USER', 'LOGNAME')
                    if key in os.environ}
@@ -187,7 +286,7 @@ def stop():
                 raise RuntimeError('Dedicated host did not stop. No forced signal was sent.')
             time.sleep(0.25)
     if listeners():
-        raise RuntimeError('The fixed port is still in use. No further signal was sent.')
+        raise RuntimeError('The selected port is still in use. No further signal was sent.')
     if pid and browser_ready(pid):
         browser_socket(pid).unlink(missing_ok=True)
     if pid and private_socket(probe_socket(pid)):
@@ -236,13 +335,32 @@ def probe_model():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open', 'probe-model'))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open', 'probe-model', 'env', 'sync-main'))
+    parser.add_argument('--port', type=int, default=os.environ.get('DSH_IM_SUPERAGENT_PORT'))
+    parser.add_argument('--data-dir', default=os.environ.get('DSH_IM_SUPERAGENT_DATA_DIR'))
+    parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--force-deploy', action='store_true')
     parser.add_argument('--enable-local-llm', action='store_true', help='Load the approved local default model for this launch.')
     args = parser.parse_args()
     action = args.action
     if args.enable_local_llm and action not in ('start', 'restart'):
         parser.error('--enable-local-llm requires start or restart.')
+    if (args.dry_run or args.force_deploy) and action != 'sync-main':
+        parser.error('--dry-run and --force-deploy require sync-main.')
+    config = configuration(args)
+    configure_host(config)
+    if action == 'env':
+        print(json.dumps(config, ensure_ascii=False))
+        return
+    if action == 'sync-main':
+        # Serialize overlapping merge events without creating a lock in the worktree.
+        lock_fd = os.open(ROOT, os.O_RDONLY)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            return sync_main(args, config)
+        finally:
+            os.close(lock_fd)
     os.umask(0o077)
     RUNTIME.mkdir(parents=True, exist_ok=True)
     if RUNTIME.is_symlink() or stat.S_IMODE(RUNTIME.stat().st_mode) != 0o700 or RUNTIME.stat().st_uid != os.getuid():
@@ -250,6 +368,7 @@ def main():
     with (RUNTIME / 'host.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == 'restart':
+            check_install()
             configure_model(args.enable_local_llm, 'check')
         if action in ('stop', 'restart'):
             stop()
@@ -265,6 +384,6 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (KeyError, OSError, RuntimeError, ValueError) as error:
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

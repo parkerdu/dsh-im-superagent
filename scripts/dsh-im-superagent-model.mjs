@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const pi = 'llm-pi-ai'
@@ -54,7 +54,18 @@ function modelConfig(settings) {
   ]
 }
 
-export function configureModel({ patch, settings, enable, check = false, yaml }) {
+export function assertHostProfile(rows, port, dataDir) {
+  const bind = rows.filter(row => row.id === 'webserver')
+  const apps = rows.filter(row => row.id === app)
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || bind.length !== 1 ||
+      bind[0].config?.host !== '127.0.0.1' || bind[0].config?.port !== port ||
+      apps.length !== 1 || apps[0].config?.stateDir !== join(dataDir, 'state') ||
+      apps[0].config?.memoryDir !== join(dataDir, 'memory')) {
+    throw new Error('The profile must match the selected loopback port and dedicated state and memory directories.')
+  }
+}
+
+export function configureModel({ patch, settings, enable, check = false, yaml, port, dataDir }) {
   const original = privateConfig(patch, file => readFileSync(file, 'utf8'))
   let rows
   let desired
@@ -65,6 +76,7 @@ export function configureModel({ patch, settings, enable, check = false, yaml })
   if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== 'string' && !Array.isArray(row?.insert))) {
     throw new Error('Invalid dedicated profile patch.')
   }
+  assertHostProfile(rows, port, dataDir)
   const matches = rows.filter(row => row.id === app)
   if (matches.length !== 1 || matches[0].config?.dingtalkEnabled !== true) throw new Error('Configure the dedicated DingTalk app first.')
   matches[0].config.dingtalkModelJobs = false
@@ -92,8 +104,9 @@ export function configureModel({ patch, settings, enable, check = false, yaml })
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
   try {
-    const [manifest, patch, settings, mode, operation] = process.argv.slice(2)
-    configureModel({ patch, settings, enable: mode === 'enabled', check: operation === 'check', yaml: createRequire(manifest)('js-yaml') })
+    const [manifest, patch, settings, mode, operation, port, dataDir] = process.argv.slice(2)
+    configureModel({ patch, settings, enable: mode === 'enabled', check: operation === 'check',
+      port: Number(port), dataDir, yaml: createRequire(manifest)('js-yaml') })
   } catch {
     // Parser and filesystem exceptions can include source snippets. Keep all subprocess diagnostics static.
     console.error('Could not prepare the private DSH model configuration. Check the profile mode and local provider settings.')

@@ -141,7 +141,7 @@ it('passes a deadline, permits request cancellation, and caps concurrent upstrea
 it('keeps the binary HTTP endpoint within the existing same-origin access boundary', async () => {
   let handler!: (req: IncomingMessage, res: ServerResponse) => Promise<void>
   const avatar = vi.fn(async () => ({ type: 'image/png', body: png }))
-  const ctx = { webServer: { host: '127.0.0.1', port: 3082,
+  const ctx = { webServer: { host: '127.0.0.1', port: 58199,
     register: (route: { handler: typeof handler }) => { handler = route.handler; return () => {} } } } as unknown as Context
   registerHttp(ctx, { ready: Promise.resolve(), dingtalk: { avatar } } as unknown as HttpHost)
   const invoke = async (headers: IncomingMessage['headers']) => {
@@ -149,10 +149,10 @@ it('keeps the binary HTTP endpoint within the existing same-origin access bounda
     await handler({ method: 'GET', url: avatarPrefix + 'A'.repeat(32), headers } as IncomingMessage, res as unknown as ServerResponse)
     return res
   }
-  expect((await invoke({ host: '127.0.0.1:3082' })).writeHead.mock.calls[0]?.[0]).toBe(403)
-  expect((await invoke({ host: '127.0.0.1:3082', 'x-orchestrator-request': '1', origin: 'https://example.com' })).writeHead.mock.calls[0]?.[0]).toBe(403)
+  expect((await invoke({ host: '127.0.0.1:58199' })).writeHead.mock.calls[0]?.[0]).toBe(403)
+  expect((await invoke({ host: '127.0.0.1:58199', 'x-orchestrator-request': '1', origin: 'https://example.com' })).writeHead.mock.calls[0]?.[0]).toBe(403)
   expect(avatar).not.toHaveBeenCalled()
-  const response = await invoke({ host: '127.0.0.1:3082', 'x-orchestrator-request': '1' })
+  const response = await invoke({ host: '127.0.0.1:58199', 'x-orchestrator-request': '1' })
   expect(response.writeHead).toHaveBeenCalledWith(200, expect.objectContaining({
     'content-type': 'image/png', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   }))
