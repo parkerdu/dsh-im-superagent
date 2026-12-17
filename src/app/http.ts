@@ -23,6 +23,11 @@ import type { LinkTarget, ViewHost } from './views/records.ts'
 import type { Variable } from './execution-environment.ts'
 import { policyHistory } from './settings-history.ts'
 import { DingTalkError, type DingTalk } from '../dingtalk/service.ts'
+import { imRoutes } from './im-http.ts'
+import type { LocalPicker } from './local-picker.ts'
+import { ProjectionBlocked } from '../brain/memory-port.ts'
+import { MemoryConflict } from '../brain/memory/rules-store.ts'
+import { SkillError } from '../brain/skills-registry.ts'
 import { avatarPrefix } from '../dingtalk/avatar.ts'
 import { panelDenied, type PanelProof } from '../dingtalk/approval.ts'
 import { overview } from './views/overview.ts'
@@ -33,6 +38,7 @@ import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 
 export interface HttpHost {
   readonly store: Store
+  readonly pickLocalSkill?: LocalPicker
   readonly dingtalk?: DingTalk
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
@@ -71,6 +77,7 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
     if (size > maxBytes) throw new RouteError(400, `Request exceeds ${maxBytes} bytes`)
     chunks.push(bytes)
   }
+  if (!size && req.url?.split('?')[0]?.endsWith('/skills/pick-local')) return {}
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
   catch { throw new RouteError(400, 'The request body is not JSON') }
 }
@@ -84,6 +91,9 @@ export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, 
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
+  if (error instanceof ProjectionBlocked) return [409, { error: 'blocked' }]
+  if (error instanceof MemoryConflict) return [409, { error: error.message }]
+  if (error instanceof SkillError) return [error.message === 'picker_unavailable' ? 503 : 400, { error: error.message }]
   if (error instanceof z.ZodError) {
     const issues = error.issues.map(issue => ({ path: issue.path.join('.'), message: issue.message }))
     return [400, { error: `Invalid settings: ${issues.map(issue => issue.path).join(', ')}`, issues }]
@@ -314,7 +324,7 @@ function routes(runtime: HttpHost): Routes {
 function decoded(segment: string): string {
   try { return decodeURIComponent(segment) } catch { throw new RouteError(400, 'A path segment has a malformed escape') }
 }
-function match(table: Routes, method: string, segments: string[]) {
+function match(table: Routes | ReturnType<typeof imRoutes>, method: string, segments: string[]) {
   for (const [route, run] of Object.entries(table)) {
     const [verb, path] = route.split(' ') as [string, string]
     const pattern = path.split('/')
@@ -328,7 +338,7 @@ function match(table: Routes, method: string, segments: string[]) {
 }
 export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
-  const table = routes(runtime)
+  const table = routes(runtime), im = imRoutes(runtime)
   const disposers = [
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -351,18 +361,22 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
           } finally { res.off('close', close) }
           return
         }
-        const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
+        const parts = url.pathname.slice('/orchestrator/api/'.length).split('/')
+        const method = req.method ?? 'GET'
+        const canonical = parts[0] === 'im' && parts[1] === 'dingtalk'
+        const route = match(im, method, parts) ?? match(table, method, canonical ? parts.slice(1) : parts)
+        if (route && 'channel' in route.params && !canonical) throw new RouteError(404, 'Unknown channel')
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
         const panel = (): PanelProof => {
           const { origin, host, cookie } = req.headers
           if (origin !== `${protocol}//${host}` || req.headers['sec-fetch-site'] !== 'same-origin') throw panelDenied()
           const pair = cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(`${PanelCookie}=`))
-          const proof = req.headers['x-dingtalk-panel-proof']
+          const proof = req.headers['x-im-panel-proof'] ?? req.headers['x-dingtalk-panel-proof']
           return { origin, cookie: pair?.slice(PanelCookie.length + 1), proof: typeof proof === 'string' ? proof : undefined }
         }
         const panelCookie = (value: string, maxAge: number) => {
-          res.setHeader('set-cookie', `${PanelCookie}=${value}; Path=/orchestrator/api/dingtalk/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${protocol === 'https:' ? '; Secure' : ''}`)
+          res.setHeader('set-cookie', `${PanelCookie}=${value}; Path=/orchestrator/api/${canonical ? 'im/' : 'dingtalk/'}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${protocol === 'https:' ? '; Secure' : ''}`)
         }
         json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), panel, panelCookie }))
       } catch (error) { json(res, ...failure(error)) }

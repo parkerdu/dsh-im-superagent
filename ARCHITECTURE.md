@@ -2,20 +2,17 @@
 
 本仓库以 `cordis.patch.yml` 注册一个 DSH bundle，保留主入口 `dsh-superagent`、可选事件源和 Session 预设。运行目录与插件源码分离。
 
-## M0 实际路径
+## M1-A 运行路径
 
 1. `src/index.ts` 以 `src/deployment.ts` 配置启动 `src/app/runtime.ts`。Runtime 组装 Store、领域 Engine、执行器和钉钉服务。
 2. `src/core/` 表达工单、触发、评估与分配规则。`src/sources/` 管理 GitHub 和飞书机器人来源。`src/executor/` 适配 DSH 执行。
-3. `src/dingtalk/service.ts` 同时处理双流、归档、预览、草稿、记忆任务和发送。协议在 `dws.ts`，授权在 `approval.ts`，无工具模型请求在 `model.ts`。
-4. `src/app/http.ts` 注册回环管理路由。浏览器经 `/orchestrator/api/dingtalk/*` 与 `/orchestrator/api/memory/*` 访问服务。
-5. `src/client/route.ts` 的 HOME 是 `{ page: 'dingtalk' }`，`src/client/dingtalk.tsx` 渲染工作台。没有独立网页、渠道注册表或多 IM 切换栏。
+3. `src/dingtalk/service.ts` 保留构造器，装配 `src/channels/dingtalk/` 协议适配器、`src/im-core/` 渠道服务和 `src/brain/` 端口。无工具模型请求由 `src/app/draft-model.ts` 注入。
+4. `src/app/http.ts` 统一校验回环同源请求，委派到 [M1-A 接口](docs/IM_API.md) 或兼容的 `/orchestrator/api/dingtalk/*`。
+5. `src/client/route.ts` 的 HOME 是 `{ page: 'dingtalk' }`，现有工作台和治理页保留。当前仅注册钉钉。
 
-当前 Store 打开 `stateDir/orchestrator.sqlite`。编排状态与钉钉表共库，DingTalk 通过同一连接负责 `dt_*`。其中 `dt_display_message` 与业务表 `dt_message` 分离。
-`src/dingtalk/memory.ts` 独占 `memoryDir/.ledger.sqlite` 与受管的 `memory.md`、`people.md`、`notes/` 投影。专用宿主启动时保留恢复，暂停新的模型任务。
+Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_message`，业务入站进 `dt_message`。记忆中心复用原账本，新增工作区隔离大小写不敏感卷上的新旧索引。
 
-## M1 目标五层
-
-以下是批准的迁移契约，不代表已创建这些文件或已切库。UI 原型定稿后逐步收敛。
+## M1 分层
 
 | 层 | 责任与依赖 |
 | --- | --- |
@@ -26,7 +23,7 @@
 | L5 client | 通过 HTTP 调用 app。允许类型和守卫白名单的浏览器安全导出，禁止加载宿主运行时 |
 
 运行时由 app 注入依赖。静态方向为 `client → app（HTTP/类型）`、`app → {brain, im-core, channels}`、`channels → im-core → brain 的端口`。
-M0 守卫检查直接静态依赖和字面量动态导入，不能证明任意间接依赖或计算路径安全。
+守卫检查直接静态依赖和字面量动态导入，不能证明任意间接依赖或计算路径安全。
 
 ## IM ↔ SuperAgent 契约（M1）
 
@@ -47,7 +44,7 @@ reply 仅形成待审核草稿。其余结果分别静默结束、询问操作�
 | --- | --- | --- |
 | `orchestrator.sqlite` | `app/store.ts` 执行 brain/core 领域事务 | 工单、触发、评估、执行轨迹，不含 IM 展示缓存或长期记忆 |
 | `im-archive.sqlite` | `im-core/archive-store.ts` | 会话、独立展示缓存、业务入站、草稿、投递、白名单、屏蔽和建群状态 |
-| `memory-workspace/` | `brain/memory/ledger.ts` | `.ledger.sqlite`、`MEMORY.md`、`notes/rules/*`、知识笔记和快照。业务 Worker 物理只读，Steward 无规矩写权限 |
+| `memoryDir/` | `brain/memory/ledger.ts` | `.ledger.sqlite`、旧投影和 `memory-workspace/` 下的索引、规矩、知识笔记和快照。业务 Worker 物理只读，Steward 无规矩写权限 |
 
-迁移先以契约锁定现状，再从 service 分出仓储、双流监督、预览、审核和授权，最后收窄协议适配。切换唯一写者前核对幂等键、版本和恢复结果。禁止双写和静默改目录。
+首次打开归档时按白名单复制旧表，保留 rowid 和幂等键。双向比对所有行并执行 quick_check 后才移除旧表。发生冲突时停止启动，禁止双写。
 验收见[可靠性约束](docs/RELIABILITY.md)和[存量债本](docs/exec-plans/debt.md)。

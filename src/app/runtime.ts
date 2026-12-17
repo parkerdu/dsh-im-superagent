@@ -38,9 +38,10 @@ import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
-import { Dws } from '../dingtalk/dws.ts'
+import { Dws } from '../channels/dingtalk/dws.ts'
+import { openArchive } from '../im-core/archive-store.ts'
 import { DingTalk } from '../dingtalk/service.ts'
-import { dingTalkModel } from '../dingtalk/model.ts'
+import { draftModel } from './draft-model.ts'
 import { feishuSettings } from '../sources/feishu.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
@@ -62,6 +63,7 @@ const now = (): string => new Date().toISOString()
 export class Runtime extends Service implements SourceHost {
   readonly store: Store
   readonly dingtalk: DingTalk
+  private readonly archive: ReturnType<typeof openArchive>
   readonly setup: Setup
   readonly prompts: Prompts
   readonly effects: Effects
@@ -96,7 +98,7 @@ export class Runtime extends Service implements SourceHost {
     const compromised = (error: Error) => { this.runtimeHealth.set({ state: 'error', detail: error.message }); this.stopped.abort() }
     const release = lockSync(machine.stateDir, { stale: 30_000, onCompromised: compromised })
     this.releaseLock = async () => { release() }
-    let opened: Store | undefined
+    let opened: Store | undefined, archive: ReturnType<typeof openArchive> | undefined
     try {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
@@ -105,9 +107,10 @@ export class Runtime extends Service implements SourceHost {
         try { dws = new Dws(executable(machine.dingtalk.cli, process.env.PATH ?? ''), machine.stateDir, this.lifetime, machine.dingtalk.profile) }
         catch { /* The workbench remains available while the CLI is missing. */ }
       }
-      this.dingtalk = new DingTalk(store.db, work => store.atomic(work), dws, dingTalkModel(ctx, () => store.settings()),
+      archive = this.archive = openArchive(machine.stateDir)
+      this.dingtalk = new DingTalk(archive.db, archive.atomic, dws, draftModel(ctx, () => store.settings()),
         machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
-        undefined, machine.dingtalk?.modelJobs)
+        undefined, !!machine.dingtalk && machine.dingtalk.modelJobs !== false)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -184,7 +187,7 @@ export class Runtime extends Service implements SourceHost {
       this.ready = this.initialize()
     } catch (error) {
       // Release the database and state lock if initialization fails so an in-process restart can reacquire them.
-      try { opened?.close() } finally { release() }
+      try { archive?.close(); opened?.close() } finally { release() }
       throw error
     }
   }
@@ -263,7 +266,7 @@ export class Runtime extends Service implements SourceHost {
     } finally {
       // Close the database before releasing the directory lock so another process cannot open the database mid-write; a compromised lock may already be released.
       this.setup.restore()
-      try { this.store.close() } finally {
+      try { this.archive.close(); this.store.close() } finally {
         const unreleased = (error: unknown) => { this.ctx.logger.warn('dsh-superagent could not release its state directory lock: %s',
           String(error)) }
         await this.releaseLock?.().catch(unreleased)

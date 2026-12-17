@@ -26,7 +26,7 @@ scripts/dsh-im-superagent sync-main
 
 | 路径 | 用途 |
 | --- | --- |
-| `~/.dsh/data/dsh-im-superagent/state` | `stateDir`，包含 `orchestrator.sqlite` |
+| `~/.dsh/data/dsh-im-superagent/state` | `stateDir`，包含 `orchestrator.sqlite` 和 `im-archive.sqlite` |
 | `~/.dsh/data/dsh-im-superagent/memory` | `memoryDir`，保存实际接收后生成的记忆 |
 | `~/.dsh/data/dsh-im-superagent/runtime` | 运行目录，权限 `0700` |
 | `runtime/dsh-home/profiles/im-superagent/cordis.patch.yml` | 独立 DSH 配置，权限 `0600`。同目录的 `package.json` 将 bundle 链接到本工作树 |

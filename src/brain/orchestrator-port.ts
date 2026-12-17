@@ -1,0 +1,19 @@
+import type { CorrectionRequest, CorrectionRoute } from './memory/correction-router.ts'
+import type { MemoryContext, MemoryInput } from './memory-port.ts'
+export type SourceResult =
+  | { kind: 'reply'; text: string; citedUrls: string[]; memoryVersion: number; sources: string[]; sourceIds?: string[]; invokedSkills?: string[] }
+  | { kind: 'no_reply'; reason: string }
+  | { kind: 'ask_owner'; question: string; missingClues: string[] }
+  | { kind: 'defer'; retryAfterMs: number; reason: string }
+  | { kind: 'failed'; userMessage: string; retryable: boolean }
+
+export interface InboundMessageEvent {
+  id: string; scope: MemoryContext; source?: MemoryInput['source']; context: MemoryInput['conversationContext']
+  kind?: 'dm' | 'group'; correctionFeedback?: string; originalDraft?: string
+}
+export interface BrainPort {
+  submitInbound(event: InboundMessageEvent, signal: AbortSignal): Promise<SourceResult>
+  redraftWithClue(draftId: string, ownerClue: string, signal: AbortSignal): Promise<SourceResult>
+  redraftWithCorrection(req: CorrectionRequest, signal: AbortSignal): Promise<{ routing: CorrectionRoute; result: SourceResult }>
+  health(): { ready: boolean; activeWorkers: number }
+}

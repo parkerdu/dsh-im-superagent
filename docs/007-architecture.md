@@ -12,9 +12,10 @@ flowchart TB
   tools[Session tools] --> engine
   http[Management routes] --> engine
   http --> ding[DingTalk]
-  ding -->|dt_* tables| store
+  ding -->|dt_* tables| archive[ArchiveStore]
   ding --> approval[PanelApproval]
-  ding --> memory[Memory ledger and projections]
+  ding --> brain[Brain ports]
+  brain --> memory[Memory ledger and projections]
   ding --> dws[DWS adapter]
   engine[Engine] -->|Repositories| store[Store]
   engine -->|Policy| policy[Policy]
@@ -267,7 +268,7 @@ Each model request binds the Session to the current prompt revision. The revisio
   | --- | --- |
   | Triggers, Threads, Decisions, Tickets, Assignments | Engine |
   | A Source's read positions, and the meta it keeps on its Threads (`label`, `url`, `facts` and its own keys) | That Source, through `SourceContext` |
-  | DingTalk archive, display cache, jobs, drafts and sends in the shared Store | DingTalk |
+  | IM archive, display cache, jobs, drafts and sends | ArchiveStore |
   | Scoped memory ledger and managed Markdown | Memory under the canonical root lock |
   | Settings and their history | Settings |
   | Prompt versions | Prompts |
@@ -362,13 +363,24 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
+| `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts` | Channel and memory routes, native picker and isolated model requests |
+| `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts` | Bounded draft agent and high-level result and memory contracts |
+| `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
+| `src/brain/memory/ledger.ts`, `center.ts`, `snapshots.ts` | Durable workspace projections, scoped changes and rollback |
+| `src/brain/memory/rules-store.ts`, `correction-router.ts`, `steward.ts`, `injector.ts` | Rule checks, corrections, note maintenance and read-only context |
+| `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
+| `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-proxy.ts` | Catch-up, display cache, archive migration and pinned image fetching |
+| `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
+| `src/im-core/approval.ts`, `outbound-gate.ts`, `auto-release.ts`, `text.ts` | Panel sessions, content checks, per-conversation release and normalization |
+| `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts` | Protocol transport, mapping, verified identities and avatar hosts |
+| `src/client/draft-labels.ts` | Bilingual draft status labels |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
 | `src/dingtalk/avatar.ts` | Account-scoped avatar references, pinned public CDN requests and a bounded bitmap cache |
 | `src/dingtalk/approval.ts` | Operator bootstrap, origin-bound panel sessions and single-use send approvals |
 | `src/dingtalk/errors.ts` | Structured DingTalk operation refusals |
 | `src/dingtalk/text.ts` | Reply body normalization shared by drafting and delivery |
 | `src/dingtalk/dws.ts` | Profile selection, dual personal IM listeners, history catch-up and manual send receipts |
-| `src/dingtalk/service.ts` | SQLite conversation archive, review control, send claims and durable jobs |
+| `src/dingtalk/service.ts` | Compatibility constructor wiring the transport and model into the channel service |
 | `src/dingtalk/memory.ts` | Scoped Markdown projections, the commit ledger and a cross-process writer lock |
 | `src/dingtalk/model.ts` | Tool-free model requests for review drafting and structured memory proposals |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -455,6 +467,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
+| `tests/im/backend.spec.ts` | Loopback review, skill loading, group recovery, external replies and archive migration |
+| `tests/im/memory.spec.ts` | File protection, competing revisions, injection, rules and rollback |
+| `tests/im/protocol.spec.ts` | Isolated CLI for permanent refusals, transient errors and rich text |
 | `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |
 | `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
@@ -477,7 +492,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 
 ## Persistence
 
-One SQLite file, `<stateDir>/orchestrator.sqlite`, which only the Store opens.
+Store owns `<stateDir>/orchestrator.sqlite`. ArchiveStore imports the old IM tables once and owns `<stateDir>/im-archive.sqlite`. Memory keeps its separate ledger under the memory root.
 
 | Table | Holds | Written by |
 | --- | --- | --- |

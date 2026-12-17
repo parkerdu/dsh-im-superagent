@@ -22,7 +22,7 @@ const time = (at: number, t: T, date = false) => new Date(at).toLocaleString(t('
   ...(date ? { month: 'short', day: 'numeric' } : {}), hour: '2-digit', minute: '2-digit',
 })
 const countText = (count: number) => count > 99 ? '99+' : count
-const reviewable = (draft: Draft) => ['pending_review', 'stale_pending', 'send_failed'].includes(draft.state)
+const reviewable = (draft: Draft) => ['pending_review', 'stale_pending', 'send_failed', 'blocked_for_review', 'ask_owner'].includes(draft.state)
 const failureKey = (error: unknown) => {
   if (error instanceof ApiError) {
     if (error.details.dingtalkCode === 'approval_required') return 'ding.error.approvalRequired'
@@ -535,7 +535,7 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
       setEntry(undefined)
     })
   }
-  const closeAvailable = available || ['generating', 'generation_failed', 'regenerating'].includes(visible)
+  const closeAvailable = available || ['generating', 'generation_failed', 'regenerating', 'deferred'].includes(visible)
   const invalidEdit = entry?.mode === 'edit' && !entry.value.trim()
   return <article className="ding-draft" data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}
     onKeyDown={event => {
@@ -544,7 +544,7 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
       if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && available && !invalidEdit) {
         event.preventDefault()
         if (entry?.mode === 'correct') correction()
-        else send()
+        else if (visible !== 'ask_owner') send()
       }
     }}>
     <header><span><Icon name="review" />{t('ding.draft')}</span><Tag tone={available ? 'warning' : visible === 'delivery_unknown' ? 'danger' : 'neutral'}>
@@ -578,7 +578,7 @@ function DraftCard({ draft, profile, connected, refresh, source, jump, highlight
         {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
       </div>
     </div> : available ? <div className="ding-draft-actions">
-      <Button size="sm" variant="primary" disabled={!connected || busy} title={!connected ? t('ding.error.offline') : undefined} onClick={() => send()}>
+      <Button size="sm" variant="primary" disabled={!connected || busy || visible === 'ask_owner'} title={!connected ? t('ding.error.offline') : undefined} onClick={() => send()}>
         {t(busy ? 'ding.state.sending' : visible === 'send_failed' ? 'ding.retrySend' : 'ding.send')}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => start('edit')}>{t('ding.edit')}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => start('correct')}>{t('ding.correct')}</Button>

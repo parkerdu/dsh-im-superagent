@@ -1,3 +1,4 @@
+import { draftLabels } from './draft-labels.ts'
 /**
  * Bilingual UI dictionaries (`[zh, en]`) and glossary groupings, following the domain terms in `docs/001-domain.md`.
  */
@@ -69,16 +70,7 @@ const TEXT = {
   'ding.editedSent': ['通过 AI 发送 · 已编辑', 'Sent with AI · Edited'],
   'ding.reviewedSent': ['通过 AI 发送', 'Sent with AI'],
   'ding.draft': ['Superagent 拟稿', 'Superagent draft'],
-  'ding.state.generating': ['正在拟稿', 'Drafting'],
-  'ding.state.pending_review': ['待审核 · 未发送', 'Awaiting review · Unsent'],
-  'ding.state.stale_pending': ['上下文已更新', 'Context updated'],
-  'ding.state.sending': ['发送中…', 'Sending…'],
-  'ding.state.send_failed': ['发送失败', 'Send failed'],
-  'ding.state.delivery_unknown': ['投递待确认', 'Delivery unconfirmed'],
-  'ding.state.sent': ['已发送', 'Sent'],
-  'ding.state.regenerating': ['正在保存矫正并重拟', 'Saving correction and redrafting'],
-  'ding.state.generation_failed': ['拟稿失败', 'Drafting failed'],
-  'ding.state.dismissed': ['已关闭', 'Dismissed'],
+  ...draftLabels,
   'ding.staleOne': ['会话新增 1 条消息。', '1 new message in this conversation.'],
   'ding.staleCount': ['会话新增 {count} 条消息。', '{count} new messages in this conversation.'],
   'ding.send': ['发送', 'Send'],
