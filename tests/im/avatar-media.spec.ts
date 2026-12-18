@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -44,8 +45,9 @@ function encodeSyntheticMediaId(mediaType: number, id: number | bigint, height: 
   return '@' + Buffer.concat(parts).toString('base64url')
 }
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZ0AAAAASUVORK5CYII=', 'base64')
 const jpeg = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex'), Buffer.from('ffd9', 'hex')])
+const cacheFile = (dir: string, profile: string, url: string) =>
+  join(dir, `${createHash('sha256').update(profile).update('\0').update(url).digest('hex')}.img`)
 
 it('decodes synthetic MessagePack mediaIds across jpg, gif, png, webp with exact width_height order and rejects malformed inputs', () => {
   const jpgId = encodeSyntheticMediaId(0, 1234567890123n, 618, 638, 'synthetic-tag1')
@@ -107,6 +109,8 @@ it('supports 2MB ceiling, octet-stream magic-byte verification, and profile-isol
     const publicAddr = { address: '8.8.8.8', family: 4 }
     const largeJpeg = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex'), Buffer.alloc(600 * 1024), Buffer.from('ffd9', 'hex')])
     const urlLarge = 'https://static.dingtalk.com/media/large_avatar.jpg'
+    const urlTooBigHeader = 'https://static.dingtalk.com/media/toobig_header.jpg'
+    const urlTooBigStream = 'https://static.dingtalk.com/media/toobig_stream.jpg'
     const urlOctet = 'https://static.dingtalk.com/media/octet_avatar.jpg'
     const urlHostile = 'https://static.dingtalk.com/media/hostile_octet.jpg'
     const io = {
@@ -114,6 +118,13 @@ it('supports 2MB ceiling, octet-stream magic-byte verification, and profile-isol
       request: vi.fn(async (target: URL) => {
         if (target.href === urlLarge) {
           return { statusCode: 200, headers: { 'content-type': 'image/jpeg' }, body: Readable.from([largeJpeg]), close: vi.fn() }
+        }
+        if (target.href === urlTooBigHeader) {
+          return { statusCode: 200, headers: { 'content-type': 'image/jpeg', 'content-length': String(2 * 1024 * 1024 + 1) }, body: Readable.from([jpeg]), close: vi.fn() }
+        }
+        if (target.href === urlTooBigStream) {
+          const oversized = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex'), Buffer.alloc(2 * 1024 * 1024), Buffer.from('ffd9', 'hex')])
+          return { statusCode: 200, headers: { 'content-type': 'image/jpeg' }, body: Readable.from([oversized]), close: vi.fn() }
         }
         if (target.href === urlOctet) {
           return { statusCode: 200, headers: { 'content-type': 'application/octet-stream' }, body: Readable.from([jpeg]), close: vi.fn() }
@@ -123,13 +134,17 @@ it('supports 2MB ceiling, octet-stream magic-byte verification, and profile-isol
     }
     const first = new AvatarProxy(signal, io, () => 10_000, { maxImage: 2 * 1024 * 1024, cacheDir: dir })
     const largeKey = first.register('p1', urlLarge)!.slice(avatarPrefix.length)
+    const bigHeaderKey = first.register('p1', urlTooBigHeader)!.slice(avatarPrefix.length)
+    const bigStreamKey = first.register('p1', urlTooBigStream)!.slice(avatarPrefix.length)
     const octetKey = first.register('p1', urlOctet)!.slice(avatarPrefix.length)
     const hostileKey = first.register('p1', urlHostile)!.slice(avatarPrefix.length)
 
     expect(await first.read('p1', largeKey, signal)).toEqual({ type: 'image/jpeg', body: largeJpeg })
+    expect(await first.read('p1', bigHeaderKey, signal)).toBeUndefined()
+    expect(await first.read('p1', bigStreamKey, signal)).toBeUndefined()
     expect(await first.read('p1', octetKey, signal)).toEqual({ type: 'image/jpeg', body: jpeg })
     expect(await first.read('p1', hostileKey, signal)).toBeUndefined()
-    expect(io.request).toHaveBeenCalledTimes(3)
+    expect(io.request).toHaveBeenCalledTimes(5)
 
     // Second proxy instance serves p1 from disk without network, while p2 cannot reuse p1's disk cache
     const secondIo = { resolve: vi.fn(async () => [publicAddr]), request: vi.fn(async () => { throw new Error('unexpected network') }) }
@@ -142,9 +157,46 @@ it('supports 2MB ceiling, octet-stream magic-byte verification, and profile-isol
     expect(await second.read('p2', otherKey, signal)).toBeUndefined()
     expect(secondIo.resolve).toHaveBeenCalledOnce()
 
-    // Tampered disk cache bytes are rejected and ignored
-    writeFileSync(join(dir, 'corrupt.img'), 'image/png\n<html>')
-    expect(png.length).toBeGreaterThan(44)
+    // Tamper with the actual SHA-256 disk cache file for p1/urlOctet; fresh proxy rejects & unlinks it
+    const targetCacheFile = cacheFile(dir, 'p1', urlOctet)
+    expect(existsSync(targetCacheFile)).toBe(true)
+    writeFileSync(targetCacheFile, 'image/jpeg\n<html>tampered</html>')
+    const offlineIo = { resolve: vi.fn(async () => [publicAddr]), request: vi.fn(async () => { throw new Error('offline') }) }
+    const afterTamper = new AvatarProxy(signal, offlineIo, () => 25_000, { maxImage: 2 * 1024 * 1024, cacheDir: dir })
+    const tamperedKey = afterTamper.register('p1', urlOctet)!.slice(avatarPrefix.length)
+    expect(await afterTamper.read('p1', tamperedKey, signal)).toBeUndefined()
+    expect(offlineIo.request).toHaveBeenCalledOnce()
+    expect(existsSync(targetCacheFile)).toBe(false)
+
+    // Disk cache eviction is true LRU (readDisk refreshes mtime via utimesSync) rather than FIFO
+    const lruDir = mkdtempSync(join(tmpdir(), 'im-avatar-lru-'))
+    try {
+      let now = 100_000
+      const lruIo = {
+        resolve: vi.fn(async () => [publicAddr]),
+        request: vi.fn(async () => ({ statusCode: 200, headers: { 'content-type': 'image/jpeg' }, body: Readable.from([jpeg]), close: vi.fn() })),
+      }
+      const urlA = 'https://static.dingtalk.com/media/lru_a.jpg'
+      const urlB = 'https://static.dingtalk.com/media/lru_b.jpg'
+      const urlC = 'https://static.dingtalk.com/media/lru_c.jpg'
+      const writer = new AvatarProxy(signal, lruIo, () => now, { cacheDir: lruDir, maxDiskEntries: 2 })
+      expect(await writer.read('p1', writer.register('p1', urlA)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+      now += 10_000
+      expect(await writer.read('p1', writer.register('p1', urlB)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+      // Touch A from disk via a fresh proxy at t+20s so B becomes least recently used
+      now += 10_000
+      const reader = new AvatarProxy(signal, lruIo, () => now, { cacheDir: lruDir, maxDiskEntries: 2 })
+      expect(await reader.read('p1', reader.register('p1', urlA)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+      expect(lruIo.request).toHaveBeenCalledTimes(2)
+      // Writing C at t+30s must evict B (LRU) while keeping A and C on disk
+      now += 10_000
+      expect(await writer.read('p1', writer.register('p1', urlC)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+      expect(existsSync(cacheFile(lruDir, 'p1', urlA))).toBe(true)
+      expect(existsSync(cacheFile(lruDir, 'p1', urlB))).toBe(false)
+      expect(existsSync(cacheFile(lruDir, 'p1', urlC))).toBe(true)
+    } finally {
+      rmSync(lruDir, { recursive: true, force: true })
+    }
 
     // allowBenchFakeIp permits 198.18.0.0/15 TUN FakeIP while still strictly blocking loopback/LAN/metadata IPs
     const fakeIpIo = {
@@ -194,7 +246,8 @@ it('discovers member avatars from groups, filters ambiguous nicks, hydrates acco
   expect(dir.people.open[dm.peerId!]).toContain(peerMedia.slice(1))
   expect(dir.people.nick[dm.title]).toContain(peerMedia.slice(1))
   expect(dir.people.nick['SameName']).toBeUndefined()
-  expect(dir.groups[group.id]).toHaveLength(5 > 4 ? 4 : 5)
+  expect(dir.groups[group.id]).toHaveLength(4)
+  expect(dir.groups[group.id]).not.toContain(resolveAvatarUrl(selfMedia))
 
   const avatars = new AvatarProxy(new AbortController().signal)
   const f = await fixture(undefined, mock => {

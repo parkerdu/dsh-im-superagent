@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { BlockList, isIP } from 'node:net'
 import { join } from 'node:path'
@@ -26,6 +26,7 @@ export interface Transport {
 export interface AvatarProxyOptions {
   maxImage?: number
   cacheDir?: string
+  maxDiskEntries?: number
   allowBenchFakeIp?: boolean
 }
 interface AvatarEntry {
@@ -127,6 +128,7 @@ export class AvatarProxy {
   private readonly byUrl = new Map<string, string>()
   private readonly maxImage: number
   private readonly cacheDir?: string
+  private readonly maxDiskEntries: number
   private readonly allowBenchFakeIp: boolean
   private active = 0
 
@@ -135,6 +137,7 @@ export class AvatarProxy {
     options?: AvatarProxyOptions) {
     this.maxImage = options?.maxImage ?? defaultMaxImage
     this.cacheDir = options?.cacheDir
+    this.maxDiskEntries = options?.maxDiskEntries ?? maxDiskEntries
     this.allowBenchFakeIp = options?.allowBenchFakeIp === true
   }
 
@@ -217,14 +220,21 @@ export class AvatarProxy {
     if (!file) return undefined
     try {
       const info = statSync(file)
-      if (!info.isFile() || info.size > this.maxImage + 64 || this.now() - info.mtimeMs > diskLifetime) return undefined
+      if (!info.isFile() || info.size > this.maxImage + 64 || this.now() - info.mtimeMs > diskLifetime) {
+        if (info.isFile()) try { unlinkSync(file) } catch { /* Best-effort cleanup. */ }
+        return undefined
+      }
       const raw = readFileSync(file)
       const sep = raw.indexOf(0x0a)
-      if (sep <= 0 || sep > 32) return undefined
-      const type = raw.subarray(0, sep).toString('ascii') as ImageType
-      if (!types.includes(type)) return undefined
-      const body = raw.subarray(sep + 1)
-      return body.length <= this.maxImage && signature(type, body) ? { type, body } : undefined
+      const type = sep > 0 && sep <= 32 ? raw.subarray(0, sep).toString('ascii') as ImageType : undefined
+      const body = type && types.includes(type) ? raw.subarray(sep + 1) : undefined
+      if (!type || !body || body.length > this.maxImage || !signature(type, body)) {
+        try { unlinkSync(file) } catch { /* Best-effort cleanup of corrupted cache entry. */ }
+        return undefined
+      }
+      const stamp = new Date(this.now())
+      try { utimesSync(file, stamp, stamp) } catch { /* Best-effort LRU timestamp refresh. */ }
+      return { type, body }
     } catch { return undefined }
   }
 
@@ -236,13 +246,15 @@ export class AvatarProxy {
       const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`
       writeFileSync(temp, Buffer.concat([Buffer.from(image.type + '\n', 'ascii'), image.body]), { mode: 0o600 })
       renameSync(temp, file)
+      const stamp = new Date(this.now())
+      try { utimesSync(file, stamp, stamp) } catch { /* Best-effort timestamp alignment. */ }
       const files = readdirSync(this.cacheDir).filter(name => name.endsWith('.img'))
-      if (files.length > maxDiskEntries) {
+      if (files.length > this.maxDiskEntries) {
         const aged = files.map(name => {
           const full = join(this.cacheDir!, name)
           try { return { full, mtime: statSync(full).mtimeMs } } catch { return { full, mtime: 0 } }
         }).sort((a, b) => a.mtime - b.mtime)
-        for (const item of aged.slice(0, aged.length - maxDiskEntries)) {
+        for (const item of aged.slice(0, aged.length - this.maxDiskEntries)) {
           try { unlinkSync(item.full) } catch { /* Best-effort eviction. */ }
         }
       }
