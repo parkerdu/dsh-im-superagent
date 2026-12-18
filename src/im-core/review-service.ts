@@ -290,7 +290,10 @@ export class ReviewService {
     const result = this.store.atomic(() => {
       const { draft } = this.store.requireDraft(profile, id, revision)
       if (!['pending_review', 'stale_pending', 'blocked_for_review', 'ask_owner', 'generation_failed', 'send_failed'].includes(draft.state)) throw conflict()
-      const updated: Draft = { ...draft, state: 'generating', submittedText: undefined, revision: revision + 1 }
+      const cleared = draft.state === 'generation_failed' ? { text: '', originalText: '' } : {}
+      const updated: Draft = {
+        ...draft, ...cleared, state: 'generating', gateIssues: undefined, retryAt: undefined, submittedText: undefined, revision: revision + 1,
+      }
       this.store.put(updated)
       return updated
     })

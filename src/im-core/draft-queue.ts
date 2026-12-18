@@ -90,7 +90,14 @@ export class DraftQueue {
   }
   private kickDraft() {
     if (!this.enabled || !this.modelJobs || this.store.lifetime.signal.aborted || this.draftRun) return
-    this.draftRun = Promise.resolve().then(() => this.drainDrafts()).catch(this.store.report).finally(() => { this.draftRun = undefined; this.scheduleDeferred() })
+    this.draftRun = Promise.resolve().then(() => this.drainDrafts()).catch(this.store.report).finally(() => {
+      this.draftRun = undefined
+      if (!this.store.lifetime.signal.aborted && this.store.one("SELECT 1 FROM dt_draft WHERE state='generating' LIMIT 1")) {
+        this.kickDraft()
+        return
+      }
+      this.scheduleDeferred()
+    })
   }
   private async drainMemory() {
     while (!this.store.lifetime.signal.aborted) {
@@ -166,9 +173,10 @@ export class DraftQueue {
         if (completed) await this.review.releaseNew(row.profile, completed)
       } catch {
         if (this.store.lifetime.signal.aborted) return
+        this.store.report(new Error('IM draft queue failed'))
         const current = this.store.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
         if (current && this.store.draftValue(current).revision === draft.revision && this.store.draftValue(current).state === draft.state) {
-          this.store.put({ ...draft, state: 'generation_failed' })
+          this.store.put({ ...draft, state: 'generation_failed', text: draft.text || '拟稿处理失败，请重试' })
         }
       }
     }

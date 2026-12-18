@@ -477,6 +477,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/im/backend.spec.ts` | Loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
+| `tests/im/draft-routing.spec.ts` | Routable provider selection for DeepSeek Account, resilient JSON extraction, sanitized failure diagnostics, and failed-draft regeneration |
 | `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
 | `tests/im/protocol.spec.ts` | Isolated DWS CLI for CrossOrgPermissionDenied with omitted retry flags, numeric wrappers, conflicting evidence, HTTP failures and rich text |
 | `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |

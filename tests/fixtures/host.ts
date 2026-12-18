@@ -234,7 +234,12 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
   }
   const modelController = {
-    catalog: vi.fn(async () => ({ default: { provider: 'mock', model: 'mock-chat' }, routableProviders: [], groups: [], failures: [] })),
+    catalog: vi.fn(async () => ({
+      default: { provider: 'mock', model: 'mock-chat' },
+      routableProviders: ['mock'],
+      groups: [{ id: 'mock', name: 'Mock', models: [{ id: 'mock-chat', name: 'Mock Chat' }] }],
+      failures: [],
+    })),
   }
   const reader = { read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} }
   const persistence = { flush: vi.fn(async () => {}), open: vi.fn(async () => reader) }

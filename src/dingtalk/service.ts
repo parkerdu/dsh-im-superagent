@@ -12,7 +12,7 @@ export class DingTalk extends ChannelService {
     generate: Generate, memoryPath?: string, now = Date.now, reconnectMs = 2000,
     report: (error: unknown) => void = () => {}, selectedProfile?: string, expected = !!connection,
     digest?: string, catchupRetryMs = 10_000, modelJobs = true, reviewTimeoutMs?: number) {
-    const brain = createBrain(memoryPath, generate, 'dingtalk', modelJobs)
+    const brain = createBrain(memoryPath, generate, 'dingtalk', modelJobs, report)
     const adapter = connection && asAdapter(connection)
     super(db, atomic, adapter, identity, brain, brain.memory, now, reconnectMs, report, selectedProfile, expected,
       digest, catchupRetryMs, modelJobs, reviewTimeoutMs)
