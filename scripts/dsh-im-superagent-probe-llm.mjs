@@ -28,7 +28,7 @@ export default class ProbeOnlyLlm extends LlmRuntime {
 
 // DSH may load the profile plugin under a different module URL from the launcher.
 export const hasProbeGate = llm => typeof llm?.[probe] === 'function'
-export const probeModel = (llm, selection) => llm[probe](selection)
+export const probeModel = (llm, selection) => typeof llm?.[probe] === 'function' ? llm[probe](selection) : runProbe(llm, selection)
 
 // The Unix socket supplies no inputs. Build the only permitted request here.
 async function runProbe(llm, selection) {

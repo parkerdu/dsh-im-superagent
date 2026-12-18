@@ -56,7 +56,7 @@ pnpm e2e
 
 ### 2. 本机常驻 `58199` 真实宿主（主工作树 `main`）
 
-需已登录的 `dws` 与专用 DSH `0.2.1-alpha.2`。首次部署请按 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)** 或 **[本机运行规范](docs/LOCAL_HOST.md)** 完成专用 profile 初始化，已有配置请直接沿用并确认工作树链接：
+需已登录的 `dws` 与专用 DSH `0.3.0-rc.4`。首次部署请按 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)** 或 **[本机运行规范](docs/LOCAL_HOST.md)** 完成专用 profile 初始化，已有旧版本配置请先运行 `scripts/dsh-im-superagent upgrade-host`（或合并到 `main` 后通过 `sync-main` 自动原子升级）并沿用原 `state`/`memory` 与审批密钥：
 
 ```sh
 scripts/dsh-im-superagent start
@@ -64,7 +64,7 @@ scripts/dsh-im-superagent status
 scripts/dsh-im-superagent open
 ```
 
-通过 `open` 完成 DSH 本机引导认证后，在 <http://127.0.0.1:58199/> 从侧栏进入 **Superagent → IM → 钉钉**。专用宿主接收真实入站并归档，暂停拟稿和记忆抽取，默认禁用模型与其他来源。未经 Owner 明确授权与安全目标，禁止操作真实发信及发送授权接口。
+通过 `open` 完成 DSH 本机引导认证后，在 <http://127.0.0.1:58199/> 可直接登录 DeepSeek 账号（或添加 API Key），并从侧栏进入 **Superagent → IM → 钉钉**。专用宿主默认开启 `dingtalkModelJobs: true` 与官方 DeepSeek 模型链路，关闭 GitHub / 飞书事件源；所有真实外发仍严格遵守人工解锁、409 安全门禁与默认拒绝原则。
 
 变更后同端口安全重启并保留 `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}`：
 
@@ -92,7 +92,7 @@ git worktree add -b feature/example ../im-example origin/main
 
 ## 验证门禁与设计文档
 
-`pnpm guard` 单独运行静态守卫；`pnpm verify` 顺序运行类型检查、守卫、`pnpm test:im` 和构建；`pnpm verify:full` 追加 `pnpm test:legacy`；`pnpm check` 运行类型检查、全量测试和构建；`pnpm smoke:pack` 解包核验发布归档；`pnpm e2e` 使用当前构建、临时回环 HTTP 服务、真实 SQLite 与隔离投递桥验收。源码变更后请先重建。
+`pnpm guard` 单独运行静态守卫；`pnpm verify` 顺序运行类型检查、守卫、`pnpm test:im` 和构建；`pnpm verify:full` 追加 `pnpm test:legacy`；`pnpm check` 运行类型检查、全量测试和构建；`pnpm smoke:pack` 解包核验发布归档；`pnpm e2e` 使用当前构建、临时回环 HTTP 服务、真实 SQLite 与隔离投递桥验收；`pnpm verify:live-core` 在独立临时目录与临时端口启动真实 DSH `0.3.0-rc.4` 宿主并执行真实 AI 拟稿、真实矫正落盘记忆与二次真拟稿端到端实测（0 次真实外发）。源码变更后请先重建。
 
 - [入门安装与使用教程](docs/GETTING_STARTED.md) · [本机运行规范](docs/LOCAL_HOST.md) · [M1-A 接口与升级说明](docs/IM_API.md) · [通用来源部署](SETUP.md)
 - [协作契约](AGENTS.md) · [架构与迁移边界](ARCHITECTURE.md) · [已否决方案](IMPOSSIBLE.md)
