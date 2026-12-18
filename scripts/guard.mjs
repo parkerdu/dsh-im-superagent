@@ -74,7 +74,7 @@ function boundary(file, spec, typeOnly, names) {
   const channel = file.match(/^src\/channels\/(?:[^/]+\/)?/)?.[0]
   if (channel || file.startsWith('src/im-core/')) {
     const host = /^@deepseek-ai\/dsh-(agent|session|llm|tools|executor)(?:[-/]|$)/.test(target)
-    const internal = /^src\/(?:executor(?:\/|$)|dingtalk\/memory|app\/(?:sessions|store|draft-session-runner)|brain\/(?:executor|worker|memory\/ledger))/.test(target)
+    const internal = /^src\/(?:executor(?:\/|$)|dingtalk\/memory|app\/(?:sessions|store)|brain\/(?:executor|worker|memory\/ledger))/.test(target)
     const brain = /^src\/brain(?:\/|$)/.test(target)
     const port = /\/(?:[\w-]+-)?ports?(?:\/|$)/.test(target)
     const outsideChannel = channel && target.startsWith('src/') && !target.startsWith(channel) && !/^src\/im-core(?:\/|$)/.test(target)

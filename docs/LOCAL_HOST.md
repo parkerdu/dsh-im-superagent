@@ -145,8 +145,8 @@ pnpm verify && scripts/dsh-im-superagent restart
 
 运行 `scripts/dsh-im-superagent probe-model` 可通过权限为 `0600` 的本地 Unix socket 向当前默认模型发送固定合成探针，验证真实模型链路连通性；使用 `scripts/dsh-im-superagent restart` 可关闭 `llm-pi-ai` 并回到官方 DeepSeek 模型配置。真实核心链路端到端验证（隔离临时目录与临时端口、真拟稿、真矫正落盘记忆与二次真拟稿校验，0 次真实外发）可通过 `pnpm verify:live-core` 执行。
 
-## 人工解锁与发信
+## 授权与发信
 
-Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环解锁端点的负、正 HTTP 状态和 Cookie 属性布尔值。审批密钥从本机文件读入进程内存，记录不含密钥、Cookie 值、proof 或浏览器登录凭据。
+Owner 指定安全测试目标并明确授权前，禁止真实外发，禁止调用发送、引用发送、直接发送及发送授权接口。只读验收可核对回环授权端点的负、正 HTTP 状态与同源安全头校验。记录不含密钥、Cookie 值、proof 或浏览器登录凭据。
 
-获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。进入 **钉钉消息 → 钉钉账号 → 解锁发送审核**，在本机面板输入受保护的审批密钥，再核对被授权的收件目标和正文。刷新页面或重启后重新解锁。始终使用同一个 `127.0.0.1:58199` origin。
+获准发信后，由操作者运行 `scripts/dsh-im-superagent open`。始终在同一个 `127.0.0.1:58199` origin 下的 **钉钉消息** 面板中核对收件目标、正文与 409 安全门禁结果后确认发送（前端自动完成同源单次 `grant` 签发与消费）。

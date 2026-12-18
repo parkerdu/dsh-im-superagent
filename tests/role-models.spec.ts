@@ -37,7 +37,7 @@ async function fixture() {
     get current() { return session.requestHeader()?.config ?? { provider: 'host', model: 'default', reasoningEffort: ReasoningEffortId('high') } },
     assembled: undefined,
   }
-  ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
+  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const selection = host.current
     const result = await next()
     host.assembled = selection

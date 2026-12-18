@@ -1,0 +1,407 @@
+/**
+ * Zero-Token Deterministic Regression Suite for Owner-Accepted Requirements.
+ * Locks Items #24, #25, #26, #28, #29, and #30 in millisecond-level tests without spending LLM tokens.
+ */
+import { createHash } from 'node:crypto'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Readable } from 'node:stream'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Context } from '@deepseek-ai/cordis'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { registerHttp, type HttpHost } from '../../src/app/http.ts'
+import { draftModel } from '../../src/app/draft-model.ts'
+import { WORKER_PRESET } from '../../src/app/sessions.ts'
+import { inheritedWorkTools } from '../../src/app/worker-tools.ts'
+import { MemoryCenter } from '../../src/brain/memory/center.ts'
+import { AccountMemoryStore, SoulWriteForbidden } from '../../src/brain/memory/store.ts'
+import { createBrain } from '../../src/brain/orchestrator.ts'
+import { AvatarProxy, avatarPrefix, decodeAvatarMediaId } from '../../src/channels/dingtalk/avatar.ts'
+import { WorkbenchSettingsDrawer } from '../../src/client/channels/dingtalk/settings.tsx'
+import type { Policy } from '../../src/client/channels/dingtalk/policy.ts'
+import { zh } from '../../src/client/locales.ts'
+import { PanelProvider } from '../../src/client/provider.tsx'
+import type { T } from '../../src/client/text.ts'
+import { DingTalk } from '../../src/dingtalk/service.ts'
+import { draftSessionId, formatDraftSessionTitle } from '../../src/executor/turn.ts'
+import { openArchive } from '../../src/im-core/archive-store.ts'
+import { SettingsSchema } from '../../src/policy.ts'
+import { deferred, waitUntil } from '../fixtures/async.ts'
+import { account, dm, fixture, historical, MockDws } from '../fixtures/dingtalk.ts'
+import { startRuntime } from '../fixtures/host.ts'
+
+const ROOT = resolve(import.meta.dirname, '../..')
+const cleanup: (() => Promise<void> | void)[] = []
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close()
+  vi.restoreAllMocks()
+})
+
+const jpeg = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010100000100010000', 'hex'), Buffer.from('ffd9', 'hex')])
+const sha = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex')
+
+function encodeSyntheticMediaId(mediaType: number, id: bigint, height: number, width: number): string {
+  const bId = Buffer.alloc(9)
+  bId[0] = 0xcf
+  bId.writeBigUInt64BE(id, 1)
+  const bH = Buffer.from([0xcd, height >> 8, height & 0xff])
+  const bW = Buffer.from([0xcd, width >> 8, width & 0xff])
+  return '@' + Buffer.concat([Buffer.from([0x94, mediaType]), bId, bH, bW]).toString('base64url')
+}
+
+async function openHttp(generate?: Parameters<typeof fixture>[0]) {
+  const f = await fixture(generate)
+  cleanup.push(f.close)
+  let handle!: (req: IncomingMessage, res: ServerResponse) => Promise<void>
+  const server = createServer((req, res) => void handle(req, res)).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  cleanup.push(() => new Promise<void>(r => server.close(() => r())))
+  const port = (server.address() as AddressInfo).port
+  const origin = `http://127.0.0.1:${port}`
+  const ctx = new Context()
+  ctx.reflect.provide('webServer', { host: '127.0.0.1', port, register: (route: { handler: typeof handle }) => { handle = route.handler; return () => {} } })
+  registerHttp(ctx, { dingtalk: f.service, ready: Promise.resolve() } as unknown as HttpHost)
+  const sameOrigin = { 'x-orchestrator-request': '1', origin, 'sec-fetch-site': 'same-origin' }
+  const req = async (method: string, route: string, body?: object, headers: Record<string, string> = sameOrigin) => {
+    const res = await fetch(`${origin}/orchestrator/api/${route}`, { method, headers, body: body ? JSON.stringify(body) : undefined })
+    return { status: res.status, body: await res.json() }
+  }
+  return { ...f, origin, sameOrigin, req }
+}
+
+describe('Item #24: native DingTalk experience, avatar proxy, settings tabs, and security gates', () => {
+  it('enforces same-origin 403, single-use grant, 409 OutboundGate, drill mode, and emergency stop without manual unlock dialog', async () => {
+    const f = await openHttp(async (task, input) => task === 'draft' ? { text: (input as { source: { text: string } }).source.text } : { entries: [] })
+    const profile = account.profile
+    f.ingest('msg-1', { text: '收到，明天按时参会。' })
+    await f.service.idle()
+    const draft = f.draft()
+    const base = `im/dingtalk/drafts/${draft.id}`
+
+    // Cross-origin / missing same-origin headers -> 403
+    expect((await f.req('POST', `${base}/approval`, { profile, revision: draft.revision }, { 'x-orchestrator-request': '1' })).status).toBe(403)
+    expect((await f.req('POST', `${base}/approval`, { profile, revision: draft.revision }, { ...f.sameOrigin, origin: 'http://evil.test' })).status).toBe(403)
+
+    // Single-use grant binds exact content; tampered send -> 403; 409 OutboundGate blocks untrusted URL & SOUL Never rule
+    const approved = await f.req('POST', `${base}/approval`, { profile, revision: draft.revision })
+    expect(approved.status).toBe(200)
+    expect(approved.body.grant).toEqual(expect.any(String))
+    expect((await f.req('POST', `${base}/send`, { profile, revision: draft.revision, text: '[fake](https://evil.test)', grant: approved.body.grant })).status).toBe(403)
+    expect((await f.req('POST', `${base}/approval`, { profile, revision: draft.revision, text: '[fake](https://evil.test)' })).status).toBe(409)
+    expect(f.draft().state).toBe('blocked_for_review')
+
+    // Auto-release + emergency stop + drill lock
+    const releaseRoute = `im/dingtalk/conversations/${dm.id}/auto-release`
+    expect((await f.req('POST', releaseRoute, { profile, enabled: true, confirmed: true })).status).toBe(200)
+    expect((await f.req('POST', 'im/emergency-stop', {})).body).toEqual({ revoked: 1 })
+    expect((await f.req('POST', 'im/mode', { mode: 'drill' })).body).toEqual({ mode: 'drill' })
+    expect((await f.req('POST', releaseRoute, { profile, enabled: true, confirmed: true })).status).toBe(409)
+    expect(f.dws.send).not.toHaveBeenCalled()
+  })
+
+  it('decodes MessagePack memberAvatarMediaId and enforces AvatarProxy SSRF block, bitmap verification, and disk LRU', async () => {
+    const mediaId = encodeSyntheticMediaId(0, 777001n, 640, 480)
+    expect(decodeAvatarMediaId(mediaId)).toMatchObject({
+      ext: 'jpg', width: 480, height: 640,
+      canonicalUrl: `https://static.dingtalk.com/media/${mediaId.slice(1)}_480_640.jpg`,
+    })
+
+    const cacheDir = mkdtempSync(join(tmpdir(), 'accepted-avatar-lru-'))
+    cleanup.push(() => rmSync(cacheDir, { recursive: true, force: true }))
+    const signal = new AbortController().signal
+    let now = 10_000
+    const io = {
+      resolve: vi.fn(async () => [{ address: '8.8.8.8', family: 4 }]),
+      request: vi.fn(async (u: URL) => u.pathname.includes('forged')
+        ? { statusCode: 200, headers: { 'content-type': 'image/png' }, body: Readable.from([Buffer.from('<svg/>')]), close: vi.fn() }
+        : { statusCode: 200, headers: { 'content-type': 'image/jpeg' }, body: Readable.from([jpeg]), close: vi.fn() }),
+    }
+    const proxy = new AvatarProxy(signal, io, () => now, { cacheDir, maxDiskEntries: 2 })
+
+    // SSRF: non-DingTalk host & private IPs rejected
+    expect(proxy.register('p1', 'https://127.0.0.1/avatar.jpg')).toBeUndefined()
+    io.resolve.mockResolvedValueOnce([{ address: '169.254.169.254', family: 4 }])
+    const ssrfKey = proxy.register('p1', 'https://static.dingtalk.com/media/ssrf.jpg')!.slice(avatarPrefix.length)
+    expect(await proxy.read('p1', ssrfKey, signal)).toBeUndefined()
+
+    // Forged image rejected
+    const forgedKey = proxy.register('p1', 'https://static.dingtalk.com/media/forged.jpg')!.slice(avatarPrefix.length)
+    expect(await proxy.read('p1', forgedKey, signal)).toBeUndefined()
+
+    // True disk LRU: read A, read B, touch A from disk, write C -> evicts B, retains A & C
+    const urlA = 'https://static.dingtalk.com/media/a.jpg'
+    const urlB = 'https://static.dingtalk.com/media/b.jpg'
+    const urlC = 'https://static.dingtalk.com/media/c.jpg'
+    const fileOf = (u: string) => join(cacheDir, `${createHash('sha256').update('p1').update('\0').update(u).digest('hex')}.img`)
+    expect(await proxy.read('p1', proxy.register('p1', urlA)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+    now += 10_000
+    expect(await proxy.read('p1', proxy.register('p1', urlB)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+    now += 10_000
+    const reader = new AvatarProxy(signal, io, () => now, { cacheDir, maxDiskEntries: 2 })
+    expect(await reader.read('p1', reader.register('p1', urlA)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+    now += 10_000
+    expect(await proxy.read('p1', proxy.register('p1', urlC)!.slice(avatarPrefix.length), signal)).toEqual({ type: 'image/jpeg', body: jpeg })
+    expect(existsSync(fileOf(urlA))).toBe(true)
+    expect(existsSync(fileOf(urlB))).toBe(false)
+    expect(existsSync(fileOf(urlC))).toBe(true)
+  })
+
+  it('keeps the Mac DingTalk settings drawer strictly limited to 4 real tabs with zero manual unlock copy', () => {
+    const t = ((key: string) => zh[key as keyof typeof zh] ?? key) as unknown as T
+    const policy = {
+      channel: { account, connectionState: 'connected', loggedIn: true, historyIncomplete: false },
+      settings: { mode: 'normal', filterEnterpriseBots: true, filterServiceAccounts: true, releases: [], blocked: [] },
+      mode: 'normal', label: '已连接', busy: false, error: undefined,
+      setMode: vi.fn(), filter: vi.fn(), release: vi.fn(), stop: vi.fn(), block: vi.fn(),
+    } as unknown as Policy
+    const html = renderToStaticMarkup(createElement(PanelProvider, { t, children: createElement(WorkbenchSettingsDrawer, { close: () => {}, policy, items: [] }) }))
+    const navMatch = html.match(/<nav[^>]*im-settings-tabs[^>]*>([\s\S]*?)<\/nav>/)
+    expect(navMatch).not.toBeNull()
+    const labels = [...navMatch![1]!.matchAll(/<span>([^<]+)<\/span>/g)].map(m => m[1])
+    expect(labels).toEqual(['常规与协作', '安全与门禁', '本地技能', '灵魂与记忆'])
+    expect(html).not.toMatch(/解锁发送审核|发送审核密钥/)
+  })
+})
+
+describe('Item #25 + #28: DSH 0.3.0-rc.4 host config and DeepSeek account routing', () => {
+  it('routes to deepseek-account when catalog.default is unroutable deepseek-official and never reports Draft unavailable', async () => {
+    const routed: { provider: string; model: string }[] = []
+    const ctx = new Context()
+    cleanup.push(() => ctx.fiber.dispose())
+    ctx.reflect.provide('modelController', {
+      catalog: vi.fn(async () => ({
+        default: { provider: 'deepseek-official', model: 'deepseek-flash' },
+        routableProviders: ['deepseek-account'],
+        groups: [{ id: 'deepseek-account', name: 'DeepSeek Account', models: [{ id: 'deepseek-flash', name: 'Flash' }] }],
+        failures: [],
+      })),
+    })
+    ctx.reflect.provide('llm', {
+      resolveCallConfig: vi.fn(async cfg => cfg),
+      stream: vi.fn((req: { provider: string; model: string }) => {
+        routed.push({ provider: req.provider, model: req.model })
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'text-delta', index: 0, text: '{"text":"收到，已确认。"}' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      }),
+    })
+    const gen = draftModel(ctx, () => SettingsSchema.parse({}))
+    const res = await gen('draft', { prompt: 'hi' }, new AbortController().signal)
+    expect(res).toEqual({ text: '收到，已确认。' })
+    expect(routed).toEqual([{ provider: 'deepseek-account', model: 'deepseek-flash' }])
+  })
+
+  it('pins DSH 0.3.0-rc.4 and unlocks llm-deepseek, llm-deepseek-account, and dingtalkModelJobs=true', async () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+    expect(pkg.engines.dsh).toBe('^0.3.0-rc.4')
+    const { PINNED_DSH_VERSION, configureModel } = await import(new URL('../../scripts/dsh-im-superagent-model.mjs', import.meta.url).href)
+    expect(PINNED_DSH_VERSION).toBe('0.3.0-rc.4')
+
+    const require = createRequire(import.meta.url)
+    const yaml = createRequire(require.resolve('@deepseek-ai/dsh-settings/package.json'))('js-yaml')
+    const dir = mkdtempSync(join(tmpdir(), 'accepted-host-cfg-'))
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+    const patch = join(dir, 'cordis.patch.yml')
+    writeFileSync(patch, yaml.dump([
+      { id: 'webserver', config: { host: '127.0.0.1', port: 58801 } },
+      { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: false, stateDir: join(dir, 'state'), memoryDir: join(dir, 'memory') } },
+      { id: 'llm', disabled: true }, { id: 'llm-deepseek', disabled: true }, { id: 'llm-deepseek-account', disabled: true }, { id: 'llm-pi-ai', disabled: true },
+    ]), { mode: 0o600 })
+    configureModel({ patch, settings: join(dir, 'missing.yaml'), enable: false, port: 58801, dataDir: dir, yaml })
+    const rows = yaml.load(readFileSync(patch, 'utf8')) as { id: string; disabled?: boolean; config?: Record<string, unknown> }[]
+    expect(rows.find(r => r.id === 'dsh-superagent')?.config?.dingtalkModelJobs).toBe(true)
+    expect(rows.some(r => ['llm', 'llm-deepseek', 'llm-deepseek-account'].includes(r.id) && r.disabled)).toBe(false)
+    expect(rows.find(r => r.id === 'llm-pi-ai')?.disabled).toBe(true)
+  })
+})
+
+describe('Item #26 + #30: Orca single-track account memory and zero jargon UI', () => {
+  it('propagates MEMORY.md across conversations, hard-protects SOUL.md, and never creates legacy entry table', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'accepted-orca-mem-'))
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+    const injections: string[] = []
+    const brain = createBrain(root, async (task, input) => {
+      if (task === 'draft') {
+        injections.push(String((input as { injection?: string }).injection ?? ''))
+        return { text: '好的，已记下。' }
+      }
+      return { entries: [{ file: 'people', key: 'cm', text: '陈明负责交付评审' }] }
+    }, 'dingtalk', true)
+    cleanup.push(() => brain.memory.close())
+
+    await brain.memory.saveSoul('# 灵魂\n\n## 绝不越界\n- 禁止口头承诺折扣\n', 0)
+    const soulBefore = readFileSync(join(root, 'SOUL.md'))
+
+    // Conversation A correction writes dated one-liner to MEMORY.md + topic detail to memory/people.md
+    await brain.memory.submitCorrection({
+      draftId: 'convA-d1', feedback: '所有排期回复末尾必须附带「如需调整随时告知」', action: 'memory',
+      topic: 'people.md', topicDetail: '陈明偏好先看结论',
+    })
+    expect(readFileSync(join(root, 'MEMORY.md'), 'utf8')).toMatch(/^- \d{4}-\d{2}-\d{2} .*如需调整随时告知/m)
+    expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).toContain('陈明偏好先看结论')
+
+    // Brand-new conversation B automatically receives conversation A's MEMORY.md
+    const draftB = await brain.submitInbound({
+      id: 'convB-d1', scope: { account: account.profile, conversation: 'conv-B-distinct', participants: ['D-lin'] },
+      conversationTitle: '林夏', source: { id: 'm-b', at: Date.now(), sender: '林夏', senderId: 'D-lin', text: '同步一下排期', own: false },
+      context: [],
+    }, new AbortController().signal)
+    expect(draftB.kind).toBe('reply')
+    expect(injections[0]).toContain('如需调整随时告知')
+
+    // Steward cannot mutate SOUL.md (throws SoulWriteForbidden and bytes remain identical)
+    const store = new AccountMemoryStore(root)
+    try {
+      await expect(store.commit('steward', store.readAccount().revision, 'steward soul tamper', d => { d.soul = '# tampered' }))
+        .rejects.toBeInstanceOf(SoulWriteForbidden)
+    } finally { store.close() }
+    await brain.memory.organize(brain.memory.readAccount().revision)
+    expect(sha(readFileSync(join(root, 'SOUL.md')))).toBe(sha(soulBefore))
+
+    // Single-track zero residue: no legacy entry table in .ledger.sqlite
+    const db = new DatabaseSync(join(root, '.ledger.sqlite'), { readOnly: true })
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='entry'").get()).toBeUndefined()
+    } finally { db.close() }
+
+    // Ensure MemoryCenter instance also exposes clean API without touching SOUL.md
+    const center = new MemoryCenter(root, async () => ({ entries: [] }), 'dingtalk')
+    try {
+      expect(center.hardGuards()).toEqual(['禁止口头承诺折扣'])
+    } finally { center.close() }
+  })
+
+  it('keeps product UI copy free of internal engineering jargon', () => {
+    const uiFiles = [
+      'locale/zh.json', 'src/client/locales.ts', 'src/client/memory/center.tsx',
+      'src/client/memory/views.tsx', 'src/client/channels/dingtalk/settings.tsx',
+    ]
+    for (const rel of uiFiles) {
+      const content = readFileSync(join(ROOT, rel), 'utf8')
+      expect(content, rel).not.toMatch(/Steward|写者与红线守卫|透明与闭环验证|解锁发送审核|发送审核密钥/)
+    }
+  })
+})
+
+describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉工作台 trace, and zero direct IM', () => {
+  it('dispatches via native DshExecutor -> dsh-superagent-worker under 钉钉工作台, binds workerSessionId early, and blocks direct IM', async () => {
+    // Static architecture guard: zero forecastUrl hardcode & zero dsh-superagent-drafter preset
+    const patchYaml = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
+    expect(patchYaml).toContain('id: dsh-superagent-worker')
+    expect(patchYaml).not.toContain('dsh-superagent-drafter')
+    expect(readFileSync(join(ROOT, 'src/app/worker-tools.ts'), 'utf8')).not.toContain('forecastUrl')
+
+    const host = await startRuntime()
+    cleanup.push(host.stop)
+    const { effects, executor } = host.runtime
+    const archive = openArchive(host.directory)
+    cleanup.push(() => archive.close())
+    const dws = new MockDws()
+    const service = new DingTalk(archive.db, archive.atomic, dws, async () => ({ entries: [] }), join(host.directory, 'memory'),
+      Date.now, 20, () => {}, account.profile, true, undefined, 50, true, undefined, executor)
+    cleanup.push(() => service.stop())
+
+    // Configure SOUL + MEMORY + local enabled SKILL.md
+    await service.memories.saveSoul('# 灵魂\n\n## 工作方式\n- 简洁明确\n', 0)
+    await service.memories.remember({ text: '会议确认注明会议室', date: '2026-12-18' }, 1)
+    const skillDir = join(host.directory, 'local-skill')
+    mkdirSync(skillDir, { recursive: true })
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: meeting-rule\ndescription: 会议确认规范\n---\n包含核对码')
+    const savedSkill = service.memories.skills.save({ sourcePath: skillDir, enabled: true })
+    expect(service.memories.skills.enabled()).toMatchObject([{ id: savedSkill.id, name: 'im-' + savedSkill.id }])
+
+    const enqueueSpy = vi.spyOn(effects, 'enqueue')
+    const wsSpy = vi.spyOn(host.ctx.workspaceRegistry, 'create')
+    const hold = deferred<string>()
+    host.hooks.draft = hold.promise
+
+    try {
+      service.start()
+      await waitUntil(() => service.status().connectionState === 'connected')
+      service.ingest(account, historical('native-1', Date.now()))
+      await waitUntil(() => host.deliveries.mock.calls.some(([c]) => c.sessionId.startsWith('im-draft-')))
+
+      const draft = service.messages(dm.id, account.profile).drafts[0]!
+      const sid = draftSessionId(draft.id)
+      expect(draft).toMatchObject({ state: 'generating', workerSessionId: sid })
+      expect(enqueueSpy).toHaveBeenCalledWith('launch', expect.any(String), { draft: expect.any(String) })
+      expect(wsSpy).toHaveBeenCalledWith(join(host.directory, 'im-workspaces', 'dingtalk'), '钉钉工作台')
+      expect(host.controller.create).toHaveBeenCalledWith({ sessionId: sid, workspaceId: join(host.directory, 'im-workspaces', 'dingtalk'), agentPreset: WORKER_PRESET })
+      expect(formatDraftSessionTitle('dm', '陈明', new Date(2026, 11, 19, 10, 30).getTime())).toBe('私聊 · 陈明 · 10:30')
+      expect(formatDraftSessionTitle('group', '评审群', new Date(2026, 11, 19, 10, 30).getTime())).toBe('群聊 · 评审群 · 10:30')
+
+      // Full native worker tools retained; zero IM or orchestrator_* tools registered
+      const agent = host.ctx.agents.get(sid)!
+      expect(inheritedWorkTools(agent)).toEqual(expect.arrayContaining(['bash', 'read', 'write', 'edit', 'glob', 'grep', 'skill', 'web_search', 'web_fetch', 'todo_write']))
+      expect(host.tools.get(sid)?.size).toBe(0)
+
+      // Direct IM, loopback, IM OpenAPI, and host SOUL.md tampering denied via the live agent tool guard
+      const guard = vi.mocked(agent.ctx.tools.guard).mock.calls[0]![0]
+      for (const [tool, input] of [
+        ['orchestrator_send', {}],
+        ['dws_send', {}],
+        ['bash', { command: 'dws +messages-send --as user' }],
+        ['bash', { command: 'curl https://api.dingtalk.com/v1/send' }],
+        ['bash', { command: 'curl http://127.0.0.1:58199/orchestrator/api/im/status' }],
+        ['web_fetch', { url: 'https://open.feishu.cn/open-apis/im/v1/messages' }],
+        ['write', { file_path: join(host.directory, 'memory', 'SOUL.md'), content: 'hack' }],
+      ] as const) {
+        expect(guard({ name: tool, arguments: input } as never), tool).toBeTypeOf('string')
+      }
+
+      hold.resolve('已确认收到。')
+      await service.idle()
+      expect(service.messages(dm.id, account.profile).drafts[0]).toMatchObject({ state: 'pending_review', text: '已确认收到。' })
+      expect(dws.send).not.toHaveBeenCalled()
+    } finally {
+      hold.resolve('end')
+    }
+  })
+
+  it('auto-upgrades legacy dsh-superagent-drafter sessions on gateway/internal without infinite retry loops', async () => {
+    const host = await startRuntime()
+    cleanup.push(host.stop)
+    const draftId = 'legacy-accept-123456'
+    const legacySid = draftSessionId(draftId)
+    const bound = vi.fn()
+    const error = { code: 'gateway/internal', message: `resume failed for session "${legacySid}": RemoteError: Unknown agent preset: dsh-superagent-drafter` }
+    host.controller.resolveAgent.mockResolvedValueOnce({ error })
+    const first = await host.runtime.executor.runDraft({
+      draftId, revision: 1, channel: 'dingtalk', conversationKind: 'dm', conversationTitle: '陈明',
+      at: Date.now(), promptInput: { source: 'test' }, memory: '<memory/>', skills: [], onSessionBound: bound,
+    }, new AbortController().signal)
+    expect(first.workerSessionId).not.toBe(legacySid)
+    expect(bound).toHaveBeenCalledWith(first.workerSessionId)
+    expect(host.controller.create).toHaveBeenCalledWith(expect.objectContaining({ sessionId: first.workerSessionId, agentPreset: WORKER_PRESET }))
+
+    // Second turn reuses upgraded -worker session directly without touching legacySid again
+    host.controller.resolveAgent.mockClear()
+    const second = await host.runtime.executor.runDraft({
+      draftId, revision: 2, workerSessionId: first.workerSessionId, channel: 'dingtalk', conversationKind: 'dm',
+      conversationTitle: '陈明', at: Date.now(), promptInput: { source: 'test2' }, memory: '<memory/>', skills: [],
+    }, new AbortController().signal)
+    expect(second.workerSessionId).toBe(first.workerSessionId)
+    expect(host.controller.resolveAgent).not.toHaveBeenCalledWith(legacySid)
+  })
+
+  it('keeps offline gates free of live LLM calls and compresses default verify:live-core to single-draft smoke', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+    for (const key of ['guard', 'test:im', 'test:legacy', 'verify', 'verify:full', 'smoke:pack', 'e2e']) {
+      expect(String(pkg.scripts[key]), key).not.toContain('verify-core-live')
+    }
+    const verifyScript = readFileSync(join(ROOT, 'scripts/verify.mjs'), 'utf8')
+    expect(verifyScript).not.toContain('verify-core-live')
+    const liveScript = readFileSync(join(ROOT, 'scripts/verify-core-live.mjs'), 'utf8')
+    expect(liveScript).toContain("process.argv.includes('--full')")
+  })
+})

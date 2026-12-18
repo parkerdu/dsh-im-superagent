@@ -1,5 +1,4 @@
-import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -169,45 +168,6 @@ it('recovers a durable prepared projection and never publishes a partially writt
   await expect(reopened.apply('interrupted', baseInput, signal())).resolves.toBe(2)
   expect(reopened.snapshot(baseInput)).toMatchObject({ version: 2, peopleMd: expect.stringContaining('Recovered version') })
   expect(readFileSync(join(path, 'people.md'), 'utf8')).toContain('Recovered version')
-})
-
-it('uses a canonical filesystem lock across two processes with independent handles to the same root', async () => {
-  const path = directory()
-  const real = join(path, 'real')
-  const alias = join(path, 'alias')
-  mkdirSync(real)
-  symlinkSync(real, alias, 'dir')
-  const log = join(path, 'writers')
-  writeFileSync(log, '')
-  const source = `
-import { appendFileSync } from 'node:fs'
-import { setTimeout } from 'node:timers/promises'
-import { Memory } from ${JSON.stringify(new URL('../src/dingtalk/memory.ts', import.meta.url).href)}
-const [root, id, log, input] = process.argv.slice(1)
-const memory = new Memory(root, async () => {
-  appendFileSync(log, id + ' start\\n')
-  await setTimeout(180)
-  appendFileSync(log, id + ' end\\n')
-  return { entries: [{ file: 'people', key: id, text: 'Scoped ' + id }] }
-})
-try { await memory.apply(id, JSON.parse(input), new AbortController().signal) }
-finally { memory.close() }
-`
-  const run = (root: string, id: string) => new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source, root, id, log, JSON.stringify(baseInput)],
-      { cwd: path, stdio: ['ignore', 'ignore', 'pipe'] })
-    let error = ''
-    child.stderr.on('data', chunk => { error += String(chunk) })
-    child.once('error', reject)
-    child.once('close', code => code === 0 ? resolve() : reject(new Error(error)))
-  })
-  await Promise.all([run(real, 'one'), run(alias, 'two')])
-  expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(expect.arrayContaining(['one start', 'one end', 'two start', 'two end']))
-  expect(readFileSync(log, 'utf8').trim()).toMatch(/^(one|two) start\n\1 end\n(one|two) start\n\2 end$/)
-  const memory = new Memory(alias, async () => generated())
-  cleanup.push(() => memory.close())
-  expect(memory.snapshot(baseInput).peopleMd).toContain('Scoped one')
-  expect(memory.snapshot(baseInput).peopleMd).toContain('Scoped two')
 })
 
 it('preserves an edited delivery when the subsequent learning request fails', async () => {

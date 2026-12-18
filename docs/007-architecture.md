@@ -386,7 +386,6 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/dingtalk/dws.ts` | Profile selection, dual personal IM listeners, history catch-up and manual send receipts |
 | `src/dingtalk/service.ts` | Compatibility constructor wiring the transport and model into the channel service |
 | `src/dingtalk/memory.ts` | Scoped Markdown projections, the commit ledger and a cross-process writer lock |
-| `src/dingtalk/model.ts` | Tool-free model requests for review drafting and structured memory proposals |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
@@ -497,6 +496,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, legacy preset recovery, native skills, inherited tool filtering, public HTTPS boundaries, `routableProviders` routing and minimal drafting card UI |
+| `tests/im/accepted-requirements.spec.ts` | Zero-token deterministic regression suite locking all Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30) |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |

@@ -168,9 +168,119 @@ it('keeps correction ahead of model regeneration, isolates failed memory, and cl
   expect(f.service.memoryView(dm.id, account.profile).jobs.filter(item => item.kind === 'correction')).toHaveLength(1)
 })
 
-function mockCli() {
+function shMockCli(register = true) {
+  const directory = mkdtempSync(join(tmpdir(), 'dws-sh-'))
+  const close = () => rmSync(directory, { recursive: true, force: true })
+  if (register) cleanup.push(close)
+  const executable = join(directory, 'dws')
+  const script = `#!/bin/sh
+SEP=$(printf '\\037')
+get_flag() {
+  want="$1"; shift
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "$want" ]; then printf '%s' "$2"; return 0; fi
+    shift
+  done
+}
+log_line() {
+  rec="$1"; shift
+  for a in "$@"; do rec="\${rec}\${SEP}\${a}"; done
+  printf '%s\\036' "$rec" >> calls.log
+}
+print_file() {
+  IFS= read -r line < "$1"
+  printf '%s\\n' "$line"
+}
+case " $* " in
+  *" listen-im "*|*" +listen-im "*)
+    kind=$(get_flag --kind "$@")
+    log_line "STREAM\${SEP}$$" "$@"
+    echo "invalid NDJSON"
+    ev="user_im_message_receive_at"
+    [ "$kind" = "all-direct" ] && ev="user_im_message_receive_o2o_all"
+    now_ms="$(date +%s)000"
+    printf '{"type":"%s","conversation_id":"%s","message_id":"%s","sender":"Alice","sender_open_dingtalk_id":"D-alice","content":"mock","timestamp":%s}\\n' "$ev" "$kind" "$kind" "$now_ms"
+    echo "[event] ready event_count=1" >&2
+    sleep 30 &
+    sp=$!
+    trap 'kill $sp 2>/dev/null; printf "ENDED%s%s\\036" "$SEP" "$kind" >> calls.log; exit 0' TERM INT
+    wait $sp
+    exit 0 ;;
+  *" --wait-delivery "*)
+    body=$(cat; printf x); body=\${body%x}
+    rec="SEND"
+    for a in "$@"; do rec="\${rec}\${SEP}\${a}"; done
+    printf '%s\\035%s\\036' "$rec" "$body" >> calls.log
+    if [ "$body" = "unknown" ]; then
+      echo '{"data":{"deliveryStatus":"unknown","openMessageId":"maybe"}}'
+      exit 8
+    elif [ "$body" = "failed" ]; then
+      echo '{"error":{"execution_started":false}}' >&2
+      exit 8
+    else
+      key=$(get_flag --idempotency-key "$@")
+      printf '{"ok":true,"data":{"deliveryStatus":"delivered","openMessageId":"receipt","idempotencyKey":"%s"}}\\n' "$key"
+      exit 0
+    fi ;;
+esac
+log_line CALL "$@"
+case " $* " in
+  *" profile "*)
+    echo '{"currentProfile":"corp:me","profiles":[{"profile":"corp:me","userId":"me","userName":"Operator","openDingTalkId":"D-self","isCurrent":true},{"profile":"corp:other","userId":"other","openDingTalkId":"D-other"}]}' ;;
+  *" status "*)
+    echo '{"authenticated":true,"token_valid":true}' ;;
+  *" get-self "*)
+    if [ -f self.json ]; then print_file self.json
+    else
+      prof=$(get_flag --profile "$@")
+      uid=\${prof#*:}
+      oid="D-other"; [ "$uid" = "me" ] && oid="D-self"
+      printf '{"result":[{"orgEmployeeModel":{"corpId":"corp","userId":"%s","openDingTalkId":"%s","orgName":"Fixture org"}}]}\\n' "$uid" "$oid"
+    fi ;;
+  *" list-mentions "*)
+    echo '{"complete":true,"result":{"conversationMessagesList":[{"singleChat":false,"openConversationId":"group-1","messages":[{"openMessageId":"mention","senderOpenDingTalkId":"D-alice","timestamp":1767225601000,"threadId":"topic","content":"mention"}]}]}}' ;;
+  *" +recent-conversations "*)
+    echo '{"complete":true,"conversations":[]}' ;;
+  *" +chat-list "*)
+    if [ -f directory.json ]; then print_file directory.json; else echo '{"chats":[],"hasMore":false}'; fi ;;
+  *" +conversation-info "*)
+    if [ -f conversationInfo.json ]; then print_file conversationInfo.json
+    else
+      grp=$(get_flag --group "$@")
+      printf '{"result":{"conversationInfo":{"openConversationId":"%s","singleChat":false,"title":"Mock group name","memberCount":4,"muted":true}}}\\n' "$grp"
+    fi ;;
+  *" +chat-messages "*|*" message list "*)
+    case " $* " in
+      *" --start "*)
+        echo '{"complete":true,"messages":[{"messageId":"history","conversationId":"direct-1","senderId":"D-alice","createTime":"2026-01-01T00:00:01Z","text":"from other"},{"messageId":"outside","conversationId":"group-1","senderId":"D-alice","createTime":"2026-01-01T00:00:01Z","text":"no mention"}]}' ;;
+      *)
+        if [ -f displayHistory.json ]; then print_file displayHistory.json
+        else echo '{"complete":true,"messages":[{"messageId":"history","conversationId":"direct-1","senderId":"D-alice","createTime":"2026-01-01T00:00:01Z","text":"from other"},{"messageId":"outside","conversationId":"group-1","senderId":"D-alice","createTime":"2026-01-01T00:00:01Z","text":"no mention"}]}'
+        fi ;;
+    esac ;;
+  *" +thread-replies "*)
+    echo '{"complete":true,"replies":[{"messageId":"mention","senderId":"D-alice","atUserIds":["me"],"createTime":"2026-01-01T00:00:01Z","text":"thread"}]}' ;;
+  *) exit 2 ;;
+esac
+`
+  writeFileSync(executable, script, { mode: 0o700 })
+  const setJson = (name: string, value: unknown) => writeFileSync(join(directory, `${name}.json`), JSON.stringify(value) + '\n')
+  const calls = (cwd = directory) => readFileSync(join(cwd, 'calls.log'), 'utf8').split('\x1e').filter(Boolean).map(rec => {
+    const [head, body] = rec.split('\x1d')
+    const parts = head!.split('\x1f')
+    const tag = parts[0]
+    if (tag === 'ENDED') return { ended: parts[1] }
+    if (tag === 'STREAM') return { pid: Number(parts[1]), args: parts.slice(2) }
+    if (tag === 'SEND') return { args: parts.slice(1), body: body ?? '' }
+    return { args: parts.slice(1) }
+  }) as { args?: string[]; body?: string; ended?: string; pid?: number }[]
+  return { directory, executable, setJson, calls, close }
+}
+
+function mockCli(register = true) {
   const directory = mkdtempSync(join(tmpdir(), 'dws-mock-'))
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
+  const close = () => rmSync(directory, { recursive: true, force: true })
+  if (register) cleanup.push(close)
   const executable = join(directory, 'dws')
   const script = [
     '#!/usr/bin/env node',
@@ -220,69 +330,71 @@ function mockCli() {
   writeFileSync(executable, script, { mode: 0o700 })
   const calls = (cwd = directory) => readFileSync(join(cwd, 'calls.jsonl'), 'utf8').trim().split('\n').map(line =>
     JSON.parse(line) as { args?: string[]; body?: string; ended?: string; pid?: number })
-  return { directory, executable, calls }
+  return { directory, executable, calls, close }
 }
 
-it('rejects empty direct and group send targets before starting any DWS subprocess', async () => {
-  const cli = mockCli()
-  const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
-  for (const peerId of [undefined, '', ' \t\u00a0']) {
-    await expect(dws.send(account, { ...dm, peerId }, 'Mock direct', 'blank-dm')).resolves.toEqual({ state: 'failed' })
-  }
-  await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'blank-reference', ' \t')).resolves.toEqual({ state: 'failed' })
-  await expect(dws.send(account, { ...group, id: ' ' }, 'Mock group', 'blank-group')).resolves.toEqual({ state: 'failed' })
-  expect(existsSync(join(cli.directory, 'calls.jsonl'))).toBe(false)
-  await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'valid-reference', 'reference')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
-  expect(cli.calls()).toEqual([{ args: expect.arrayContaining(['+messages-reply', '--message-id', 'reference']), body: 'Mock quote' }])
-  expect(cli.calls()[0]?.args).not.toContain('--open-dingtalk-id')
+it.concurrent('rejects empty direct and group send targets before starting any DWS subprocess', async () => {
+  const cli = shMockCli(false)
+  try {
+    const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
+    for (const peerId of [undefined, '', ' \t\u00a0']) {
+      await expect(dws.send(account, { ...dm, peerId }, 'Mock direct', 'blank-dm')).resolves.toEqual({ state: 'failed' })
+    }
+    await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'blank-reference', ' \t')).resolves.toEqual({ state: 'failed' })
+    await expect(dws.send(account, { ...group, id: ' ' }, 'Mock group', 'blank-group')).resolves.toEqual({ state: 'failed' })
+    expect(existsSync(join(cli.directory, 'calls.log'))).toBe(false)
+    await expect(dws.send(account, { ...dm, peerId: undefined }, 'Mock quote', 'valid-reference', 'reference')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+    expect(cli.calls()).toEqual([{ args: expect.arrayContaining(['+messages-reply', '--message-id', 'reference']), body: 'Mock quote' }])
+    expect(cli.calls()[0]?.args).not.toContain('--open-dingtalk-id')
+  } finally { cli.close() }
 })
 
-it('uses stable argument arrays, stderr ready, flattened NDJSON, SIGTERM, scoped history, and plain-text send and reply', async () => {
-  const cli = mockCli()
+it.concurrent('uses stable argument arrays, stderr ready, flattened NDJSON, SIGTERM, scoped history, and plain-text send and reply', async () => {
+  const cli = shMockCli(false)
   const controller = new AbortController()
-  cleanup.push(() => controller.abort())
-  const dws = new Dws(cli.executable, cli.directory, controller.signal, 'corp:me')
-  const ready = vi.fn(), receive = vi.fn()
-  const selected = await dws.account()
-  expect(selected).toMatchObject({ loggedIn: true, account: { profile: 'corp:me' } })
-  const active = new Dws(cli.executable, cli.directory, controller.signal)
-  await expect(active.account()).resolves.toMatchObject({ account: { profile: 'corp:me' } })
-  const chosen = new Dws(cli.executable, cli.directory, controller.signal, 'corp:other')
-  await expect(chosen.account()).resolves.toMatchObject({ account: { profile: 'corp:other' } })
   const listener = new AbortController()
-  cleanup.push(() => listener.abort())
-  const streams = [dws.stream(account, 'all-direct', listener.signal, ready, receive), dws.stream(account, 'at-me', listener.signal, ready, receive)]
-  await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(2))
-  expect(ready).toHaveBeenCalledTimes(2)
-  listener.abort()
-  await Promise.all(streams)
-  expect(cli.calls().flatMap(value => value.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
-  const from = Date.parse('2026-01-01T00:00:00Z')
-  const collected: string[] = []
-  await dws.catchUp(account, [{ ...dm, threads: [] }, { ...group, threads: ['topic'] }], from, from + 60_000,
-    controller.signal, item => collected.push(item.message.id))
-  expect(collected).toEqual(['mention', 'history', 'mention'])
-  const text = '--literal \n AI拟稿 remains only when actually typed by the user'
-  await expect(dws.send(account, dm, text, 'key1')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
-  await expect(dws.send(account, group, 'failed', 'key2')).resolves.toEqual({ state: 'failed' })
-  await expect(dws.send(account, group, 'unknown', 'key3', 'reference')).resolves.toEqual({ state: 'unknown', id: 'maybe' })
-  await expect(dws.send(account, dm, 'quote', 'key4', 'ref-dm')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
-  const calls = cli.calls()
-  expect(calls).toContainEqual({ args: ['--profile', 'corp:me', 'auth', 'status', '--readonly', '-f', 'json'] })
-  expect(calls.some(call => call.args?.includes('+thread-replies'))).toBe(true)
-  expect(calls.some(call => call.args?.includes('+chat-messages'))).toBe(true)
-  const sends = calls.filter(call => call.body !== undefined)
-  expect(sends).toMatchObject([
-    { args: expect.arrayContaining(['--as', 'user', '--open-dingtalk-id', 'D-alice', '--msg-type', 'text', '--body-stdin', '--ai-tag=false', '--wait-delivery', '--idempotency-key', 'key1']), body: text },
-    { args: expect.arrayContaining(['--group', group.id, '+messages-send']), body: 'failed' },
-    { args: expect.arrayContaining(['--group', group.id, '+messages-reply', '--message-id', 'reference']), body: 'unknown' },
-    { args: expect.arrayContaining(['+messages-reply', '--message-id', 'ref-dm', '--wait-delivery']), body: 'quote' },
-  ])
-  expect(sends.every(call => call.args?.[0] === '--profile' && call.args[1] === 'corp:me')).toBe(true)
+  try {
+    const dws = new Dws(cli.executable, cli.directory, controller.signal, 'corp:me')
+    const ready = vi.fn(), receive = vi.fn()
+    const selected = await dws.account()
+    expect(selected).toMatchObject({ loggedIn: true, account: { profile: 'corp:me' } })
+    const active = new Dws(cli.executable, cli.directory, controller.signal)
+    await expect(active.account()).resolves.toMatchObject({ account: { profile: 'corp:me' } })
+    const chosen = new Dws(cli.executable, cli.directory, controller.signal, 'corp:other')
+    await expect(chosen.account()).resolves.toMatchObject({ account: { profile: 'corp:other' } })
+    const streams = [dws.stream(account, 'all-direct', listener.signal, ready, receive), dws.stream(account, 'at-me', listener.signal, ready, receive)]
+    await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(2))
+    expect(ready).toHaveBeenCalledTimes(2)
+    listener.abort()
+    await Promise.all(streams)
+    expect(cli.calls().flatMap(value => value.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
+    const from = Date.parse('2026-01-01T00:00:00Z')
+    const collected: string[] = []
+    await dws.catchUp(account, [{ ...dm, threads: [] }, { ...group, threads: ['topic'] }], from, from + 60_000,
+      controller.signal, item => collected.push(item.message.id))
+    expect(collected).toEqual(['mention', 'history', 'mention'])
+    const text = '--literal \n AI拟稿 remains only when actually typed by the user'
+    await expect(dws.send(account, dm, text, 'key1')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+    await expect(dws.send(account, group, 'failed', 'key2')).resolves.toEqual({ state: 'failed' })
+    await expect(dws.send(account, group, 'unknown', 'key3', 'reference')).resolves.toEqual({ state: 'unknown', id: 'maybe' })
+    await expect(dws.send(account, dm, 'quote', 'key4', 'ref-dm')).resolves.toEqual({ state: 'delivered', id: 'receipt' })
+    const calls = cli.calls()
+    expect(calls).toContainEqual({ args: ['--profile', 'corp:me', 'auth', 'status', '--readonly', '-f', 'json'] })
+    expect(calls.some(call => call.args?.includes('+thread-replies'))).toBe(true)
+    expect(calls.some(call => call.args?.includes('+chat-messages'))).toBe(true)
+    const sends = calls.filter(call => call.body !== undefined)
+    expect(sends).toMatchObject([
+      { args: expect.arrayContaining(['--as', 'user', '--open-dingtalk-id', 'D-alice', '--msg-type', 'text', '--body-stdin', '--ai-tag=false', '--wait-delivery', '--idempotency-key', 'key1']), body: text },
+      { args: expect.arrayContaining(['--group', group.id, '+messages-send']), body: 'failed' },
+      { args: expect.arrayContaining(['--group', group.id, '+messages-reply', '--message-id', 'reference']), body: 'unknown' },
+      { args: expect.arrayContaining(['+messages-reply', '--message-id', 'ref-dm', '--wait-delivery']), body: 'quote' },
+    ])
+    expect(sends.every(call => call.args?.[0] === '--profile' && call.args[1] === 'corp:me')).toBe(true)
+  } finally { listener.abort(); controller.abort(); cli.close() }
 })
 
-it('recovers a scoped thread reply through the real dws adapter after a stream exits, across the exact overlap window', async () => {
-  const cli = mockCli()
+it.concurrent('recovers a scoped thread reply through the real dws adapter after a stream exits, across the exact overlap window', async () => {
+  const cli = mockCli(false)
   const stop = new AbortController()
   const start = Date.parse('2026-01-01T00:00:00Z')
   const oldest = start - 120_000
@@ -297,105 +409,108 @@ it('recovers a scoped thread reply through the real dws adapter after a stream e
   const dws = new Dws(cli.executable, cli.directory, stop.signal)
   const service = new DingTalk(store.db, action => store.atomic(action), dws,
     async kind => kind === 'draft' ? { text: 'Draft' } : { entries: [] }, join(cli.directory, 'memory'), () => now, 20)
-  cleanup.push(async () => { stop.abort(); await service.stop(); store.close() })
-  service.start()
-  await vi.waitFor(() => {
-    expect(service.pending().count).toBe(2)
-    expect(service.status().historyIncomplete).toBe(false)
-  }, { timeout: 5000 })
-  const historyRow = (id: string, at: number, target: typeof dm | typeof group, mentioned = false) => ({
-    messageId: id, conversationId: target.id, senderId: 'D-alice', createTime: at, text: id,
-    ...(mentioned ? { atUserIds: [account.userId] } : {}),
-  })
-  now += 10 * 60_000
-  saveTimeline({
-    streams: { ...initial, 'at-me': [...initial['at-me'], event('thread-live-duplicate', { at: now - 1, target: group })] },
-    history: { [dm.peerId]: [historyRow('too-early', oldest - 1, dm), historyRow('boundary', oldest, dm),
-      historyRow('direct-overlap', start, dm), historyRow('ready-boundary', now, dm), historyRow('too-late', now + 1, dm)] },
-    replies: { 'seeded-topic': {
-      first: { hasMore: true, complete: false, nextPage: { nextCursor: now - 1 },
-        replies: [historyRow('thread-live-duplicate', now - 1, group, true)] },
-      [now - 1]: { complete: true, replies: [historyRow('thread-missed', now - 2, group, true),
-        historyRow('thread-for-other-user', now - 3, group)] },
-    } },
-  })
-  const oldMentionPid = cli.calls().find(call => call.args?.includes('+listen-im') && call.args.includes('at-me'))?.pid
-  expect(oldMentionPid).toBeTypeOf('number')
-  process.kill(oldMentionPid!, 'SIGTERM')
-  await vi.waitFor(() => {
-    const calls = cli.calls()
-    expect(calls.filter(call => call.args?.includes('+listen-im')).map(call => call.args!.find(arg => arg === 'all-direct' || arg === 'at-me'))!.sort())
-      .toEqual(['all-direct', 'all-direct', 'at-me', 'at-me'])
-    expect(calls.flatMap(call => call.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
-    expect(calls.findLast(call => call.args?.includes('+chat-messages') && call.args.includes(dm.peerId))?.args).toEqual(
-      expect.arrayContaining(['--profile', account.profile, '--start', new Date(oldest).toISOString(), '--end', new Date(now + 1).toISOString()]))
-    expect(calls.findLast(call => call.args?.includes('+thread-replies') && call.args.includes('--time'))?.args).toEqual(
-      expect.arrayContaining(['--profile', account.profile, '--group', group.id, '--thread-id', 'seeded-topic', '--time', new Date(now + 1).toISOString()]))
-    expect(calls.findLast(call => call.args?.includes('--page-token'))?.args).toEqual(
-      expect.arrayContaining(['+thread-replies', '--thread-id', 'seeded-topic', '--page-token', String(now - 1)]))
-    const archived = service.messages(group.id, account.profile).messages
-    expect(archived.map(message => message.id)).toEqual(['thread-root', 'thread-missed', 'thread-live-duplicate'])
-    expect(archived.find(message => message.id === 'thread-missed')?.threadId).toBe('seeded-topic')
-    expect(service.messages(dm.id, account.profile).messages.map(message => message.id)).toEqual(['boundary', 'direct-overlap', 'ready-boundary'])
-    expect(calls.some(call => call.args?.includes('--wait-delivery'))).toBe(false)
-  }, { timeout: 6000 })
+  try {
+    service.start()
+    await vi.waitFor(() => {
+      expect(service.pending().count).toBe(2)
+      expect(service.status().historyIncomplete).toBe(false)
+    }, { timeout: 5000 })
+    const historyRow = (id: string, at: number, target: typeof dm | typeof group, mentioned = false) => ({
+      messageId: id, conversationId: target.id, senderId: 'D-alice', createTime: at, text: id,
+      ...(mentioned ? { atUserIds: [account.userId] } : {}),
+    })
+    now += 10 * 60_000
+    saveTimeline({
+      streams: { ...initial, 'at-me': [...initial['at-me'], event('thread-live-duplicate', { at: now - 1, target: group })] },
+      history: { [dm.peerId]: [historyRow('too-early', oldest - 1, dm), historyRow('boundary', oldest, dm),
+        historyRow('direct-overlap', start, dm), historyRow('ready-boundary', now, dm), historyRow('too-late', now + 1, dm)] },
+      replies: { 'seeded-topic': {
+        first: { hasMore: true, complete: false, nextPage: { nextCursor: now - 1 },
+          replies: [historyRow('thread-live-duplicate', now - 1, group, true)] },
+        [now - 1]: { complete: true, replies: [historyRow('thread-missed', now - 2, group, true),
+          historyRow('thread-for-other-user', now - 3, group)] },
+      } },
+    })
+    const oldMentionPid = cli.calls().find(call => call.args?.includes('+listen-im') && call.args.includes('at-me'))?.pid
+    expect(oldMentionPid).toBeTypeOf('number')
+    process.kill(oldMentionPid!, 'SIGTERM')
+    await vi.waitFor(() => {
+      const calls = cli.calls()
+      expect(calls.filter(call => call.args?.includes('+listen-im')).map(call => call.args!.find(arg => arg === 'all-direct' || arg === 'at-me'))!.sort())
+        .toEqual(['all-direct', 'all-direct', 'at-me', 'at-me'])
+      expect(calls.flatMap(call => call.ended ?? [])).toEqual(expect.arrayContaining(['all-direct', 'at-me']))
+      expect(calls.findLast(call => call.args?.includes('+chat-messages') && call.args.includes(dm.peerId))?.args).toEqual(
+        expect.arrayContaining(['--profile', account.profile, '--start', new Date(oldest).toISOString(), '--end', new Date(now + 1).toISOString()]))
+      expect(calls.findLast(call => call.args?.includes('+thread-replies') && call.args.includes('--time'))?.args).toEqual(
+        expect.arrayContaining(['--profile', account.profile, '--group', group.id, '--thread-id', 'seeded-topic', '--time', new Date(now + 1).toISOString()]))
+      expect(calls.findLast(call => call.args?.includes('--page-token'))?.args).toEqual(
+        expect.arrayContaining(['+thread-replies', '--thread-id', 'seeded-topic', '--page-token', String(now - 1)]))
+      const archived = service.messages(group.id, account.profile).messages
+      expect(archived.map(message => message.id)).toEqual(['thread-root', 'thread-missed', 'thread-live-duplicate'])
+      expect(archived.find(message => message.id === 'thread-missed')?.threadId).toBe('seeded-topic')
+      expect(service.messages(dm.id, account.profile).messages.map(message => message.id)).toEqual(['boundary', 'direct-overlap', 'ready-boundary'])
+      expect(calls.some(call => call.args?.includes('--wait-delivery'))).toBe(false)
+    }, { timeout: 6000 })
+  } finally { stop.abort(); await service.stop(); store.close(); cli.close() }
 }, 15_000)
 
-it('archives both edges of adjacent closed history slices from the half-open DWS adapter without duplicate IDs', async () => {
-  const cli = mockCli()
-  const f = await open()
-  const signal = new AbortController().signal
-  const dws = new Dws(cli.executable, cli.directory, signal)
-  const readyAt = f.time()
-  const targets = [{ ...dm, threads: [] }, { ...group, threads: ['boundary-thread'] }]
-  const aroundBoundary = (prefix: string, target: typeof dm | typeof group) => [-1, 0, 1].map(offset => ({
-    messageId: `${prefix}:${offset}`, conversationId: target.id, senderId: dm.peerId, createTime: readyAt + offset, text: 'Synthetic history',
-    ...(prefix === 'thread' ? { atUserIds: [account.userId] } : {}),
-  }))
-  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
-    history: { [dm.peerId]: aroundBoundary('direct', dm) },
-    mentions: [{ singleChat: false, openConversationId: group.id, messages: aroundBoundary('mention', group) }],
-    replies: { 'boundary-thread': { first: { complete: true, replies: aroundBoundary('thread', group) } } },
-  }))
-  const collect = (from: number, until: number) => dws.catchUp(account, targets, from, until, signal, item => f.service.ingest(account, item))
-  const ids = (target: typeof dm | typeof group) => f.service.messages(target.id, account.profile).messages.map(message => message.id)
+it.concurrent('archives both edges of adjacent closed history slices from the half-open DWS adapter without duplicate IDs', async () => {
+  const cli = mockCli(false)
+  const f = await fixture()
+  try {
+    const signal = new AbortController().signal
+    const dws = new Dws(cli.executable, cli.directory, signal)
+    const readyAt = f.time()
+    const targets = [{ ...dm, threads: [] }, { ...group, threads: ['boundary-thread'] }]
+    const aroundBoundary = (prefix: string, target: typeof dm | typeof group) => [-1, 0, 1].map(offset => ({
+      messageId: `${prefix}:${offset}`, conversationId: target.id, senderId: dm.peerId, createTime: readyAt + offset, text: 'Synthetic history',
+      ...(prefix === 'thread' ? { atUserIds: [account.userId] } : {}),
+    }))
+    writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
+      history: { [dm.peerId]: aroundBoundary('direct', dm) },
+      mentions: [{ singleChat: false, openConversationId: group.id, messages: aroundBoundary('mention', group) }],
+      replies: { 'boundary-thread': { first: { complete: true, replies: aroundBoundary('thread', group) } } },
+    }))
+    const collect = (from: number, until: number) => dws.catchUp(account, targets, from, until, signal, item => f.service.ingest(account, item))
+    const ids = (target: typeof dm | typeof group) => f.service.messages(target.id, account.profile).messages.map(message => message.id)
 
-  await collect(readyAt - 1, readyAt)
-  expect(ids(dm)).toEqual(['direct:-1', 'direct:0'])
-  expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0'])
-  await collect(readyAt, readyAt + 1)
-  expect(ids(dm)).toEqual(['direct:-1', 'direct:0', 'direct:1'])
-  expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0', 'mention:1', 'thread:1'])
-  expect(f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_message').get()).toEqual({ count: 9 })
+    await collect(readyAt - 1, readyAt)
+    expect(ids(dm)).toEqual(['direct:-1', 'direct:0'])
+    expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0'])
+    await collect(readyAt, readyAt + 1)
+    expect(ids(dm)).toEqual(['direct:-1', 'direct:0', 'direct:1'])
+    expect(ids(group)).toEqual(['mention:-1', 'thread:-1', 'mention:0', 'thread:0', 'mention:1', 'thread:1'])
+    expect(f.store.db.prepare('SELECT COUNT(*) AS count FROM dt_message').get()).toEqual({ count: 9 })
+  } finally { await f.close(); cli.close() }
 })
 
-it('starts a runtime, both streams, and its ordinary effects without a GitHub repository or push account', async () => {
-  const cli = mockCli()
+it.concurrent('starts a runtime, both streams, and its ordinary effects without a GitHub repository or push account', async () => {
+  const cli = shMockCli(false)
   const host = await startRuntime(store => {
     store.saveSettings({ ...store.settings(), sources: {} })
   }, { cli: cli.executable, memoryDir: join(cli.directory, 'memory') })
-  cleanup.push(host.stop)
-  const { runtime } = host
-  expect(runtime.configured()).toBe(true)
-  expect(runtime.deployment.github).toBeUndefined()
-  expect(runtime.health.runtime?.state).toBe('ready')
-  runtime.effects.enqueue('notice', 'mock-check', { value: { from: 'test' }, summary: 'mock' })
-  await runtime.effects.idle('notice')
-  expect(runtime.effects.pending('notice', 'mock-check')).toBe(false)
-  await vi.waitFor(() => expect(runtime.dingtalk.status().connectionState).toBe('connected'), { timeout: 6000 })
-  await vi.waitFor(() => expect(runtime.dingtalk.pending().count).toBe(2), { timeout: 3000 })
-  await vi.waitFor(async () => {
-    expect((await host.api('GET', 'dingtalk/conversations')).body).toMatchObject({ profile: account.profile,
-      items: expect.arrayContaining([expect.objectContaining({ id: 'at-me', title: 'Mock group name', members: 4, muted: true })]) })
-  }, { timeout: 3000 })
-  const profile = encodeURIComponent(account.profile)
-  const chat = await host.api('GET', `dingtalk/conversations/all-direct/messages?profile=${profile}`)
-  const [draft] = chat.body.drafts as { id: string; revision: number }[]
-  expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision + 1 }))
-    .toMatchObject({ status: 403, body: { dingtalkCode: 'approval_required' } })
-  expect(cli.calls(host.directory).filter(call => call.args?.includes('+listen-im'))).toHaveLength(2)
-  expect(cli.calls(host.directory).some(call => call.body)).toBe(false)
-  expect(cli.calls(host.directory).filter(call => call.body)).toEqual([])
+  try {
+    const { runtime } = host
+    expect(runtime.configured()).toBe(true)
+    expect(runtime.deployment.github).toBeUndefined()
+    expect(runtime.health.runtime?.state).toBe('ready')
+    runtime.effects.enqueue('notice', 'mock-check', { value: { from: 'test' }, summary: 'mock' })
+    await runtime.effects.idle('notice')
+    expect(runtime.effects.pending('notice', 'mock-check')).toBe(false)
+    await vi.waitFor(() => expect(runtime.dingtalk.status().connectionState).toBe('connected'), { timeout: 6000 })
+    await vi.waitFor(() => expect(runtime.dingtalk.pending().count).toBe(2), { timeout: 3000 })
+    await vi.waitFor(async () => {
+      expect((await host.api('GET', 'dingtalk/conversations')).body).toMatchObject({ profile: account.profile,
+        items: expect.arrayContaining([expect.objectContaining({ id: 'at-me', title: 'Mock group name', members: 4, muted: true })]) })
+    }, { timeout: 3000 })
+    const profile = encodeURIComponent(account.profile)
+    const chat = await host.api('GET', `dingtalk/conversations/all-direct/messages?profile=${profile}`)
+    const [draft] = chat.body.drafts as { id: string; revision: number }[]
+    expect(await host.api('POST', `dingtalk/drafts/${draft!.id}/send`, { profile: account.profile, revision: draft!.revision + 1 }))
+      .toMatchObject({ status: 403, body: { dingtalkCode: 'approval_required' } })
+    expect(cli.calls(host.directory).filter(call => call.args?.includes('+listen-im'))).toHaveLength(2)
+    expect(cli.calls(host.directory).filter(call => call.body)).toEqual([])
+  } finally { await host.stop(); cli.close() }
 }, 12_000)
 
 const historyState = (f: Awaited<ReturnType<typeof fixture>>) => f.store.db.prepare(
@@ -430,7 +545,7 @@ it('initializes and refreshes a profile directory without marking unread or seed
 })
 
 it('uses bounded DWS directory pages and a single bounded display-history query in the exact profile', async () => {
-  const cli = mockCli()
+  const cli = shMockCli()
   const f = await open()
   const signal = new AbortController().signal
   const dws = new Dws(cli.executable, cli.directory, signal)
@@ -439,11 +554,9 @@ it('uses bounded DWS directory pages and a single bounded display-history query 
   const display = Array.from({ length: 34 }, (_, n) => ({
     messageId: `display-${n}`, conversationId: group.id, senderId: 'D-other', createTime: f.time(), text: 'Mock display',
   }))
-  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
-    directory: { chats: [direct, direct, ...Array.from({ length: 31 }, (_, n) => row(n))],
-      pagesFetched: 2, hasMore: true, nextCursor: 45, truncatedByPageLimit: true },
-    displayHistory: { messages: [{ ...display[0], conversationId: dm.id }, ...display], hasMore: true },
-  }))
+  cli.setJson('directory', { chats: [direct, direct, ...Array.from({ length: 31 }, (_, n) => row(n))],
+    pagesFetched: 2, hasMore: true, nextCursor: 45, truncatedByPageLimit: true })
+  cli.setJson('displayHistory', { messages: [{ ...display[0], conversationId: dm.id }, ...display], hasMore: true })
   const entries = await dws.directory(account, signal)
   expect(entries).toHaveLength(30)
   expect(entries[0]).toMatchObject(dm)
@@ -607,11 +720,11 @@ it('observes a late source with its real author, reply and chronological nearby 
 })
 
 it('trusts get-self only for a unique environment-specific corp and staff match', async () => {
-  const cli = mockCli()
+  const cli = shMockCli()
   const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
   const verified = { orgEmployeeModel: { corpId: 'corp', userId: 'me', openDingTalkId: 'D-verified', orgName: 'Verified org', orgUserName: 'Employee' } }
   const query = async (rows: unknown[]) => {
-    writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ self: { result: rows } }))
+    cli.setJson('self', { result: rows })
     return dws.account()
   }
   const outsiders = [{ orgEmployeeModel: { ...verified.orgEmployeeModel, corpId: 'other' } },
@@ -677,7 +790,7 @@ it('reclassifies only active profile display rows across identity changes, idemp
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
-it.each([
+it.concurrent.each([
   ['unique', ['D-self', 'D-alice', 'D-alice'], true],
   ['ambiguous', ['D-self', 'D-alice', 'D-third'], false],
   ['missing sender', ['D-alice', ''], false],
@@ -688,42 +801,43 @@ it.each([
   ['unverified self', ['D-alice'], false],
   ['history error', ['D-alice'], false],
 ] as const)('requires explicit DM peer evidence for %s history', async (label, senders, accepted) => {
-  const cli = mockCli()
-  const signal = new AbortController().signal
-  const dws = new Dws(cli.executable, cli.directory, signal)
-  const messages = senders.map((senderOpenDingTalkId, index) => ({
-    messageId: `fixture-${index}`, openConversationId: index === 1 && label === 'foreign row' ? group.id : dm.id,
-    ...(label === 'conflicting scope' ? { conversation_id: group.id } : {}),
-    senderOpenDingTalkId, senderId: 'ambiguous-projected-id', createTime: Date.now(), text: 'Mock message',
-  }))
-  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({
-    displayHistory: label === 'history error' ? { ok: false } : { messages, hasMore: false },
-  }))
-  const candidate = vi.fn()
-  const result = dws.recentMessages(label === 'unverified self' ? { ...account, selfOpenDingTalkId: undefined } : account,
-    { ...dm, peerId: undefined }, signal, { candidate })
-  if (label === 'history error') await expect(result).rejects.toThrow('dws read failed')
-  else await result
-  if (accepted) expect(candidate).toHaveBeenCalledExactlyOnceWith(dm.peerId)
-  else expect(candidate).not.toHaveBeenCalled()
+  const cli = shMockCli(false)
+  try {
+    const signal = new AbortController().signal
+    const dws = new Dws(cli.executable, cli.directory, signal)
+    const messages = senders.map((senderOpenDingTalkId, index) => ({
+      messageId: `fixture-${index}`, openConversationId: index === 1 && label === 'foreign row' ? group.id : dm.id,
+      ...(label === 'conflicting scope' ? { conversation_id: group.id } : {}),
+      senderOpenDingTalkId, senderId: 'ambiguous-projected-id', createTime: Date.now(), text: 'Mock message',
+    }))
+    cli.setJson('displayHistory', label === 'history error' ? { ok: false } : { messages, hasMore: false })
+    const candidate = vi.fn()
+    const result = dws.recentMessages(label === 'unverified self' ? { ...account, selfOpenDingTalkId: undefined } : account,
+      { ...dm, peerId: undefined }, signal, { candidate })
+    if (label === 'history error') await expect(result).rejects.toThrow('dws read failed')
+    else await result
+    if (accepted) expect(candidate).toHaveBeenCalledExactlyOnceWith(dm.peerId)
+    else expect(candidate).not.toHaveBeenCalled()
+  } finally { cli.close() }
 })
 
-it.each(['external', 'no organization', 'same organization', 'different peer', 'different', 'missing', 'group', 'flat', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
-  const cli = mockCli()
-  const signal = new AbortController().signal
-  const dws = new Dws(cli.executable, cli.directory, signal)
-  const nested = { result: { conversationInfo: {
-    singleChat: label !== 'group', openConversationId: label === 'missing' ? undefined : label === 'different' ? group.id : dm.id,
-    title: 'Mock peer', peer: { openDingTalkId: label === 'different peer' ? 'other-peer' : dm.peerId,
-      corpId: label === 'no organization' ? undefined : label === 'same organization' ? 'corp' : 'outside', userId: 'fixture-staff' },
-  } } }
-  writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ conversationInfo:
-    label === 'error' ? { ok: false } : label === 'flat' ? nested.result.conversationInfo : nested }))
-  const response = dws.describe(account, dm, signal)
-  if (label === 'external' || label === 'no organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: null })
-  else if (label === 'same organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: account.org })
-  else await expect(response).rejects.toThrow()
-  expect(cli.calls()[0]?.args).toEqual(['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json'])
+it.concurrent.each(['external', 'no organization', 'same organization', 'different peer', 'different', 'missing', 'group', 'flat', 'error'] as const)('validates nested conversation info for %s lookup', async label => {
+  const cli = shMockCli(false)
+  try {
+    const signal = new AbortController().signal
+    const dws = new Dws(cli.executable, cli.directory, signal)
+    const nested = { result: { conversationInfo: {
+      singleChat: label !== 'group', openConversationId: label === 'missing' ? undefined : label === 'different' ? group.id : dm.id,
+      title: 'Mock peer', peer: { openDingTalkId: label === 'different peer' ? 'other-peer' : dm.peerId,
+        corpId: label === 'no organization' ? undefined : label === 'same organization' ? 'corp' : 'outside', userId: 'fixture-staff' },
+    } } }
+    cli.setJson('conversationInfo', label === 'error' ? { ok: false } : label === 'flat' ? nested.result.conversationInfo : nested)
+    const response = dws.describe(account, dm, signal)
+    if (label === 'external' || label === 'no organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: null })
+    else if (label === 'same organization') await expect(response).resolves.toStrictEqual({ title: 'Mock peer', org: account.org })
+    else await expect(response).rejects.toThrow()
+    expect(cli.calls()[0]?.args).toEqual(['--profile', account.profile, 'chat', '+conversation-info', '--open-dingtalk-id', dm.peerId, '-f', 'json'])
+  } finally { cli.close() }
 })
 
 it.each(['resolved', 'mismatch', 'concurrent update'] as const)('backfills missing peer safely with %s verification', async label => {
@@ -757,7 +871,7 @@ it.each(['resolved', 'mismatch', 'concurrent update'] as const)('backfills missi
 })
 
 it('retries peer verification from display history after backoff without reloading the remote window', async () => {
-  const cli = mockCli()
+  const cli = shMockCli()
   const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
   const generate = vi.fn<Generate>()
   const at = Date.now() - 1000
@@ -765,7 +879,10 @@ it('retries peer verification from display history after backoff without reloadi
     messageId: `cached-${index}`, openConversationId: dm.id, senderOpenDingTalkId,
     senderId: `untrusted-${index}`, createTime: at + index, text: 'Mock cached message',
   }))
-  const saveTimeline = (value: object) => writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify(value))
+  const saveTimeline = (value: { displayHistory?: unknown; conversationInfo?: unknown }) => {
+    if (value.displayHistory !== undefined) cli.setJson('displayHistory', value.displayHistory)
+    if (value.conversationInfo !== undefined) cli.setJson('conversationInfo', value.conversationInfo)
+  }
   saveTimeline({ displayHistory: { messages }, conversationInfo: { ok: false } })
   const f = await fixture(generate, mock => {
     mock.directory.mockResolvedValue([{ ...dm, peerId: undefined, updatedAt: at }])
@@ -805,12 +922,11 @@ it('retries peer verification from display history after backoff without reloadi
 
 it.each(['unique', 'unknown sender', 'multiple peers', 'previously rejected window'] as const)(
   'checks %s evidence in previously loaded display history without requesting remote history', async evidence => {
-    const cli = mockCli()
+    const cli = shMockCli()
     const dws = new Dws(cli.executable, cli.directory, new AbortController().signal)
     const generate = vi.fn<Generate>()
-    writeFileSync(join(cli.directory, 'timeline.json'), JSON.stringify({ displayHistory: { ok: false },
-      conversationInfo: { result: { conversationInfo: { openConversationId: dm.id, singleChat: true, title: 'Verified legacy fixture' } } },
-    }))
+    cli.setJson('displayHistory', { ok: false })
+    cli.setJson('conversationInfo', { result: { conversationInfo: { openConversationId: dm.id, singleChat: true, title: 'Verified legacy fixture' } } })
     const f = await fixture(generate, mock => {
       mock.directory.mockResolvedValue([{ ...dm, peerId: undefined, updatedAt: Date.now() }])
       mock.recentMessages.mockImplementation(dws.recentMessages.bind(dws))

@@ -10,20 +10,20 @@ it('exempts only permanent direct history refusals and keeps authentication, gro
   const cli = join(root, 'cli')
   const lifetime = new AbortController()
   const mode = (code: string) => writeFileSync(join(root, 'mode'), code)
-  writeFileSync(cli, `#!/usr/bin/env node
-const fs = require('node:fs')
-const args = process.argv.slice(2)
-const print = obj => console.log(JSON.stringify(obj))
-if (args.includes('list-mentions')) print({conversationMessagesList: []})
-else if (args.includes('+recent-conversations')) print({conversations: [{conversationId:'svc',type:'direct',senderType:'system',corpId:''}]})
-else if (args.includes('+chat-messages')) {
-  const code = fs.readFileSync('mode','utf8')
-  console.error(JSON.stringify({error:{code,retryable:code==='ETIMEDOUT'}}))
-  process.exitCode = 1
-} else if (args.includes('+messages-send')) {
-  fs.writeFileSync('sent', JSON.stringify({args, body: fs.readFileSync(0,'utf8')}))
-  print({deliveryStatus:'delivered',openMessageId:'received'})
-} else process.exitCode = 2
+  writeFileSync(cli, `#!/bin/sh
+case " $* " in
+  *" list-mentions "*) echo '{"conversationMessagesList":[]}' ;;
+  *" +recent-conversations "*) echo '{"conversations":[{"conversationId":"svc","type":"direct","senderType":"system","corpId":""}]}' ;;
+  *" +chat-messages "*)
+    IFS= read -r code < mode
+    retryable=false; [ "$code" = ETIMEDOUT ] && retryable=true
+    printf '{"error":{"code":"%s","retryable":%s}}\n' "$code" "$retryable" >&2
+    exit 1 ;;
+  *" +messages-send "*)
+    { printf '%s\\0' "$@"; printf '\\036'; cat; } > sent.bin
+    echo '{"deliveryStatus":"delivered","openMessageId":"received"}' ;;
+  *) exit 2 ;;
+esac
 `, { mode: 0o700 })
   mode('CrossOrgPermissionDenied')
   const client = new Dws(cli, root, lifetime.signal)
@@ -45,7 +45,8 @@ else if (args.includes('+chat-messages')) {
     await vi.waitFor(() => expect(f.service.status()).toMatchObject({ historyIncomplete: true, reason: 'catchup_failed' }), { timeout: 5000 })
     const body = '[guide](https://docs.example.test/guide)'
     expect(await client.send(account, dm, body, 'dedup')).toEqual({ state: 'delivered', id: 'received' })
-    expect(JSON.parse(readFileSync(join(root, 'sent'), 'utf8'))).toMatchObject({
+    const [rawArgs, sentBody] = readFileSync(join(root, 'sent.bin'), 'utf8').split('\x1e')
+    expect({ args: rawArgs!.split('\0').filter(Boolean), body: sentBody }).toMatchObject({
       args: expect.arrayContaining(['--markdown','--body-stdin','--idempotency-key','dedup']), body,
     })
   } finally { lifetime.abort(); await f.close(); rmSync(root, { recursive: true, force: true }) }
