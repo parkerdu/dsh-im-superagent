@@ -152,6 +152,7 @@ with socket.socket() as s:
 `]))
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   mkdirSync(join(modules, '@deepseek-ai/dsh/lib'), { recursive: true })
+  writeFileSync(join(modules, '@deepseek-ai/dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }))
   writeFileSync(join(modules, '@deepseek-ai/dsh/lib/bin.js'), '')
   symlinkSync(dirname(createRequire(settings).resolve('js-yaml/package.json')), join(modules, 'js-yaml'))
   writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { 'dsh-superagent': 'link:' + main } }))

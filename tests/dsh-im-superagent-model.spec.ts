@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, type GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +23,7 @@ function fixture() {
   const patch = join(dir, 'cordis.patch.yml')
   const settings = join(dir, 'settings.yaml')
   const web = { id: 'webserver', config: { host: '127.0.0.1', port: 58199 } }
-  const app = { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: false,
+  const app = { id: 'dsh-superagent', config: { dingtalkEnabled: true, dingtalkModelJobs: true,
     stateDir: join(dir, 'state'), memoryDir: join(dir, 'memory') } }
   const provider = {
     api: 'openai-completions', baseURL: 'http://127.0.0.1:12345/v1', apiKeyEnv: 'FIXTURE_REFERENCE',
@@ -34,21 +34,23 @@ function fixture() {
     [selected.provider]: { ...provider, apiKey: 'SYNTHETIC_IGNORED_VALUE', headers: { Authorization: 'SYNTHETIC_IGNORED_HEADER' } },
     other: { api: 'openai-completions', baseURL: 'http://localhost:12346' },
   } }, unrelated: { dummy: true } }
-  writeFileSync(patch, yaml.dump([web, { id: app.id, config: { ...app.config, dingtalkModelJobs: true } }, { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
+  writeFileSync(patch, yaml.dump([web, { id: app.id, config: { ...app.config, dingtalkModelJobs: false } },
+    { id: 'llm', disabled: true }, gate, { id: 'llm-deepseek', disabled: true }, { id: 'llm-deepseek-account', disabled: true },
+    { id: 'llm-pi-ai', disabled: true }]), { mode: 0o600 })
   writeFileSync(settings, yaml.dump(original), { mode: 0o600 })
   const run = (enable: boolean, operation = 'write') => spawnSync(process.execPath,
     [script, manifest, patch, settings, enable ? 'enabled' : 'disabled', operation, String(web.config.port), dir], { encoding: 'utf8' })
   return { patch, settings, web, app, provider, selected, original, run }
 }
 
-it('opts in to the selected provider and default model with an atomic private patch, then rolls back without settings', () => {
+it('unlocks official DeepSeek models and DingTalk model jobs, opts in to local pi-ai atomically, and rolls back cleanly', () => {
   const f = fixture()
   const old = statSync(f.patch).ino
   expect(f.run(true, 'check')).toMatchObject({ status: 0, stdout: '', stderr: '' })
   expect(statSync(f.patch).ino).toBe(old)
   expect(f.run(true)).toMatchObject({ status: 0, stdout: '', stderr: '' })
   const enabled = readFileSync(f.patch, 'utf8')
-  expect(yaml.load(enabled)).toEqual([f.web, f.app, { id: 'llm', disabled: true }, gate,
+  expect(yaml.load(enabled)).toEqual([f.web, f.app,
     { id: 'llm-pi-ai', disabled: false, config: { providers: { [f.selected.provider]: f.provider } } },
     { id: 'agent-default-model', disabled: false, config: f.selected },
   ])
@@ -61,6 +63,34 @@ it('opts in to the selected provider and default model with an atomic private pa
     { id: 'llm-pi-ai', disabled: true },
   ])
   expect(statSync(f.patch).mode & 0o777).toBe(0o600)
+})
+
+it('upgrades runtime-host atomically to the pinned DSH version without touching state or memory', async () => {
+  const modelUrl = new URL('../scripts/dsh-im-superagent-model.mjs', import.meta.url).href
+  const { PINNED_DSH_VERSION, installedDshVersion, upgradeRuntimeHost } = await import(modelUrl)
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-upgrade-fixture-'))
+  temporary.push(dir)
+  const runtimeDir = join(dir, 'runtime')
+  const oldPkg = join(runtimeDir, 'runtime-host/node_modules/@deepseek-ai/dsh')
+  mkdirSync(join(oldPkg, 'lib'), { recursive: true })
+  writeFileSync(join(oldPkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.1-alpha.2' }))
+  writeFileSync(join(oldPkg, 'lib/bin.js'), '// old')
+  const fakeNpm = join(dir, 'fake-npm.sh')
+  writeFileSync(fakeNpm, `#!/bin/sh
+set -eu
+prefix=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--prefix" ]; then prefix="$2"; shift 2; else shift; fi
+done
+mkdir -p "$prefix/node_modules/@deepseek-ai/dsh/lib"
+printf '{"name":"@deepseek-ai/dsh","version":"%s"}' "${PINNED_DSH_VERSION}" > "$prefix/node_modules/@deepseek-ai/dsh/package.json"
+printf '// new' > "$prefix/node_modules/@deepseek-ai/dsh/lib/bin.js"
+`, { mode: 0o700 })
+  expect(installedDshVersion(runtimeDir)).toBe('0.2.1-alpha.2')
+  expect(upgradeRuntimeHost({ runtimeDir, npm: fakeNpm })).toEqual({ upgraded: true, previousVersion: '0.2.1-alpha.2', version: PINNED_DSH_VERSION })
+  expect(installedDshVersion(runtimeDir)).toBe(PINNED_DSH_VERSION)
+  expect(upgradeRuntimeHost({ runtimeDir, npm: '/nonexistent/npm' })).toEqual({ upgraded: false, previousVersion: PINNED_DSH_VERSION, version: PINNED_DSH_VERSION })
+  expect(existsSync(join(runtimeDir, 'runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js'))).toBe(true)
 })
 
 it('rejects mismatched host ports and storage paths before rewriting the patch', () => {

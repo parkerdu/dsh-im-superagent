@@ -16,7 +16,7 @@
 scripts/dsh-im-superagent sync-main
 ```
 
-同步要求 `main` 主工作树完全干净，含未跟踪文件检查。先 `git fetch origin`，再 `git merge --ff-only origin/main`。本地领先或分叉时保留提交并报错。只有本地 HEAD、远端目标与 `runtime/deployed-commit` 三者一致且 `status` 健康，才输出 `up-to-date`。否则依次执行 `pnpm install --frozen-lockfile`、`pnpm build`、`scripts/dsh-im-superagent restart`、`scripts/dsh-im-superagent status`，核对 PID、回环监听、浏览器套接字和钉钉状态。全部成功后才原子写入已部署 SHA。任一步失败即停，下次同步自动重试。
+同步要求 `main` 主工作树完全干净，含未跟踪文件检查。先 `git fetch origin`，再 `git merge --ff-only origin/main`。本地领先或分叉时保留提交并报错。只有本地 HEAD、远端目标与 `runtime/deployed-commit` 三者一致且 `status` 健康，才输出 `up-to-date`。否则依次执行 `pnpm install --frozen-lockfile`、`pnpm build`、`scripts/dsh-im-superagent upgrade-host`、`scripts/dsh-im-superagent restart`、`scripts/dsh-im-superagent status`，核对 PID、回环监听、浏览器套接字和钉钉状态。全部成功后才原子写入已部署 SHA。任一步失败即停，下次同步自动重试。
 
 - `sync-main --dry-run` 仍会 fetch 并比较提交，不移动 HEAD、不安装、不构建、不启停。健康且已部署时输出 `up-to-date`。未部署、记录不匹配或宿主不健康时输出 `needs-deploy`，远端领先时另列出 `fast-forward` 范围。
 - 若已快进但部署失败，排除故障后直接重试 `sync-main`。`--force-deploy` 可在已部署且健康时强制重建，仍须通过全部安全检查。恢复旧版本通过回退 PR 合入 `main` 后再次同步。
@@ -30,12 +30,12 @@ scripts/dsh-im-superagent sync-main
 | `~/.dsh/data/dsh-im-superagent/memory` | `memoryDir`，保存实际接收后生成的记忆 |
 | `~/.dsh/data/dsh-im-superagent/runtime` | 运行目录，权限 `0700` |
 | `runtime/dsh-home/profiles/im-superagent/cordis.patch.yml` | 独立 DSH 配置，权限 `0600`。同目录的 `package.json` 将 bundle 链接到本工作树 |
-| `runtime/runtime-host` | 专用 DSH 安装，版本固定为 `0.2.1-alpha.2` |
+| `runtime/runtime-host` | 专用 DSH 安装，版本固定为 `0.3.0-rc.4`（`upgrade-host` 支持原子升级并保留 `state`/`memory`） |
 | `runtime/deployed-commit` | 最近成功部署的提交 SHA，权限 `0600`，禁止软链接 |
 | `runtime/host.json`、`runtime/host-*.log` | 实际宿主 PID 记录和每次启动的本机私有日志，权限 `0600` |
 | `~/.dsh/data/dsh-im-superagent/approval-secret` | 操作者审批密钥，权限 `0600`。配置中仅保存其 SHA-256 十六进制摘要 |
 
-`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub 和飞书，默认关闭模型适配器。保留真实 DWS 监听、本地归档和已有记忆投影的恢复。专用启动器暂停拟稿和记忆抽取，保留待处理任务。
+`runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub 和飞书，默认启用官方 `llm-deepseek` / `llm-deepseek-account`（页面可正常登录 DeepSeek 账号或配置 API Key）与 `dingtalkModelJobs: true`，第三方 `llm-pi-ai` 适配器默认关闭（可通过 `--enable-local-llm` 按需开启）。外发安全门禁（人工解锁、409 拦截、演练与急停）始终保持默认拒绝。
 
 ## 首次配置
 
@@ -57,7 +57,7 @@ print(config["dataDir"])')
   test "$dsh_im_root" = "$HOME/.dsh/data/dsh-im-superagent"
   mkdir -p "$dsh_im_root/state" "$dsh_im_root/memory" "$dsh_im_root/runtime/runtime-host"
   npm install --prefix "$dsh_im_root/runtime/runtime-host" --cache "$dsh_im_root/runtime/npm-cache" \
-    --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.1-alpha.2
+    --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.3.0-rc.4
   export DSH_HOME="$dsh_im_root/runtime/dsh-home"
   export DSH_TELEMETRY_DISABLED=1
   dsh_im_cli="$dsh_im_root/runtime/runtime-host/node_modules/@deepseek-ai/dsh/lib/bin.js"
@@ -101,10 +101,6 @@ patch.write_text(f'''- id: webserver
   config:
     printUrl: false
     openBrowser: false
-- id: llm-deepseek
-  disabled: true
-- id: llm-deepseek-account
-  disabled: true
 - id: llm-pi-ai
   disabled: true
 - id: dsh-superagent-github
@@ -116,7 +112,7 @@ patch.write_text(f'''- id: webserver
     stateDir: {json.dumps(str(root / 'state'))}
     memoryDir: {json.dumps(str(root / 'memory'))}
     dingtalkEnabled: true
-    dingtalkModelJobs: false
+    dingtalkModelJobs: true
     dingtalkCli: {json.dumps(cli)}
     dingtalkApprovalDigest: "{digest}"
 ''')
@@ -141,14 +137,13 @@ pnpm verify && scripts/dsh-im-superagent restart
 
 连接后按当前 profile 从 DWS 读取最近会话目录，每轮最多 30 条。可用 **刷新会话** 重新读取。打开尚无本地消息的会话会读取最多 30 条近期历史，也可在 **会话操作 → 刷新消息** 手动读取。面板把浏览历史和真实入站合并展示。浏览历史只写独立的显示缓存，拟稿、记忆、未读和断流补采仍由原有业务归档处理。
 
-## 本机模型开关
+## 本机模型开关与宿主升级
 
-默认启动及同端口重启关闭模型。Owner 批准对指定模型做合成验证后，先通过 DSH 凭据存储为专用 profile 配置对应凭据，再使用 `scripts/dsh-im-superagent restart --enable-local-llm`。宿主已停止时可用 `start --enable-local-llm`。启动器读取 `~/.dsh/settings.yaml` 中默认模型所属的 `llm-pi-ai` OpenAI Completions provider 和 `agent-default-model`，将模型配置及凭据引用原子写入权限为 `0600` 的专用 patch。凭据通过 DSH 管理，启动器无需读取或传递密钥值。
+默认启动及同端口重启保持官方 `llm-deepseek`、`llm-deepseek-account` 与 `dingtalkModelJobs: true` 启用，以便在 DSH 首页与设置页登录 DeepSeek 账号后直接运行真实 AI 拟稿、矫正与记忆任务；第三方 `llm-pi-ai` 默认禁用。若需将专用宿主升级到当前锁定版本（`0.3.0-rc.4`）并自动解锁旧 profile 的配置项，运行 `scripts/dsh-im-superagent upgrade-host`（`sync-main` 也会自动调用），该操作以临时目录原子替换 `runtime/runtime-host`，不会修改 `state/`、`memory/` 与 `approval-secret`。
 
-启用后运行 `scripts/dsh-im-superagent probe-model`。宿主经权限为 `0600` 的本地 Unix socket 触发一条固定合成提示，命令只返回匹配或失败状态。专用 DSH 模型路由拦截其他调用，钉钉实时入站、补采和恢复的任务继续在本地归档和排队。
-`--enable-local-llm` 会读取并解析 `~/.dsh/settings.yaml`，生成权限为 `0600` 的专用配置时省略 provider 的内联 `apiKey` 和 `headers`，建议在源配置中使用 DSH 凭据引用。
+经 Owner 批准启用本机 `~/.dsh/settings.yaml` 中的 `llm-pi-ai` OpenAI Completions provider 时，先通过 DSH 凭据存储配置对应凭据，再使用 `scripts/dsh-im-superagent restart --enable-local-llm`（宿主已停止时用 `start --enable-local-llm`）。启动器生成权限为 `0600` 的专用配置时会省略 provider 的内联 `apiKey` 和 `headers`。
 
-恢复关闭使用 `scripts/dsh-im-superagent restart`。默认启动会清除专用 patch 的默认模型覆盖并禁用模型适配器，保留宿主依赖的默认模型选择器。通过本机 `GET /orchestrator/api/models` 核对可路由 provider 数量为零，验收只记录数量。
+运行 `scripts/dsh-im-superagent probe-model` 可通过权限为 `0600` 的本地 Unix socket 向当前默认模型发送固定合成探针，验证真实模型链路连通性；使用 `scripts/dsh-im-superagent restart` 可关闭 `llm-pi-ai` 并回到官方 DeepSeek 模型配置。真实核心链路端到端验证（隔离临时目录与临时端口、真拟稿、真矫正落盘记忆与二次真拟稿校验，0 次真实外发）可通过 `pnpm verify:live-core` 执行。
 
 ## 人工解锁与发信
 

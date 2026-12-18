@@ -35,7 +35,7 @@
 - **Node.js**：`^22.19.0 || >=24.0.0`
 - **pnpm**：`11.7.0`（可通过 `corepack enable && corepack prepare pnpm@11.7.0 --activate` 安装）
 - **Git**：支持 `git worktree`（建议 2.32+）
-- **DeepSeek Harness（DSH）**：专用宿主版本固定为 `@deepseek-ai/dsh@0.2.1-alpha.2`（首次配置脚本会自动安装到隔离的 `runtime/runtime-host`，不会污染全局环境）
+- **DeepSeek Harness（DSH）**：专用宿主版本固定为 `@deepseek-ai/dsh@0.3.0-rc.4`（首次配置脚本与 `upgrade-host` 会自动安装/原子升级到隔离的 `runtime/runtime-host`，不会污染全局环境）
 - **钉钉 CLI（`dws`）**：仅运行真实钉钉宿主时需要；如果只做离线开发、单元测试或合成 E2E 验收，则无需 `dws` 账号。
 
 ### 2.2 检查基础环境
@@ -101,7 +101,7 @@ scripts/dsh-im-superagent env
 
 如果你此前已经初始化过 `~/.dsh/data/dsh-im-superagent`，请**跳过本步**直接沿用已有 profile、审批密钥与工作树链接。
 
-全新环境请按 [本机运行规范](LOCAL_HOST.md#首次配置) 在主工作树根目录执行首次初始化（会自动安装专用 `@deepseek-ai/dsh@0.2.1-alpha.2`、创建 `im-superagent` profile、生成 `0600` 权限的 32 字节审批密钥 `approval-secret` 并仅将 SHA-256 摘要写入配置、默认关闭 GitHub/飞书事件源与模型适配器以保证初始只读安全）。
+全新环境请按 [本机运行规范](LOCAL_HOST.md#首次配置) 在主工作树根目录执行首次初始化（会自动安装专用 `@deepseek-ai/dsh@0.3.0-rc.4`、创建 `im-superagent` profile、生成 `0600` 权限的 32 字节审批密钥 `approval-secret` 并仅将 SHA-256 摘要写入配置、默认启用 DeepSeek 官方登录与 `dingtalkModelJobs: true` 并关闭 GitHub/飞书事件源）。
 
 ### 3.3 启动、健康检查与打开面板
 
@@ -248,7 +248,7 @@ scripts/dsh-im-superagent sync-main --dry-run
 scripts/dsh-im-superagent sync-main
 ```
 
-`sync-main` 严格要求主工作树在 `main` 且工作区完全干净，只允许 `--ff-only` 快进，依次完成 `pnpm install --frozen-lockfile` → `pnpm build` → `restart` → `status`，全部健康后才原子写入 `runtime/deployed-commit`。如需在当前提交强制重建并重启，可使用 `sync-main --force-deploy`。
+`sync-main` 严格要求主工作树在 `main` 且工作区完全干净，只允许 `--ff-only` 快进，依次完成 `pnpm install --frozen-lockfile` → `pnpm build` → `upgrade-host` → `restart` → `status`，全部健康后才原子写入 `runtime/deployed-commit`。如需在当前提交强制重建并重启，可使用 `sync-main --force-deploy`。
 
 本地调试或手动变更构建后，也可以直接同端口安全重启：
 
@@ -272,19 +272,22 @@ scripts/dsh-im-superagent env
 - **自动隔离数据**：默认使用 `~/.dsh/data/dsh-im-superagent-worktrees/<hash>`（可用 `--data-dir` 或 `DSH_IM_SUPERAGENT_DATA_DIR` 覆盖）；
 - **强制防误触**：在非主工作树显式或隐式指定 `58199` 或 `~/.dsh/data/dsh-im-superagent` 会被立即拒绝。
 
-### 5.3 可选：本机模型探针开关
+### 5.3 可选：本机模型探针与真实核心链路验证
 
-默认启动与重启会禁用模型适配器，以确保入站归档与只读核验期间不发生意外模型调用。经 Owner 批准后，可按需临时开启并执行合成探针：
+默认启动与重启保持 DeepSeek 官方账号登录与 `dingtalkModelJobs: true` 开启（可在页面直接点击「登录」DeepSeek 账号或添加 API Key）；若需启用 `~/.dsh/settings.yaml` 中的本机 `llm-pi-ai` provider，可按需开启并执行合成探针：
 
 ```sh
-# 启用本机默认模型（宿主已停止时用 start --enable-local-llm）
+# 启用本机 llm-pi-ai 默认模型（宿主已停止时用 start --enable-local-llm）
 scripts/dsh-im-superagent restart --enable-local-llm
 
 # 运行固定合成探针，返回 {"modelProbe": "matched"} 即验证通过
 scripts/dsh-im-superagent probe-model
 
-# 验证完毕后恢复默认关闭模型状态
+# 验证完毕后关闭 llm-pi-ai 并回到官方 DeepSeek 模型配置
 scripts/dsh-im-superagent restart
+
+# 在完全隔离的临时端口与临时目录运行真拟稿 + 真矫正落记忆 + 二次真拟稿实测（0 次真实外发）
+pnpm verify:live-core
 ```
 
 ### 5.4 常见问题速查表

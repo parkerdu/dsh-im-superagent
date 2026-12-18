@@ -1,12 +1,15 @@
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+export const PINNED_DSH_VERSION = '0.3.0-rc.4'
 const pi = 'llm-pi-ai'
 const defaultModel = 'agent-default-model'
 const app = 'dsh-superagent'
+const unlockedIds = new Set([pi, defaultModel, 'llm', 'llm-deepseek', 'llm-deepseek-account'])
 export const guardedLlmId = 'im-superagent-probe-llm'
 export const guardedLlm = fileURLToPath(new URL('./dsh-im-superagent-probe-llm.mjs', import.meta.url))
 const modelFields = ['id', 'name', 'api', 'reasoning', 'input', 'cost', 'contextWindow', 'maxTokens', 'compat']
@@ -79,14 +82,11 @@ export function configureModel({ patch, settings, enable, check = false, yaml, p
   assertHostProfile(rows, port, dataDir)
   const matches = rows.filter(row => row.id === app)
   if (matches.length !== 1 || matches[0].config?.dingtalkEnabled !== true) throw new Error('Configure the dedicated DingTalk app first.')
-  matches[0].config.dingtalkModelJobs = false
-  // The DSH default selector is a host dependency even when no provider can route.
+  matches[0].config.dingtalkModelJobs = true
+  // Keep official DeepSeek login/models and normal LLM routing enabled; only gate third-party pi-ai providers on opt-in.
   const modelRows = enable ? modelConfig(desired) : [{ id: pi, disabled: true }]
-  const updated = rows.filter(row => row.id !== pi && row.id !== defaultModel && row.id !== 'llm' &&
+  const updated = rows.filter(row => !unlockedIds.has(row.id) &&
     !(row.insert?.length === 1 && row.insert[0]?.id === guardedLlmId))
-  // A patch row can disable a DSH entry. Its name is a match condition, so the
-  // replacement service has to be inserted under its own entry ID.
-  if (enable) updated.push({ id: 'llm', disabled: true }, { insert: [{ id: guardedLlmId, name: guardedLlm }] })
   updated.push(...modelRows)
   const contents = yaml.dump(updated, { noRefs: true, lineWidth: -1 })
   if (check || contents === original) return
@@ -102,11 +102,60 @@ export function configureModel({ patch, settings, enable, check = false, yaml, p
   }
 }
 
+export function installedDshVersion(runtimeDir) {
+  const manifest = join(runtimeDir, 'runtime-host', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
+  if (!existsSync(manifest)) return null
+  try { return JSON.parse(readFileSync(manifest, 'utf8')).version ?? null } catch { return null }
+}
+
+export function upgradeRuntimeHost({ runtimeDir, version = PINNED_DSH_VERSION, npm = 'npm' }) {
+  const previousVersion = installedDshVersion(runtimeDir)
+  if (previousVersion === version) return { upgraded: false, previousVersion, version }
+  const hostDir = join(runtimeDir, 'runtime-host')
+  const cacheDir = join(runtimeDir, 'npm-cache')
+  const staging = mkdtempSync(join(runtimeDir, 'runtime-host.staging-'))
+  const backup = join(runtimeDir, `runtime-host.prev-${randomUUID()}`)
+  let movedOld = false
+  try {
+    const install = spawnSync(npm, [
+      'install', '--prefix', staging, '--cache', cacheDir,
+      '--no-audit', '--no-fund', '--save-exact', `@deepseek-ai/dsh@${version}`,
+    ], { stdio: 'inherit' })
+    if (install.status !== 0) throw new Error(`Failed to install @deepseek-ai/dsh@${version}.`)
+    const manifest = join(staging, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
+    const cli = join(staging, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js')
+    if (!existsSync(cli) || JSON.parse(readFileSync(manifest, 'utf8')).version !== version) {
+      throw new Error(`Installed DSH host does not match ${version}.`)
+    }
+    if (existsSync(hostDir)) {
+      renameSync(hostDir, backup)
+      movedOld = true
+    }
+    renameSync(staging, hostDir)
+    if (movedOld) rmSync(backup, { recursive: true, force: true })
+    return { upgraded: true, previousVersion, version }
+  } catch (error) {
+    if (movedOld && !existsSync(hostDir) && existsSync(backup)) {
+      try { renameSync(backup, hostDir) } catch { /* preserve backup for manual recovery */ }
+    }
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
 if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
   try {
-    const [manifest, patch, settings, mode, operation, port, dataDir] = process.argv.slice(2)
-    configureModel({ patch, settings, enable: mode === 'enabled', check: operation === 'check',
-      port: Number(port), dataDir, yaml: createRequire(manifest)('js-yaml') })
+    if (process.argv[2] === '--upgrade-host') {
+      const runtimeDir = process.argv[3]
+      const version = process.argv[4] || PINNED_DSH_VERSION
+      if (!runtimeDir) throw new Error('Missing runtime directory.')
+      const result = upgradeRuntimeHost({ runtimeDir, version })
+      console.log(JSON.stringify(result))
+    } else {
+      const [manifest, patch, settings, mode, operation, port, dataDir] = process.argv.slice(2)
+      configureModel({ patch, settings, enable: mode === 'enabled', check: operation === 'check',
+        port: Number(port), dataDir, yaml: createRequire(manifest)('js-yaml') })
+    }
   } catch {
     // Parser and filesystem exceptions can include source snippets. Keep all subprocess diagnostics static.
     console.error('Could not prepare the private DSH model configuration. Check the profile mode and local provider settings.')

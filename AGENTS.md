@@ -51,6 +51,6 @@ Owner 决定产品行为、安全策略和契约变更。开发者实现最小�
 - 主工作树的 `main` 固定使用 <http://127.0.0.1:58199/>。新浏览器运行 `scripts/dsh-im-superagent open`，从宿主侧栏进入 **Superagent → 钉钉消息**。面板无独立网页路径。
 - `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}` 分别存放编排库、记忆和专用宿主。保持原目录与权限，runtime 为 0700，profile 补丁、日志及根下 approval-secret 为 0600。
 - 使用 `scripts/dsh-im-superagent start`、`status`、`stop` 管理。实际部署变更后用 `pnpm verify && scripts/dsh-im-superagent restart` 在原端口重启。冲突时保留原进程。
-- 专用宿主固定 DSH 0.2.1-alpha.2，使用当前 DWS profile。GitHub 和飞书关闭，模型默认关闭。保留归档和投影恢复，拟稿与抽取任务排队。
+- 专用宿主固定 DSH 0.3.0-rc.4，使用当前 DWS profile。GitHub 和飞书关闭；默认启用官方 `llm-deepseek` / `llm-deepseek-account` 与 `dingtalkModelJobs: true`（第三方 `llm-pi-ai` 需显式 opt-in）。保留归档、投影恢复与默认拒绝外发门禁。
 - Owner 批准指定模型的合成验证后才可开启本机模型探针。未经明确授权和安全目标，禁止真实发信、引用、直接发送及调用发送授权接口。
 - 只读验收记录状态、时间窗、数量和完整性结果。禁止输出聊天内容、账户标识、密钥、Cookie、proof、授权令牌和登录链接，原始宿主日志保留本机。

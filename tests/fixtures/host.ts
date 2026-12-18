@@ -230,10 +230,11 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
         // Once its turn ended, as DSH's does.
         whenIdle: () => status === 'idle' ? Promise.resolve() : new Promise<void>(resolve => { idle.push(resolve) }) } as never)
     }),
-    modelCatalog: vi.fn(async () => ({ default: { provider: 'mock', model: 'mock-chat' }, providers: [], failures: [] })),
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault), rename: vi.fn(async () => {}),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
-    inspect: vi.fn(async () => ({ events: [] })),
+  }
+  const modelController = {
+    catalog: vi.fn(async () => ({ default: { provider: 'mock', model: 'mock-chat' }, routableProviders: [], groups: [], failures: [] })),
   }
   const reader = { read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} }
   const persistence = { flush: vi.fn(async () => {}), open: vi.fn(async () => reader) }
@@ -244,7 +245,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
     stream: vi.fn(async function* (request: { system?: string }) {
       yield { type: 'text-delta', text: request.system?.startsWith('Draft') ? '{"text":"Mock review text"}' : '{"entries":[]}', index: 0 }
       yield { type: 'finish', reason: { kind: 'stop' } }
-    }) }, sessionController: controller,
+    }) }, sessionController: controller, modelController,
     sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
@@ -299,7 +300,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
   const step = (sessionId: string) => { steps.get(sessionId)!() }
   /** A step of the worker claims what waits for it, and is cut off before the Session took it. */
   const claim = (sessionId: string) => { claims.get(sessionId)!() }
-  return { runtime, ctx, directory, agents, tools, deliveries, relays, candidates, runTool, route, acceptedTicket, api, controller, subprocess, hooks, resolveDefault, stop,
+  return { runtime, ctx, directory, agents, tools, deliveries, relays, candidates, runTool, route, acceptedTicket, api, controller, modelController, subprocess, hooks, resolveDefault, stop,
     jobs, subagents, step, claim }
 }
 export type Host = Awaited<ReturnType<typeof startRuntime>>

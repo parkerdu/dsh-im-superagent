@@ -145,6 +145,7 @@ def sync_main(args, config):
     if matched:
         DEPLOYED.unlink()  # A failed forced redeployment must also be retried.
     for command_line in (['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'build'],
+                         ['scripts/dsh-im-superagent', 'upgrade-host'],
                          ['scripts/dsh-im-superagent', 'restart'], ['scripts/dsh-im-superagent', 'status']):
         check_clean(target)
         subprocess.run(command_line, cwd=ROOT, env=deployment_env, check=True)
@@ -362,11 +363,20 @@ def open_browser():
     print('Opened the dedicated DSH host.')
 
 
+def upgrade_host():
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Put Node.js on PATH.')
+    subprocess.run([str(Path(node).resolve()), str(MODEL_CONFIG), '--upgrade-host', str(RUNTIME)], cwd=ROOT, check=True)
+    if (DSH_HOME / 'profiles' / PROFILE / 'cordis.patch.yml').exists():
+        configure_model(False, 'write')
+
+
 def probe_model():
     host = record()
     if not host or identity(host['pid'], host['command']) != host['identity'] or \
             host['command'][1:] != command()[1:] or listeners() != {(host['pid'], ADDRESS)} or not private_socket(probe_socket(host['pid'])):
-        raise RuntimeError('Start the dedicated host with --enable-local-llm before probing.')
+        raise RuntimeError('Start the dedicated host before probing.')
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(45)
         client.connect(str(probe_socket(host['pid'])))
@@ -381,7 +391,7 @@ def probe_model():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open', 'probe-model', 'env', 'sync-main'))
+    parser.add_argument('action', choices=('start', 'stop', 'restart', 'status', 'open', 'probe-model', 'upgrade-host', 'env', 'sync-main'))
     parser.add_argument('--port', type=int, default=os.environ.get('DSH_IM_SUPERAGENT_PORT'))
     parser.add_argument('--data-dir', default=os.environ.get('DSH_IM_SUPERAGENT_DATA_DIR'))
     parser.add_argument('--dry-run', action='store_true')
@@ -426,6 +436,8 @@ def main():
             open_browser()
         if action == 'probe-model':
             return probe_model()
+        if action == 'upgrade-host':
+            upgrade_host()
         return 0
 
 
