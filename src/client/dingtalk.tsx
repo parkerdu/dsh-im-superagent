@@ -271,10 +271,7 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
         </aside>
       </>}
     </div>
-    {panel === 'settings' && <WorkbenchSettingsDrawer policy={policy} items={items} close={close}
-      collapsed={collapsed} onToggleCollapsed={() => setCollapsed(c => !c)}
-      onResetLayout={() => { panes.resize('groups', 148); panes.resize('list', 272); panes.resize('right', 340); panes.resize('composer', 156) }}
-      onRefreshStatus={() => void refresh()} />}
+    {panel === 'settings' && <WorkbenchSettingsDrawer policy={policy} items={items} close={close} />}
     <footer className="ding-status dt-status" aria-live="polite">
       <span><span className={'im-dot' + (!connected ? ' warn' : '')} /> {t(`ding.connection.${connection}`)} · {account?.name} · {policy.label}</span>
       <span className="dt-status-hint">拖拽分割线调整大小，双击恢复默认</span>

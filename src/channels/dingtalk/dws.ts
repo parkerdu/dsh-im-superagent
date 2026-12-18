@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
-import { AvatarProxy } from './avatar.ts'
+import { AvatarProxy, resolveAvatarUrl } from './avatar.ts'
+import { fetchAvatarDirectory } from './avatar-sync.ts'
 import { downloadDwsMedia } from './media.ts'
 import { MediaProxy } from '../../im-core/media-proxy.ts'
 import type { Account, ChatMessage, Conversation } from '../../im-core/types.ts'
 import { incoming, record, str, exactId, list, parse, unwrap, timestamp } from './mapper.ts'
 import { recoverPeer } from './peer-recovery.ts'
-import type { Delivery, Target, DirectoryEntry, Details, HistoryTarget, Incoming, Visuals } from '../../im-core/adapter.ts'
+import type { AvatarDirectory, Delivery, Target, DirectoryEntry, Details, HistoryTarget, Incoming, Visuals } from '../../im-core/adapter.ts'
 export type { Delivery, DirectoryEntry, HistoryTarget, Incoming } from '../../im-core/adapter.ts'
 export { incoming, senderOpenDingTalkId } from './mapper.ts'
 export type StreamKind = 'all-direct' | 'at-me'
@@ -16,6 +18,7 @@ export interface Connection {
   stream(account: Account, kind: StreamKind, signal: AbortSignal, ready: () => void, event: (value: unknown) => void, lost?: () => void): Promise<void>
   catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, event: (item: Incoming) => void): Promise<void>
   directory(account: Account, signal: AbortSignal): Promise<DirectoryEntry[]>
+  avatarDirectory?(account: Account, signal: AbortSignal, preferredGroups?: string[]): Promise<AvatarDirectory>
   recentMessages(account: Account, target: Target & { title: string }, signal: AbortSignal, options?: { preview?: true; candidate?: (id: string) => void }): Promise<ChatMessage[]>
   preview?(account: Account, target: Target & { title: string }, signal: AbortSignal): Promise<ChatMessage[]>
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<Details>
@@ -63,7 +66,9 @@ export class Dws implements Connection {
   readonly media: MediaProxy
 
   constructor(private readonly cli: string, private readonly cwd: string, private readonly signal: AbortSignal, private readonly selected?: string) {
-    this.avatars = new AvatarProxy(signal)
+    this.avatars = new AvatarProxy(signal, undefined, undefined, {
+      maxImage: 2 * 1024 * 1024, cacheDir: join(cwd, 'avatar-cache'), allowBenchFakeIp: true,
+    })
     this.media = new MediaProxy(signal, (target, abort) => downloadDwsMedia(this.cli, target, abort))
   }
 
@@ -117,7 +122,7 @@ export class Dws implements Connection {
     const loggedIn = auth.authenticated === true && (auth.token_valid !== false || auth.refresh_token_valid === true)
     const self = loggedIn ? await this.self(profile, corpId!, userId!) : undefined
     const selfOpenDingTalkId = exactId(self?.openDingTalkId)
-    const avatarUrl = this.avatars.register(profile, str(self?.avatarUrl, self?.avatar))
+    const avatarUrl = this.avatars.register(profile, resolveAvatarUrl(str(self?.avatarUrl, self?.avatar, self?.avatarMediaId)))
     const account: Account = { profile, userId: userId!, name: str(selected.userName, self?.orgUserName, userId),
       org: str(self?.orgName, selected.corpName), ...(selfOpenDingTalkId ? { selfOpenDingTalkId } : {}), ...(avatarUrl ? { avatarUrl } : {}) }
     return { account, loggedIn }
@@ -299,10 +304,15 @@ export class Dws implements Connection {
     return [...entries.values()]
   }
 
+  avatarDirectory(account: Account, signal: AbortSignal, preferredGroups?: string[]) {
+    return fetchAvatarDirectory((args, abort) => this.query(args, abort), account, signal, preferredGroups)
+  }
+
   private visuals(account: Account, kind: Conversation['kind'], row: Record<string, unknown>): Visuals {
-    const avatarUrl = this.avatars.register(account.profile, str(row.avatarUrl, row.avatar, row.iconUrl, row.icon))
+    const avatarUrl = this.avatars.register(account.profile, resolveAvatarUrl(str(row.avatarUrl, row.avatar, row.avatarMediaId, row.iconUrl, row.icon)))
     const memberAvatars = kind === 'group' ? [...new Set(list(row.memberAvatars).slice(0, 12).flatMap(value => {
-      const avatar = this.avatars.register(account.profile, typeof value === 'string' ? value : str(record(value).avatarUrl, record(value).avatar))
+      const raw = typeof value === 'string' ? value : str(record(value).avatarUrl, record(value).avatar, record(value).memberAvatarMediaId)
+      const avatar = this.avatars.register(account.profile, resolveAvatarUrl(raw))
       return avatar ? [avatar] : []
     }))].slice(0, 4) : []
     const groupTag = kind === 'group' ? str(row.groupTag) : ''

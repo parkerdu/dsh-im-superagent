@@ -1,6 +1,6 @@
 import type { Account } from '../../im-core/types.ts'
 import type { ChannelAdapter, IdentityResolver, Incoming, Target, InboundStream } from '../../im-core/adapter.ts'
-import { allowedAvatarHosts, type AvatarProxy } from './avatar.ts'
+import { allowedAvatarHosts, resolveAvatarUrl, type AvatarProxy } from './avatar.ts'
 import type { Connection, StreamKind } from './dws.ts'
 export const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {}
@@ -75,7 +75,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
   const quotedSender = str(quoted.sender, quoted.senderNick, quoted.senderName, record(quoted.sender).name)
   const replyQuote = replyTo && quotedText ? { sender: quotedSender, text: quotedText.slice(0, 400) } : undefined
   const threadId = str(row.threadId, row.thread_id, row.openConvThreadId)
-  const senderAvatarUrl = avatars?.register(account.profile, str(row.senderAvatarUrl, row.senderAvatar, sender.avatarUrl, sender.avatar))
+  const senderAvatarUrl = avatars?.register(account.profile, resolveAvatarUrl(str(row.senderAvatarUrl, row.senderAvatar, row.senderAvatarMediaId, sender.avatarUrl, sender.avatar, sender.avatarMediaId)))
   const readState = row.readState
   const peerId = kind === 'dm' ? realtime ? (!outbound && account.selfOpenDingTalkId ? openSender : undefined) : scope.peerId : undefined
   return {

@@ -33,7 +33,8 @@ export class StreamSupervisor {
       const accountChanged = account && this.store.statusValue.account?.profile !== account.profile
       const lastEvent = accountChanged ? this.store.one<{ lastEvent: number | null }>('SELECT lastEvent FROM dt_profile WHERE profile = ?', account.profile)?.lastEvent
         : this.store.statusValue.lastEventAt
-      this.store.statusValue = { account: account ?? (previous && this.store.identity.withoutIdentity(previous)), loggedIn,
+      const hydrated = account ? this.store.hydrateAccount(account) : undefined
+      this.store.statusValue = { account: hydrated ?? (previous && this.store.identity.withoutIdentity(previous)), loggedIn,
         connectionState: loggedIn ? 'reconnecting' : 'disconnected', lastEventAt: lastEvent ?? undefined,
         ...(!accountChanged ? { directoryState: this.store.statusValue.directoryState } : {}),
         ...(loggedIn ? { historyIncomplete: true,
@@ -110,6 +111,7 @@ export class StreamSupervisor {
     if (!signal.aborted) {
       this.store.statusValue = { ...this.store.statusValue, connectionState: 'connected', historyIncomplete: true }
       if (!this.previews.initializedDirectories.has(account.profile)) void this.previews.refreshDirectory(account.profile).catch(() => {})
+      this.previews.syncAvatars(account)
     }
     while (!signal.aborted && !caughtUp) {
       try {

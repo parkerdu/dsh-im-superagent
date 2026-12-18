@@ -59,6 +59,9 @@
 .ding-avatar-tiles { width: 100%; height: 100%; display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5px; padding: 1.5px; background: light-dark(#E9ECF1, #232732); }
 .ding-avatar-tiles[data-count='2'] { grid-template-rows: 1fr; }
 .ding-avatar-tiles[data-count='3'], .ding-avatar-tiles[data-count='4'] { grid-template-rows: repeat(2, 1fr); }
+.im-app .ding-avatar-grid { gap: 1.5px; padding: 1.5px; background: light-dark(#ECEEF2, #252932); }
+.im-app .ding-avatar-grid[data-count='2'] { grid-template-rows: 1fr; }
+.im-app .ding-avatar-grid > span { border-radius: 2.5px; background: light-dark(#E2E6EC, #2C313C); }
 .ding-tile { display: grid; place-items: center; border-radius: 3px; font-size: 9.5px; font-weight: 600; color: #FFFFFF; line-height: 1; background: #3296FA; }
 .ding-tile[data-tone='1'] { background: #5B6EF5; }
 .ding-tile[data-tone='2'] { background: #15BC83; }
@@ -118,37 +121,38 @@
 .im-app .dt-rich-card-cta.muted { color: var(--im-muted); font-weight: 400; }
 
 /* 1:1 Native Mac DingTalk Two-Pane Centered Settings Modal */
-.im-app .dt-mac-backdrop { position: fixed; inset: 0; z-index: 900; background: light-dark(rgba(15, 23, 42, 0.28), rgba(0, 0, 0, 0.56)); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; padding: 24px; }
-.im-app .dt-mac-settings { width: min(820px, calc(100vw - 48px)); height: min(610px, calc(100vh - 64px)); border-radius: 12px; border: 1px solid var(--im-mac-border); background: var(--im-mac-surface); box-shadow: var(--im-mac-shadow); display: flex; overflow: hidden; animation: dt-mac-pop 160ms var(--im-ease); }
-@keyframes dt-mac-pop { from { opacity: 0; transform: scale(0.975); } to { opacity: 1; transform: scale(1); } }
-.im-app .dt-mac-nav { width: 218px; flex: none; background: var(--im-mac-nav-bg); border-right: 1px solid var(--im-line); display: flex; flex-direction: column; padding: 18px 0 14px; gap: 14px; overflow-y: auto; }
-.im-app .dt-mac-profile { display: flex; align-items: center; gap: 11px; padding: 2px 18px 6px; }
+.im-app .dt-mac-backdrop { position: fixed; inset: 0; z-index: 900; background: light-dark(rgba(15, 23, 42, 0.24), rgba(0, 0, 0, 0.56)); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.im-app .dt-mac-settings { width: min(760px, calc(100vw - 48px)); height: min(520px, calc(100vh - 64px)); border-radius: 12px; border: 1px solid var(--im-mac-border); background: var(--im-mac-surface); box-shadow: var(--im-mac-shadow); display: flex; overflow: hidden; animation: dt-mac-pop 150ms var(--im-ease); }
+@keyframes dt-mac-pop { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: scale(1); } }
+.im-app .dt-mac-nav { width: 204px; flex: none; background: var(--im-mac-nav-bg); border-right: 1px solid var(--im-line); display: flex; flex-direction: column; padding: 18px 0 14px; gap: 16px; overflow-y: auto; }
+.im-app .dt-mac-profile { display: flex; align-items: center; gap: 10px; padding: 2px 16px 6px; }
 .im-app .dt-mac-profile-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.im-app .dt-mac-profile-copy strong { font-size: 14.5px; font-weight: 600; color: var(--im-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.im-app .dt-mac-profile-copy strong { font-size: 14px; font-weight: 600; color: var(--im-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .im-app .dt-mac-profile-copy small { font-size: 11.5px; color: var(--im-muted); }
-.im-app .dt-mac-nav-list.im-settings-tabs { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 10px; }
-.im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item { flex: none; height: 38px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--im-text); text-align: left; width: 100%; }
+.im-app .dt-mac-nav-list.im-settings-tabs { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0 10px; }
+.im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item { flex: none; height: 36px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--im-text); text-align: left; width: 100%; }
 .im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item svg { flex: none; color: var(--im-icon); }
 .im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item:hover { background: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06)); }
 .im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item.active { background: var(--im-pill-active); color: var(--im-accent); font-weight: 600; }
 .im-app .dt-mac-nav-list.im-settings-tabs .dt-mac-nav-item.active svg { color: var(--im-accent); }
 .im-app .dt-mac-content { flex: 1; min-width: 0; background: var(--im-mac-surface); display: flex; flex-direction: column; overflow: hidden; }
-.im-app .dt-mac-header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 22px 24px 10px 32px; }
-.im-app .dt-mac-header h2 { margin: 0; font-size: 19.5px; font-weight: 600; color: var(--im-text); letter-spacing: -0.01em; }
-.im-app .dt-mac-close { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--im-muted); }
+.im-app .dt-mac-header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 22px 24px 12px 32px; }
+.im-app .dt-mac-header h2 { margin: 0; font-size: 18.5px; font-weight: 600; color: var(--im-text); letter-spacing: -0.01em; }
+.im-app .dt-mac-close { width: 28px; height: 28px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; color: var(--im-muted); }
 .im-app .dt-mac-close:hover { background: var(--im-hover); color: var(--im-text); }
-.im-app .dt-mac-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 32px 30px; }
+.im-app .dt-mac-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 32px 28px; }
 .im-app .dt-mac-stack { display: flex; flex-direction: column; gap: 14px; }
-.im-app .dt-mac-subhead { margin: 4px 0 0; font-size: 12.5px; font-weight: 500; color: var(--im-muted); }
-.im-app .dt-mac-hint { margin: 0; font-size: 12.5px; color: var(--im-muted); line-height: 1.55; }
-.im-app .dt-mac-divider { border: 0; border-top: 1px solid var(--im-line); margin: 6px 0; }
+.im-app .dt-mac-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.im-app .dt-mac-subhead { margin: 2px 0 0; font-size: 12.5px; font-weight: 550; color: var(--im-muted); }
+.im-app .dt-mac-hint { margin: 0; font-size: 12.5px; color: var(--im-muted); line-height: 1.6; }
+.im-app .dt-mac-divider { border: 0; border-top: 1px solid var(--im-line); margin: 4px 0; }
 .im-app .dt-mac-check-item { display: flex; flex-direction: column; gap: 4px; }
-.im-app .dt-mac-check-row { display: inline-flex; align-items: center; gap: 10px; align-self: flex-start; font-size: 14px; color: var(--im-text); text-align: left; }
+.im-app .dt-mac-check-row { display: inline-flex; align-items: center; gap: 10px; align-self: flex-start; font-size: 13.5px; color: var(--im-text); text-align: left; }
 .im-app .dt-mac-checkbox { width: 16px; height: 16px; border-radius: 4.5px; border: 1.5px solid light-dark(#CFD5DE, #4B5364); background: var(--im-mac-surface); display: inline-grid; place-items: center; flex: none; color: #FFFFFF; transition: background-color 140ms var(--im-ease), border-color 140ms var(--im-ease); }
 .im-app .dt-mac-check-row.checked .dt-mac-checkbox { background: var(--im-accent); border-color: var(--im-accent); }
-.im-app .dt-mac-check-desc { margin: 0 0 0 26px; font-size: 12.5px; color: var(--im-muted); line-height: 1.55; }
+.im-app .dt-mac-check-desc { margin: 0 0 0 26px; font-size: 12px; color: var(--im-muted); line-height: 1.55; }
 .im-app .dt-mac-mode-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.im-app .dt-mac-mode-card { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--im-border); background: var(--im-mac-surface); display: flex; align-items: flex-start; gap: 10px; text-align: left; }
+.im-app .dt-mac-mode-card { padding: 12px 14px; border-radius: 9px; border: 1px solid var(--im-border); background: var(--im-mac-surface); display: flex; align-items: flex-start; gap: 10px; text-align: left; }
 .im-app .dt-mac-mode-card:hover:not(:disabled) { border-color: var(--im-accent-border); background: var(--im-hover); }
 .im-app .dt-mac-mode-card.active { border-color: var(--im-accent); background: var(--im-accent-soft); opacity: 1; }
 .im-app .dt-mac-mode-card.warn.active { border-color: var(--im-warn); background: var(--im-warn-bg); }
@@ -157,38 +161,27 @@
 .im-app .dt-mac-radio { width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1.5px solid light-dark(#CBD2DC, #4B5364); flex: none; position: relative; }
 .im-app .dt-mac-mode-card.active .dt-mac-radio { border-color: var(--im-accent); border-width: 5px; }
 .im-app .dt-mac-mode-card.warn.active .dt-mac-radio { border-color: var(--im-warn); border-width: 5px; }
-.im-app .dt-mac-btn-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 2px; }
-.im-app .dt-mac-btn { height: 32px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--im-mac-btn-border); background: var(--im-mac-surface); color: var(--im-text); font-size: 13px; font-weight: 500; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); display: inline-flex; align-items: center; gap: 6px; }
+.im-app .dt-mac-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.im-app .dt-mac-btn { height: 31px; padding: 0 13px; border-radius: 6px; border: 1px solid var(--im-mac-btn-border); background: var(--im-mac-surface); color: var(--im-text); font-size: 12.5px; font-weight: 500; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); display: inline-flex; align-items: center; gap: 6px; }
 .im-app .dt-mac-btn:hover:not(:disabled) { background: var(--im-hover); }
-.im-app .dt-mac-btn.primary { background: var(--im-accent); border-color: var(--im-accent); color: #FFFFFF; box-shadow: 0 1px 3px rgba(0, 127, 255, 0.25); }
+.im-app .dt-mac-btn.primary { background: var(--im-accent); border-color: var(--im-accent); color: #FFFFFF; box-shadow: 0 1px 3px rgba(0, 127, 255, 0.22); }
 .im-app .dt-mac-btn.primary:hover:not(:disabled) { background: var(--im-accent-hover); border-color: var(--im-accent-hover); }
 .im-app .dt-mac-btn.danger { background: var(--im-danger-bg); border-color: var(--im-danger-border); color: var(--im-danger); }
 .im-app .dt-mac-btn.danger:hover:not(:disabled) { background: var(--im-danger); border-color: var(--im-danger); color: #FFFFFF; }
 .im-app .dt-mac-list { display: flex; flex-direction: column; border: 1px solid var(--im-line); border-radius: 8px; overflow: hidden; }
 .im-app .dt-mac-list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; font-size: 13px; border-bottom: 1px solid var(--im-line); }
 .im-app .dt-mac-list-row:last-child { border-bottom: 0; }
-.im-app .dt-mac-guard-list { display: flex; flex-direction: column; gap: 12px; }
-.im-app .dt-mac-guard-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--im-line); background: light-dark(#FAFBFD, #1B1F27); }
-.im-app .dt-mac-guard-row strong { display: block; font-size: 13.5px; color: var(--im-text); }
-.im-app .dt-mac-guard-row small { display: block; margin-top: 2px; font-size: 12px; color: var(--im-muted); line-height: 1.5; }
-.im-app .dt-mac-badge.ok { flex: none; margin-top: 1px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: light-dark(#E6F8EE, rgba(34, 160, 107, 0.18)); color: var(--im-online); }
-.im-app .dt-mac-field { display: flex; flex-direction: column; gap: 5px; }
-.im-app .dt-mac-field label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--im-text); }
-.im-app .dt-mac-file-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--im-subtle); color: var(--im-muted); }
-.im-app .dt-mac-field-hint { margin: 0; font-size: 12px; color: var(--im-muted); }
-.im-app .dt-mac-textarea { width: 100%; border: 1px solid var(--im-border); border-radius: 8px; padding: 9px 11px; background: light-dark(#FAFBFD, #1B1E25); font-size: 13px; line-height: 1.55; resize: vertical; }
-.im-app .dt-mac-textarea:focus { outline: none; border-color: var(--im-accent); background: var(--im-mac-surface); }
-.im-app .dt-mac-kv-list { display: flex; flex-direction: column; border: 1px solid var(--im-line); border-radius: 8px; overflow: hidden; }
-.im-app .dt-mac-kv { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; font-size: 13px; border-bottom: 1px solid var(--im-line); }
-.im-app .dt-mac-kv:last-child { border-bottom: 0; }
-.im-app .dt-mac-kv span { color: var(--im-muted); flex: none; }
-.im-app .dt-mac-kv code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--im-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im-app .dt-mac-list-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im-app .dt-mac-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.im-app .dt-mac-metric { padding: 11px 13px; border-radius: 8px; border: 1px solid var(--im-line); background: light-dark(#FAFBFD, #1B1F27); display: flex; flex-direction: column; gap: 3px; }
+.im-app .dt-mac-metric span { font-size: 11.5px; color: var(--im-muted); }
+.im-app .dt-mac-metric strong { font-size: 14.5px; font-weight: 600; color: var(--im-text); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 720px) {
   .im-app .dt-mac-settings { flex-direction: column; width: calc(100vw - 24px); height: calc(100vh - 32px); }
   .im-app .dt-mac-nav { width: 100%; border-right: 0; border-bottom: 1px solid var(--im-line); padding: 10px 0 8px; gap: 8px; }
   .im-app .dt-mac-nav-list { flex-direction: row; overflow-x: auto; padding: 0 10px; }
   .im-app .dt-mac-nav-item { width: auto; flex: none; height: 34px; }
-  .im-app .dt-mac-mode-group { grid-template-columns: 1fr; }
+  .im-app .dt-mac-mode-group, .im-app .dt-mac-metrics { grid-template-columns: 1fr; }
   .im-app .dt-mac-body { padding: 6px 18px 22px; }
 }

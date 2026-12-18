@@ -1,12 +1,18 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { BlockList, isIP } from 'node:net'
+import { join } from 'node:path'
 import type { IncomingHttpHeaders } from 'node:http'
 
 const keyPattern = /^[A-Za-z0-9_-]{32}$/
-const maxImage = 512 * 1024
+const defaultMaxImage = 512 * 1024
 const cacheLifetime = 5 * 60_000
+const diskLifetime = 6 * 60 * 60_000
+const maxDiskEntries = 256
+const maxEntries = 2048
+const maxMemoryImages = 128
 const failureDelay = 30_000
 const types = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 type ImageType = typeof types[number]
@@ -16,6 +22,11 @@ type Reply = { statusCode?: number; headers: IncomingHttpHeaders; body: AsyncIte
 export interface Transport {
   resolve(hostname: string): Promise<Address[]>
   request(url: URL, address: Address, signal: AbortSignal): Promise<Reply>
+}
+export interface AvatarProxyOptions {
+  maxImage?: number
+  cacheDir?: string
+  allowBenchFakeIp?: boolean
 }
 interface AvatarEntry {
   profile: string
@@ -36,12 +47,17 @@ for (const [address, prefix] of [
 for (const [address, prefix] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]] as const) {
   excluded.addSubnet(address, prefix, 'ipv6')
 }
+const benchFakeIp = new BlockList()
+benchFakeIp.addSubnet('198.18.0.0', 15, 'ipv4')
 const globalV6 = new BlockList()
 globalV6.addSubnet('2000::', 3, 'ipv6')
 
-function isPublic({ address, family }: Address) {
+function isPublic({ address, family }: Address, allowBenchFakeIp = false) {
   if (address.includes('%') || isIP(address) !== family) return false
-  if (family === 4) return !excluded.check(address, 'ipv4')
+  if (family === 4) {
+    if (allowBenchFakeIp && benchFakeIp.check(address, 'ipv4')) return true
+    return !excluded.check(address, 'ipv4')
+  }
   return family === 6 && globalV6.check(address, 'ipv6') && !excluded.check(address, 'ipv6')
 }
 
@@ -87,6 +103,13 @@ function signature(type: ImageType, body: Buffer) {
   }
 }
 
+function detectSignature(body: Buffer): ImageType | undefined {
+  for (const type of types) {
+    if (signature(type, body)) return type
+  }
+  return undefined
+}
+
 async function until<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted()
   let abort = () => {}
@@ -99,27 +122,45 @@ async function until<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> 
 }
 
 /** Registers scoped avatar references and serves validated public bitmaps from a bounded private cache. */
-/** Binds the shared bitmap proxy to the channel CDN and legacy panel path. */
 export class AvatarProxy {
   private readonly entries = new Map<string, AvatarEntry>()
+  private readonly byUrl = new Map<string, string>()
+  private readonly maxImage: number
+  private readonly cacheDir?: string
+  private readonly allowBenchFakeIp: boolean
   private active = 0
 
   constructor(private readonly signal: AbortSignal, private readonly io = transport, private readonly now = Date.now,
-    private readonly hosts: ReadonlySet<string> = new Set(), private readonly prefix = '/orchestrator/api/im/avatar/') {}
+    private readonly hosts: ReadonlySet<string> = new Set(), private readonly prefix = '/orchestrator/api/im/avatar/',
+    options?: AvatarProxyOptions) {
+    this.maxImage = options?.maxImage ?? defaultMaxImage
+    this.cacheDir = options?.cacheDir
+    this.allowBenchFakeIp = options?.allowBenchFakeIp === true
+  }
 
   register(profile: string, value: string) {
     const url = parseUrl(value, this.hosts)
     if (!url) return
-    for (const [key, entry] of this.entries) {
-      if (entry.profile === profile && entry.url.href === url.href) {
-        this.entries.delete(key)
-        this.entries.set(key, entry)
-        return this.prefix + key
+    const lookupKey = `${profile}\0${url.href}`
+    const existing = this.byUrl.get(lookupKey)
+    if (existing) {
+      const entry = this.entries.get(existing)
+      if (entry) {
+        this.entries.delete(existing)
+        this.entries.set(existing, entry)
+        return this.prefix + existing
       }
+      this.byUrl.delete(lookupKey)
     }
-    if (this.entries.size >= 512) this.entries.delete(this.entries.keys().next().value!)
+    if (this.entries.size >= maxEntries) {
+      const oldestKey = this.entries.keys().next().value!
+      const oldest = this.entries.get(oldestKey)
+      this.entries.delete(oldestKey)
+      if (oldest) this.byUrl.delete(`${oldest.profile}\0${oldest.url.href}`)
+    }
     const key = randomBytes(24).toString('base64url')
     this.entries.set(key, { profile, url, expires: 0, consumers: 0 })
+    this.byUrl.set(lookupKey, key)
     return this.prefix + key
   }
 
@@ -132,6 +173,13 @@ export class AvatarProxy {
     const entry = this.entries.get(key)
     if (!entry || entry.profile !== profile) return
     if (entry.expires > this.now()) return entry.image
+    const disk = this.readDisk(profile, entry.url)
+    if (disk) {
+      entry.image = disk
+      entry.expires = this.now() + cacheLifetime
+      this.trimImages()
+      return disk
+    }
     if (!entry.pending) {
       if (this.active >= 4) return
       this.active++
@@ -142,7 +190,10 @@ export class AvatarProxy {
           if (cancel.signal.aborted) return
           entry.expires = this.now() + (image ? cacheLifetime : failureDelay)
           entry.image = image
-          if (image) this.trimImages()
+          if (image) {
+            this.writeDisk(profile, entry.url, image)
+            this.trimImages()
+          }
           return image
         }).finally(() => { this.active--; delete entry.pending; delete entry.cancel })
     }
@@ -155,9 +206,52 @@ export class AvatarProxy {
     }
   }
 
+  private diskPath(profile: string, url: URL) {
+    if (!this.cacheDir) return undefined
+    const digest = createHash('sha256').update(profile).update('\0').update(url.href).digest('hex')
+    return join(this.cacheDir, `${digest}.img`)
+  }
+
+  private readDisk(profile: string, url: URL): Image | undefined {
+    const file = this.diskPath(profile, url)
+    if (!file) return undefined
+    try {
+      const info = statSync(file)
+      if (!info.isFile() || info.size > this.maxImage + 64 || this.now() - info.mtimeMs > diskLifetime) return undefined
+      const raw = readFileSync(file)
+      const sep = raw.indexOf(0x0a)
+      if (sep <= 0 || sep > 32) return undefined
+      const type = raw.subarray(0, sep).toString('ascii') as ImageType
+      if (!types.includes(type)) return undefined
+      const body = raw.subarray(sep + 1)
+      return body.length <= this.maxImage && signature(type, body) ? { type, body } : undefined
+    } catch { return undefined }
+  }
+
+  private writeDisk(profile: string, url: URL, image: Image) {
+    const file = this.diskPath(profile, url)
+    if (!file || !this.cacheDir) return
+    try {
+      mkdirSync(this.cacheDir, { recursive: true, mode: 0o700 })
+      const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`
+      writeFileSync(temp, Buffer.concat([Buffer.from(image.type + '\n', 'ascii'), image.body]), { mode: 0o600 })
+      renameSync(temp, file)
+      const files = readdirSync(this.cacheDir).filter(name => name.endsWith('.img'))
+      if (files.length > maxDiskEntries) {
+        const aged = files.map(name => {
+          const full = join(this.cacheDir!, name)
+          try { return { full, mtime: statSync(full).mtimeMs } } catch { return { full, mtime: 0 } }
+        }).sort((a, b) => a.mtime - b.mtime)
+        for (const item of aged.slice(0, aged.length - maxDiskEntries)) {
+          try { unlinkSync(item.full) } catch { /* Best-effort eviction. */ }
+        }
+      }
+    } catch { /* Graceful fallback to memory-only caching. */ }
+  }
+
   private trimImages() {
     const images = [...this.entries.values()].filter(entry => entry.image)
-    for (const entry of images.slice(0, Math.max(0, images.length - 48))) {
+    for (const entry of images.slice(0, Math.max(0, images.length - maxMemoryImages))) {
       delete entry.image
       entry.expires = 0
     }
@@ -166,24 +260,28 @@ export class AvatarProxy {
   private async fetch(url: URL, signal: AbortSignal): Promise<Image | undefined> {
     const addresses = await until(this.io.resolve(url.hostname), signal)
     const address = addresses[0]
-    if (!address || addresses.some(item => !isPublic(item))) return
+    if (!address || addresses.some(item => !isPublic(item, this.allowBenchFakeIp))) return
     const response = await this.io.request(url, address, signal)
     try {
-      const type = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase() as ImageType | undefined
+      const rawType = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
+      const explicitType = rawType && types.includes(rawType as ImageType) ? rawType as ImageType : undefined
+      const octetStream = rawType === 'application/octet-stream'
       const length = response.headers['content-length']
-      if (response.statusCode !== 200 || !type || !types.includes(type) ||
-        (length !== undefined && (!/^\d+$/.test(length) || Number(length) > maxImage)) ||
+      if (response.statusCode !== 200 || (!explicitType && !octetStream) ||
+        (length !== undefined && (!/^\d+$/.test(length) || Number(length) > this.maxImage)) ||
         response.headers['content-encoding']) return
       const chunks: Buffer[] = []
       let total = 0
       for await (const chunk of response.body) {
         signal.throwIfAborted()
         total += chunk.length
-        if (total > maxImage) return
+        if (total > this.maxImage) return
         chunks.push(Buffer.from(chunk))
       }
       const body = Buffer.concat(chunks)
-      if ((length === undefined || total === Number(length)) && signature(type, body)) return { type, body }
+      if (length !== undefined && total !== Number(length)) return
+      const verified = explicitType ? (signature(explicitType, body) ? explicitType : undefined) : detectSignature(body)
+      if (verified) return { type: verified, body }
     } finally { response.close() }
   }
 }

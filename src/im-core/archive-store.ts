@@ -1,5 +1,6 @@
 import type { Account, ChatMessage, Conversation, Draft, SendState, ChatPage, ChannelStatus } from './types.ts'
-import type { ChannelAdapter, HistoryTarget, IdentityResolver } from './adapter.ts'
+import type { AvatarDirectory, ChannelAdapter, HistoryTarget, IdentityResolver } from './adapter.ts'
+import { avatarSyncedAt, hydrateAccountAvatar, initAvatarTables, resolveGroupAvatars, resolvePersonAvatar, saveAvatarDirectory } from './avatar-store.ts'
 import { priority, type MemoryInput } from '../brain/memory-port.ts'
 import { ImError } from './errors.ts'
 import { extractMediaRefs } from './media-proxy.ts'
@@ -60,7 +61,7 @@ export class ArchiveStore {
     const saved = profile && this.one<{ account: string; lastEvent: number | null }>('SELECT account, lastEvent FROM dt_profile WHERE profile = ?', profile)
     if (saved) {
       const { profile, userId, name, org } = JSON.parse(saved.account) as Account
-      this.statusValue = { ...this.statusValue, account: { profile, userId, name, org }, lastEventAt: saved.lastEvent ?? undefined }
+      this.statusValue = { ...this.statusValue, account: this.hydrateAccount({ profile, userId, name, org }), lastEventAt: saved.lastEvent ?? undefined }
     }
   }
 
@@ -108,6 +109,9 @@ export class ArchiveStore {
     this.put({ ...draft, state: 'replied_externally', revision: draft.revision + 1 })
   }
 
+  avatarSyncedAt(profile: string) { return avatarSyncedAt(this.db, profile) }
+  saveAvatars(profile: string, directory: AvatarDirectory) { saveAvatarDirectory(this.db, profile, directory, this.now()) }
+  hydrateAccount(account: Account) { return hydrateAccountAvatar(this.db, this.adapter, account, this.identity.self(account)) }
   rows<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as unknown as T[] }
   one<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined }
   run(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).run(...args) }
@@ -252,9 +256,13 @@ export class ArchiveStore {
     return { profile, items: rows.map(({ pin, mention, mutedFlag, memberCount, visuals, summary, ...row }) => {
       const [previewAt, preview] = summary ? JSON.parse(summary) as [number, string] : [undefined, '']
       const { avatarUrl, memberAvatars, org, groupTag } = JSON.parse(visuals) as Pick<Conversation, 'avatarUrl' | 'memberAvatars' | 'org' | 'groupTag'>
+      const resolvedAvatar = this.adapter?.avatars?.has(profile, avatarUrl) ? avatarUrl
+        : row.kind === 'dm' ? resolvePersonAvatar(this.db, this.adapter, profile, { open: row.peerId ?? undefined, nick: row.title }) : undefined
+      const keptMembers = memberAvatars?.filter(path => this.adapter?.avatars?.has(profile, path))
+      const resolvedMembers = keptMembers?.length ? keptMembers
+        : row.kind === 'group' ? resolveGroupAvatars(this.db, this.adapter, profile, row.id) : undefined
       return { ...row, previewAt, preview, pinned: !!pin, hasMentionMe: !!mention, org, groupTag,
-        avatarUrl: this.adapter?.avatars?.has(profile, avatarUrl) ? avatarUrl : undefined,
-        memberAvatars: memberAvatars?.filter(path => this.adapter?.avatars?.has(profile, path)),
+        avatarUrl: resolvedAvatar, memberAvatars: resolvedMembers,
         ...(mutedFlag === null ? {} : { muted: !!mutedFlag }), ...(memberCount === null ? {} : { members: memberCount }) }
     }) }
   }
@@ -290,13 +298,15 @@ export class ArchiveStore {
       AND state NOT IN ('sent','dismissed','no_reply','replied_externally') ORDER BY at`, profile, id).map(row => this.draftValue(row)) : []
     const manualSends = before === undefined ? this.rows<{ clientMsgId: string; state: SendState }>(
       "SELECT clientId AS clientMsgId,state FROM dt_send WHERE profile = ? AND conversation = ? AND draftId IS NULL AND state != 'sent'", profile, id) : []
-    const account = this.statusValue.account
+    const account = this.statusValue.account && this.hydrateAccount(this.statusValue.account)
     const messages = page.slice(0, 60).reverse().map(({ seq, value, raw, display }) => {
       const message = JSON.parse(value) as ChatMessage
       const metadata = display ? JSON.parse(display) as ChatMessage : undefined
       const open = this.identity.sender(message) || (metadata && this.identity.sender(metadata)) || (raw ? this.identity.fromRaw(JSON.parse(raw)) : '')
       const own = !!open && open === (account && this.identity.self(account))
       const path = own && account?.avatarUrl || metadata?.senderAvatarUrl || message.senderAvatarUrl
+      const senderAvatarUrl = this.adapter?.avatars?.has(profile, path) ? path : own ? account?.avatarUrl
+        : resolvePersonAvatar(this.db, this.adapter, profile, { open: open || undefined, user: message.senderId, nick: message.sender })
       const refs = extractMediaRefs(message.text)
       const media: Record<string, string> = {}
       for (const resourceId of refs.mediaIds) {
@@ -313,7 +323,7 @@ export class ArchiveStore {
         if (cited?.conversation === id) replyQuote = { sender: cited.sender, text: cited.text.slice(0, 400) }
       }
       return { ...message, own, sender: own ? account!.name : message.sender, ...this.identity.provenance(open || undefined),
-        senderAvatarUrl: this.adapter?.avatars?.has(profile, path) ? path : undefined,
+        senderAvatarUrl,
         readState: metadata?.readState ?? message.readState, aiSent: metadata?.aiSent ?? message.aiSent,
         ...(replyQuote ? { replyQuote } : {}), ...(Object.keys(media).length ? { media } : {}),
         ...(seq < 0 ? { displayOnly: true as const } : {}) }
@@ -387,6 +397,7 @@ function initialize(db: DatabaseSync) {
   if (!conversationColumns.includes('directoryOnly')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryOnly INTEGER NOT NULL DEFAULT 0')
   if (!conversationColumns.includes('directoryAt')) db.exec('ALTER TABLE dt_conversation ADD COLUMN directoryAt INTEGER NOT NULL DEFAULT 0')
   if (!conversationColumns.includes('historyLoaded')) db.exec('ALTER TABLE dt_conversation ADD COLUMN historyLoaded INTEGER NOT NULL DEFAULT 0')
+  initAvatarTables(db)
 }
 
 /** Copy first, verify every value, then retire the M0 tables. A crash between commits is replayable even under WAL. */

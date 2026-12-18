@@ -369,10 +369,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/brain/memory/ledger.ts`, `center.ts`, `snapshots.ts` | Durable workspace projections, scoped changes and rollback |
 | `src/brain/memory/rules-store.ts`, `correction-router.ts`, `steward.ts`, `injector.ts` | Rule checks, corrections, note maintenance and read-only context |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
-| `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, pinned avatar fetching and scoped chat media proxy |
+| `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
 | `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
 | `src/im-core/approval.ts`, `outbound-gate.ts`, `review-policy.ts`, `auto-release.ts`, `text.ts` | Panel sessions, scoped rule evaluation, review deadlines, per-conversation release and normalization |
-| `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts`, `media.ts` | Protocol transport, DWS system DM history refusals and CLI exit codes, mapping, verified identities, avatar hosts and isolated media download |
+| `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts`, `avatar-media.ts`, `avatar-sync.ts`, `media.ts` | Protocol transport, DWS system DM history refusals and CLI exit codes, mapping, verified identities, MessagePack avatar mediaId decoding, group avatar discovery, avatar hosts and isolated media download |
 | `src/client/draft-labels.ts` | Bilingual draft status labels |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
 | `src/dingtalk/avatar.ts` | Account-scoped avatar references, pinned public CDN requests and a bounded bitmap cache |
@@ -484,6 +484,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
 | `tests/im/workbench.spec.tsx` | IM switching, resizer events, reply jumps, policy controls, review rejection, local skills and memory history |
 | `tests/im/media-render.spec.tsx` | Scoped media proxy security, bitmap checks, preview formatting, rich cards, lightbox and service avatars |
+| `tests/im/avatar-media.spec.ts` | Synthetic MessagePack avatar mediaId decoding, 2MB/octet-stream/disk-cache AvatarProxy checks and end-to-end group/DM/account avatar propagation |
 | `tests/im/worktree.spec.ts` | Real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |
 | `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |

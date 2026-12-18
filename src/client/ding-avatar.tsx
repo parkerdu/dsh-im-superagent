@@ -105,7 +105,7 @@ export function ImAvatar({ name, group, avatarUrl, memberAvatars, size = 'md' }:
         </span>
       : <span className="ding-avatar-fallback">{initials || <Icon name={group ? 'group' : 'user'} />}</span>}
     {photo ? <AvatarImage key={photo} path={photo} onError={reject} /> : collage &&
-      <span className="ding-avatar-grid">{members.map(path =>
+      <span className="ding-avatar-grid" data-count={members.length}>{members.map(path =>
         <span key={path}><AvatarImage path={path} onError={reject} /></span>)}</span>}
   </span>
 }

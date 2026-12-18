@@ -28,6 +28,10 @@ export interface InboundStream {
   event(item: Incoming): void
   lost(): void
 }
+export interface AvatarDirectory {
+  people: { open: Record<string, string>; user: Record<string, string>; nick: Record<string, string> }
+  groups: Record<string, string[]>
+}
 export interface ChannelAdapter {
   readonly channelId: string
   readonly allowedAvatarHosts: readonly string[]
@@ -37,6 +41,7 @@ export interface ChannelAdapter {
   account(): Promise<{ account?: Account; loggedIn: boolean }>
   catchUp(account: Account, targets: HistoryTarget[], from: number, until: number, signal: AbortSignal, event: (item: Incoming) => void): Promise<void>
   directory(account: Account, signal: AbortSignal): Promise<DirectoryEntry[]>
+  avatarDirectory?(account: Account, signal: AbortSignal, preferredGroups?: string[]): Promise<AvatarDirectory>
   recentMessages(account: Account, target: Target & { title: string }, signal: AbortSignal, options?: { preview?: true; candidate?: (id: string) => void }): Promise<ChatMessage[]>
   preview?(account: Account, target: Target & { title: string }, signal: AbortSignal): Promise<ChatMessage[]>
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<Details>

@@ -4,6 +4,8 @@ import type { Account, Conversation, ChannelStatus } from './types.ts'
 import type { Incoming, ChannelAdapter, DirectoryEntry } from './adapter.ts'
 import { remotePreviews } from './archive-store.ts'
 const UI_RETRY = 60_000
+const AVATAR_TTL = 6 * 60 * 60_000
+const AVATAR_FORCE_COOLDOWN = 5 * 60_000
 interface PreviewRequest { account: Account; entries: DirectoryEntry[]; epoch: number; connection: AbortSignal }
 
 /** Limits concurrent reads and discards results from obsolete account epochs. */
@@ -22,6 +24,7 @@ export class PreviewScheduler {
   private queuedPreviews?: PreviewRequest
   private deferredPreviews?: PreviewRequest
   private readonly displayReads = new Map<string, Promise<{ count: number }>>()
+  private readonly avatarSyncs = new Map<string, Promise<void>>()
   invalidateAccountReads() {
     this.accountEpoch++
     this.queuedPreviews = undefined
@@ -77,6 +80,7 @@ export class PreviewScheduler {
       this.schedulePreviews({ account, entries, epoch, connection })
       this.initializedDirectories.add(profile)
       state('ready')
+      this.syncAvatars(account, true)
       return { count: entries.length }
     }).catch(() => {
       state('failed')
@@ -313,8 +317,38 @@ export class PreviewScheduler {
     return epoch === this.accountEpoch ? image : undefined
   }
 
+  syncAvatars(account: Account, force = false) {
+    const adapter = this.store.adapter
+    const connection = this.store.watcher?.signal
+    if (!adapter?.avatarDirectory || !connection || connection.aborted || this.store.lifetime.signal.aborted) return
+    const { profile } = account
+    const epoch = this.accountEpoch
+    const key = JSON.stringify([profile, epoch])
+    if (this.avatarSyncs.has(key)) return
+    const last = this.store.avatarSyncedAt(profile)
+    const ttl = force ? AVATAR_FORCE_COOLDOWN : AVATAR_TTL
+    if (last > 0 && this.store.now() - last < ttl) return
+    const preferred = this.store.rows<{ id: string }>(
+      "SELECT id FROM dt_conversation WHERE profile=? AND kind='group' ORDER BY directoryAt DESC LIMIT 30", profile,
+    ).map(row => row.id)
+    const signal = AbortSignal.any([this.store.lifetime.signal, connection, AbortSignal.timeout(90_000)])
+    const task = adapter.avatarDirectory(account, signal, preferred).then(directory => {
+      if (signal.aborted || epoch !== this.accountEpoch) return
+      const hasAny = Object.keys(directory.people.open).length || Object.keys(directory.people.user).length
+        || Object.keys(directory.people.nick).length || Object.keys(directory.groups).length
+      if (!hasAny) return
+      this.store.atomic(() => this.store.saveAvatars(profile, directory))
+      const current = this.store.statusValue.account
+      if (current?.profile === profile) {
+        this.store.statusValue = { ...this.store.statusValue, account: this.store.hydrateAccount(current) }
+      }
+    }).catch(() => { /* Avatar discovery is best-effort and never affects catch-up completeness. */ })
+      .finally(() => this.avatarSyncs.delete(key))
+    this.avatarSyncs.set(key, task)
+  }
+
   async idle() {
     await Promise.allSettled([this.previewRun, ...this.directories.values(), ...this.displayReads.values(),
-      ...[...this.descriptions.values()].map(value => value.task)])
+      ...this.avatarSyncs.values(), ...[...this.descriptions.values()].map(value => value.task)])
   }
 }

@@ -125,8 +125,8 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   server.pickLocalSkill = async () => file
   await settings()
   expect(all('[data-testid=ding-settings-drawer] .im-settings-tabs button').map(e => e.textContent))
-    .toEqual(['常规与协作','安全与门禁','人设与指令','技能与 SKILL.md','外观与布局','连接与关于'])
-  await click('技能与 SKILL.md')
+    .toEqual(['常规与协作','安全与门禁','本地技能','灵魂与记忆'])
+  await click('本地技能')
   await click('从 Finder 选择本地 SKILL.md…')
   await click(dialog('添加引用'))
   expect(f.service.memories.skills.list()).toMatchObject([{ name: 'lookup', enabled: true }])
@@ -142,6 +142,12 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   await click('移除引用')
   expect(f.service.memories.skills.list()).toEqual([])
   expect(existsSync(file)).toBe(true)
+  await click('安全与门禁')
+  expect(text()).toContain('一键放行白名单')
+  await click('灵魂与记忆')
+  expect(text()).toContain('前往记忆中心')
+  await click('前往记忆中心 →')
+  expect(all('[data-testid=memory-center-rules]')).toHaveLength(1)
 })
 
 it('previews scoped rules, toggles a check, rolls back and saves a note with the returned revision', async () => {
