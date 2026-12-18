@@ -120,7 +120,7 @@ Runtime turns `ticket.ended`, `trigger.requeued` and `thread.unsubscribed` into 
 
 The core's codes, such as `timeout`, `policyChanged`, `routed` and `startedTicket`, are `REASONS`, with the English that agents read through `reasonText`; a gate or a Source scope gives its own, such as `not_a_member`; and `said` carries words an assessor or a person wrote. The panel words each code by `reason.<code>`, and a Trigger a Source filtered records the Source's code the same way.
 
-A Ticket keeps each fact once. It is open while it has no `ended`, which records when, by whom, why and with what outcome it ended; what it last said is its latest Assignment Report (`latestReport`); and its Executor Session is named after it (`workerSessionId` in `src/executor/dsh.ts`).
+A Ticket keeps each fact once. It is open while it has no `ended`, which records when, by whom, why and with what outcome it ended; what it last said is its latest Assignment Report (`latestReport`); and its Executor Session is named after it (`workerSessionId` in `src/executor/assignments.ts`).
 
 Its fields are typed: `origin`, the admissible Trigger that gave its Eval's batch its strength and the batch itself (`triggerId`, `triggerIds`); `execution`, what the Executor chose (`name`, `directory` and `assignment`); `delivery`, the last failed Input delivery (`error`, `at`), until a delivery succeeds, a new Assignment starts or the Ticket ends; and `follows`, the Threads a Source made it follow, each `{thread, own, closed?}`: `own` when the Ticket opened it, and `closed` with `at` and `outcome` once it closed. Tickets alone writes `follows`; the GitHub Source reads its pull requests with `pullsOf` and `pullOf` (`src/sources/github-pull.ts`).
 
@@ -359,14 +359,16 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/sources.ts` | The Source status: each Source instance's state, its last day's counts, and what it filtered and dropped in that day |
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
-| `src/executor/dsh.ts` | The DshExecutor, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
+| `src/executor/dsh.ts` | Shared launch queue, worker slots, assignment delivery, cancellation and retry |
+| `src/executor/assignments.ts` | Ticket launch and preparation, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
+| `src/executor/turn.ts` | Native worker turn output, review-only draft context and early Session binding |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
-| `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts`, `draft-model-route.ts`, `draft-session-runner.ts` | Channel and memory routes, native picker, routable-provider model selection, isolated memory extraction and DSH Session-backed IM draft worker |
+| `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts`, `draft-model-route.ts` | Channel and memory routes, native picker, routable-provider model selection, isolated memory extraction and DSH Session-backed IM draft worker |
 | `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts`, `draft-runner-port.ts` | Bounded draft agent and high-level result, memory and draft-session runner contracts |
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
-| `src/brain/memory/ledger.ts`, `store.ts`, `center.ts` | M0 compatibility ledger, single-account durable store and memory facade |
+| `src/brain/memory/ledger.ts`, `store.ts`, `center.ts`, `extract.ts` | M0 compatibility ledger, single-account durable store and memory facade |
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Owner-only `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
 | `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Three-way corrections, redacted prompt composition, background organizer and lossless migration |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
@@ -493,7 +495,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/panel-dingtalk.spec.tsx` | IM home, review and manual send actions, polling, and the settings drawer |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
-| `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, 4-layer read-only tool sandbox, `routableProviders` routing and minimal drafting card UI |
+| `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, native skills, tool restrictions, `routableProviders` routing and minimal drafting card UI |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |

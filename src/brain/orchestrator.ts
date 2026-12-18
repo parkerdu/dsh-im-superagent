@@ -16,7 +16,6 @@ const response = z.union([
   z.object({ kind: z.literal('defer'), retryAfterMs: z.number().int().min(1000).max(86400000), reason: z.string() }),
   z.object({ kind: z.literal('failed'), retryable: z.boolean(), userMessage: z.string() }),
 ])
-const request = z.object({ read_skill: z.string().uuid() }).strict()
 
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,48}$/
 const SAFE_TYPE = /^[A-Za-z][A-Za-z0-9_]{0,40}$/
@@ -104,26 +103,19 @@ export function createBrain(
 
   function toReplyResult(
     parsed: z.infer<typeof response>,
-    snapshot: ReturnType<MemoryCenter['snapshot']>,
     injection: ReturnType<MemoryCenter['composePrompt']>,
     invokedSkills: string[],
     workerSessionId?: string,
   ): SourceResult {
     const withSession = workerSessionId ? { workerSessionId } : {}
     if (!('text' in parsed)) return { ...parsed, ...withSession }
-    const sources = [...new Set([
-      ...injection.sources,
-      snapshot.memoryMd ? 'memory.md' : '',
-      snapshot.peopleMd ? 'people.md' : '',
-      ...snapshot.notes.map(note => note.path),
-    ].filter(Boolean))]
     return {
       kind: 'reply',
       text: redactPaths(parsed.text),
       citedUrls: parsed.citedUrls ?? [],
-      memoryVersion: snapshot.version + injection.revision,
-      sources,
-      sourceIds: snapshot.sourceIds,
+      memoryVersion: injection.revision,
+      sources: injection.sources,
+      sourceIds: [],
       invokedSkills,
       ...withSession,
     }
@@ -139,34 +131,12 @@ export function createBrain(
       recent.delete(event.id)
       if (recent.size >= 256) recent.delete(recent.keys().next().value!)
       recent.set(event.id, event)
-      const snapshot = memory.snapshot(event.scope, 9000)
       const recentText = [event.source.sender, event.source.text, ...event.context.slice(-6).map(item => item.text)].filter(Boolean).join('\n')
-      const injection = memory.composePrompt({ conversationTitle: event.conversationTitle, recentText })
+      const injection = memory.composePrompt({ conversationTitle: event.conversationTitle, recentText }, !runner)
       const { source, context, correctionFeedback, originalDraft } = event
-      const input = { source, context, memory: snapshot, injection: injection.xml, correctionFeedback, originalDraft }
+      const input = { source, context, correctionFeedback, originalDraft }
 
       if (runner) {
-        const readMemory = (part: 'soul' | 'memory' | 'topic', topic?: string): string => {
-          if (part === 'soul') return redactPaths(memory.readSoul().raw)
-          if (part === 'memory') {
-            const entries = memory.listEntries().map(item => `- ${item.date} ${item.text}`).join('\n')
-            return redactPaths(entries || snapshot.memoryMd || '(空)')
-          }
-          if (!topic) return memory.listTopics().map(item => item.name).join(', ') || '(暂无主题笔记)'
-          try {
-            return redactPaths(memory.readTopic(topic).content)
-          } catch {
-            const names = memory.listTopics().map(item => item.name).join(', ')
-            return `未找到主题 ${topic}。可用主题：${names || '无'}`
-          }
-        }
-        const readSkill = (skillId: string): string => {
-          const parsedId = z.string().uuid().parse(skillId)
-          if (!injection.availableSkills.includes('id="' + parsedId + '"')) {
-            throw new Error('Skill is not enabled or unavailable for this draft')
-          }
-          return redactPaths(memory.skills.readSkill(parsedId))
-        }
         const run = await runner.runDraft({
           draftId: event.id,
           revision: event.revision ?? 1,
@@ -175,37 +145,19 @@ export function createBrain(
           conversationKind: event.kind ?? 'dm',
           at: event.at ?? Date.now(),
           promptInput: input,
-          availableSkills: injection.availableSkills,
-          readMemory,
-          readSkill,
+          memory: injection.xml,
+          skills: memory.skills.enabled(),
           onSessionBound: sessionId => {
             boundSessionId = sessionId
             event.onSessionBound?.(sessionId)
           },
         }, signal)
         const parsed = response.parse(run.raw)
-        return toReplyResult(parsed, snapshot, injection, run.invokedSkills, run.workerSessionId)
+        return toReplyResult(parsed, injection, run.invokedSkills, run.workerSessionId)
       }
 
-      const loaded: Record<string, string> = {}
-      for (let i = 0; i <= 2; i++) {
-        signal.throwIfAborted()
-        const value = await generate('draft', i ? { ...input, requestedSkills: { ...loaded } } : input, signal)
-        const read = request.safeParse(value)
-        if (read.success) {
-          const id = read.data.read_skill
-          if (i === 2 || loaded[id] !== undefined || !injection.availableSkills.includes('id="' + id + '"')) {
-            report(new Error('IM draft generation failed (category=skill_loop, type=Error)'))
-            return { kind: 'failed', userMessage: '模型调用技能异常，请重试', retryable: true }
-          }
-          loaded[id] = memory.skills.readSkill(id)
-          continue
-        }
-        const parsed = response.parse(value)
-        return toReplyResult(parsed, snapshot, injection, Object.keys(loaded))
-      }
-      report(new Error('IM draft generation failed (category=skill_loop, type=Error)'))
-      return { kind: 'failed', userMessage: '模型调用技能异常，请重试', retryable: true }
+      // Standalone adapters without a DSH host accept a single structured response.
+      return toReplyResult(response.parse(await generate('draft', { ...input, injection: injection.xml }, signal)), injection, [])
     } catch (error) {
       const withSession = boundSessionId ? { workerSessionId: boundSessionId } : {}
       if (signal.aborted) return { kind: 'failed', userMessage: '拟稿已取消', retryable: true, ...withSession }

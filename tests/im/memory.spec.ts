@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { MemoryCenter } from '../../src/brain/memory/center.ts'
+import { createBrain } from '../../src/brain/orchestrator.ts'
 import { organizeMemory } from '../../src/brain/memory/steward.ts'
 import { AccountMemoryStore, MANAGED_MARKER, SoulWriteForbidden } from '../../src/brain/memory/store.ts'
 import { ProjectionBlocked } from '../../src/brain/memory-port.ts'
@@ -280,4 +281,89 @@ it('redacts local paths including macOS spaces, ~/, and file:// without swallowi
     expect(composed.matchedTopics).toEqual(['projects.md'])
     expect(composed.sources).toEqual(['SOUL.md', 'MEMORY.md', 'memory/projects.md'])
   } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it('routes edited/observation background extractions 100% into single-track Orca MEMORY.md and memory/people.md without touching SOUL.md or legacy ledger', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-single-track-'))
+  const capturedDraftInputs: Record<string, unknown>[] = []
+  const brain = createBrain(root, async (task, input) => {
+    if (task === 'draft') {
+      capturedDraftInputs.push(input as Record<string, unknown>)
+      return { text: '好的，已收到。' }
+    }
+    if (task === 'edited') {
+      return { entries: [{ file: 'memory', key: 'style', text: '给客户发确认消息时末尾加上「如有问题随时联系」' }] }
+    }
+    return {
+      entries: [
+        { file: 'memory', key: 'ignored-obs', text: '观察任务不允许改写长期偏好' },
+        { file: 'people', key: 'role', text: '林夏负责启明星项目压测验收' },
+        { file: 'notes', key: 'schedule', text: '本周五 18:00 演示环境冻结' },
+      ],
+    }
+  }, 'dingtalk', true)
+  try {
+    await brain.memory.saveSoul('# 灵魂\n\n## 我是谁\n林清远的钉钉协作分身。\n\n## 绝不越界\n- 禁止口头承诺折扣。\n', 0)
+    const soulBytesBefore = readFileSync(join(root, 'SOUL.md'))
+
+    await brain.memory.apply('job-obs-1', {
+      kind: 'observation',
+      account: 'corp:me',
+      conversation: 'conv-linxia',
+      participants: ['D-linxia'],
+      peerInfo: { id: 'D-linxia', name: '林夏', kind: 'dm' },
+      conversationContext: [],
+      sourceId: 'msg-obs-1',
+      sourceAt: Date.parse('2026-12-18T10:00:00Z'),
+      revision: 1,
+    }, new AbortController().signal)
+
+    await brain.memory.apply('job-edit-1', {
+      kind: 'edited',
+      account: 'corp:me',
+      conversation: 'conv-linxia',
+      participants: ['D-linxia'],
+      peerInfo: { id: 'D-linxia', name: '林夏', kind: 'dm' },
+      conversationContext: [],
+      sourceId: 'msg-edit-1',
+      sourceAt: Date.parse('2026-12-18T11:00:00Z'),
+      revision: 1,
+      originalDraft: '好的收到',
+      editedText: '好的收到，如有问题随时联系。',
+    }, new AbortController().signal)
+
+    // SOUL.md must remain byte-for-byte identical
+    expect(readFileSync(join(root, 'SOUL.md'))).toEqual(soulBytesBefore)
+    // New single-track Orca files hold extracted facts/preferences
+    expect(readFileSync(join(root, 'MEMORY.md'), 'utf8')).toContain('如有问题随时联系')
+    expect(readFileSync(join(root, 'MEMORY.md'), 'utf8')).not.toContain('观察任务不允许改写长期偏好')
+    expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).toContain('林夏负责启明星项目压测验收')
+    expect(readFileSync(join(root, 'memory', 'journal.md'), 'utf8')).toContain('本周五 18:00 演示环境冻结')
+    // Zero legacy root files (people.md / memory.md) or legacy entry table rows
+    expect(existsSync(join(root, 'people.md'))).toBe(false)
+    expect(existsSync(join(root, 'notes'))).toBe(false)
+    const db = new DatabaseSync(join(root, '.ledger.sqlite'), { readOnly: true })
+    try {
+      const legacyTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='entry'").get()
+      expect(legacyTable).toBeUndefined()
+    } finally { db.close() }
+
+    // Orchestrator reads ONLY PromptComposer XML, with ZERO legacy `memory` snapshot field
+    const res = await brain.submitInbound({
+      id: 'draft-single-track-1',
+      scope: { account: 'corp:me', conversation: 'conv-linxia', participants: ['D-linxia'] },
+      conversationTitle: '林夏',
+      source: { id: 'm1', at: Date.now(), sender: '林夏', senderId: 'D-linxia', text: '启明星项目压测什么时候冻结？', own: false },
+      context: [],
+    }, new AbortController().signal)
+    expect(res.kind).toBe('reply')
+    expect(capturedDraftInputs[0]).not.toHaveProperty('memory')
+    expect(String(capturedDraftInputs[0]?.injection)).toContain('如有问题随时联系')
+    expect(String(capturedDraftInputs[0]?.injection)).toContain('林夏负责启明星项目压测验收')
+    if (res.kind === 'reply') {
+      expect(res.sources).toEqual(expect.arrayContaining(['SOUL.md', 'MEMORY.md', 'memory/people.md']))
+      expect(res.sources).not.toContain('memory.md')
+      expect(res.sources).not.toContain('people.md')
+    }
+  } finally { brain.memory.close(); rmSync(root, { recursive: true, force: true }) }
 })

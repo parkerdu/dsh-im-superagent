@@ -92,7 +92,7 @@ it('keeps the local skill reference writable only as metadata and discloses the 
   const f = await http(async (task, input) => {
     if (task !== 'draft') return { entries: [] }
     prompts.push(JSON.stringify(input))
-    return prompts.length === 1 ? { read_skill: id } : { text: 'Reviewed' }
+    return { text: 'Reviewed' }
   })
   mkdirSync(f.path)
   const file = join(f.path, 'SKILL.md')
@@ -111,11 +111,15 @@ it('keeps the local skill reference writable only as metadata and discloses the 
   f.ingest('request')
   await f.service.idle()
   expect(prompts[0]).not.toContain('Private instructions')
-  expect(prompts[1]).toContain('Private instructions')
-  expect(f.draft().invokedSkills).toEqual([id])
+  expect(prompts).toHaveLength(1)
+  expect(preview.preview.xml).not.toContain('read_skill')
+  const available = f.service.memories.skills.enabled()
+  expect(available).toMatchObject([{ name: 'im-' + id }])
+  expect(available[0]!.load()).toBe(original)
+  expect(f.draft().invokedSkills).toEqual([])
   const item = skills + '/' + id
   await f.request('PATCH', item, { enabled: false })
-  expect(() => f.service.memories.skills.readSkill(id)).toThrow('unavailable_skill')
+  expect(available[0]!.load).toThrow('unavailable_skill')
   const relocated = f.path + '-moved'
   renameSync(f.path, relocated)
   expect((await f.request('GET', skills)).items[0].status).toBe('missing')

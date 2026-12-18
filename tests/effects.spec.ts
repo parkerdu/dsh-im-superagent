@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { Effects, Later } from '../src/app/effects.ts'
+import { Effects, Later, type EffectPayloads } from '../src/app/effects.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { deferred } from './fixtures/async.ts'
@@ -68,7 +68,7 @@ it('runs a kind oldest first, as many at once as its limit allows, and holds it 
 })
 
 it('keeps an effect\'s place in its queue when it is queued again with a new payload', async () => {
-  const run = vi.fn(async (_payload: { ticketId: string; assignmentId: string }, _key: string) => {})
+  const run = vi.fn(async (_payload: EffectPayloads['launch'], _key: string) => {})
   let room = 0
   effects.handle('launch', run, { limit: () => room })
   store.atomic(() => {

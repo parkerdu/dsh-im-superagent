@@ -7,7 +7,10 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
-import { mandateInstructions, ticketOfSession } from '../executor/dsh.ts'
+import { mandateInstructions, ticketOfSession } from '../executor/assignments.ts'
+import type { DraftRunRequest } from '../brain/draft-runner-port.ts'
+import { DRAFT_SESSION_PREFIX } from '../executor/turn.ts'
+import { applyDraftModelRoute } from './draft-model-route.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { AgentDelivery, messageId } from './delivery.ts'
 import type { Effects } from './effects.ts'
@@ -15,10 +18,23 @@ import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
 import { initializeRoleModel } from './role-models.ts'
 import { bundledSkills } from './skill-files.ts'
-import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
+import { composeDraftPrompt, SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
+
+// The native HTTP provider follows same-origin redirects only. Do not give untrusted messages arbitrary URL access.
+export function forecastUrl(input: unknown): boolean {
+  if (typeof input !== 'string') return false
+  const url = URL.parse(input)
+  if (!url || url.origin !== 'https://api.open-meteo.com' || url.pathname !== '/v1/forecast'
+    || url.username || url.password || url.hash) return false
+  const p = url.searchParams
+  const coord = (key: string, limit: number) => /^-?\d{1,3}(?:\.\d{1,6})?$/.test(p.get(key) ?? '') && Math.abs(Number(p.get(key))) <= limit
+  return p.size === 6 && coord('latitude', 90) && coord('longitude', 180) && p.get('timezone') === 'auto'
+    && p.get('current') === 'temperature_2m,weather_code' && p.get('daily') === 'temperature_2m_max,temperature_2m_min'
+    && p.get('forecast_days') === '1'
+}
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
@@ -42,7 +58,7 @@ export interface SessionsHost {
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
  * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
  */
-interface SessionBinding { disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
+interface SessionBinding { draft?: boolean; active?: DraftRunRequest; disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -59,7 +75,7 @@ declare module '@deepseek-ai/cordis' {
  * messages other Sessions, or edits documents.
  */
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
-  'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
+  'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -124,7 +140,8 @@ export class Sessions {
     ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
         const ticketId = ticketOfSession(sessionId), agent = ctx.agents.get(sessionId as SessionId)
-        const ours = sessionId === this.host.masterId ? ROUTER_PRESET : ticketId && this.host.store.tickets.get(ticketId) ? WORKER_PRESET : undefined
+        const worker = sessionId.startsWith(DRAFT_SESSION_PREFIX) || ticketId && this.host.store.tickets.get(ticketId)
+        const ours = sessionId === this.host.masterId ? ROUTER_PRESET : worker ? WORKER_PRESET : undefined
         if (!ours || preset === ours || !agent) return
         const presets = child.get('agentPresets') as { select(agent: Agent, preset: string): Promise<string> }
         presets.select(agent, ours).catch(() => {})
@@ -134,12 +151,16 @@ export class Sessions {
       if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
     })
   }
-  /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets `danger-full-access` permissions, and renames it to `title`. */
+  /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets role permissions, and renames it to `title`. */
   async ensure(id: string, cwd: string, title: string, role: 'orchestrator' | 'worker'): Promise<Agent> {
     const ctx = this.ctx
+    const draft = id.startsWith(DRAFT_SESSION_PREFIX)
+    const workspaceTitle = draft ? '钉钉工作台' : undefined
+    const workbench = draft ? await ctx.workspaceRegistry.create(cwd, workspaceTitle) : undefined
+    if (workbench && workbench.title !== workspaceTitle) await workbench.setTitle('钉钉工作台')
     let result = await ctx.sessionController.resolveAgent(id as SessionId)
     if ('error' in result && result.error.code === 'session/not-found') {
-      const workspace = await ctx.workspaceRegistry.create(cwd)
+      const workspace = workbench ?? await ctx.workspaceRegistry.create(cwd)
       // A Session keeps the preset it was created with, one of the bundle's own (cordis.patch.yml).
       await ctx.sessionController.create({ sessionId: id as SessionId, workspaceId: workspace.id,
         agentPreset: role === 'worker' ? WORKER_PRESET : ROUTER_PRESET })
@@ -147,11 +168,31 @@ export class Sessions {
     }
     if ('error' in result) throw result.error
     const settings = this.host.store.settings()
-    await initializeRoleModel(ctx, result.agent, role === 'orchestrator' ? settings.eval.model : settings.executor.model)
+    if (draft) await applyDraftModelRoute(ctx, result.agent, settings.executor.model ?? settings.eval.model)
+    else await initializeRoleModel(ctx, result.agent, role === 'orchestrator' ? settings.eval.model : settings.executor.model)
     await this.decorate(result.agent)
-    ctx.permissionPresets.set(result.agent.session, 'danger-full-access')
+    ctx.permissionPresets.set(result.agent.session, draft ? 'read-only' : 'danger-full-access')
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
+  }
+  /** Bind enabled local skills in the same injected scope as versioned team skills, only for this turn. */
+  bindDraft(agent: Agent, request: DraftRunRequest): () => void {
+    const binding = this.bindings.get(agent)
+    if (!binding?.draft || !binding.scope || binding.active) throw new Error('Draft worker unavailable')
+    const provider = 'dsh-superagent-local'
+    const dispose = request.skills.length ? binding.scope.skills.registerProvider(() => ({
+      name: provider,
+      list: async () => request.skills.map(({ id, name, description }) => ({
+        name, description, provider, source: 'runtime', rank: 0, locator: id,
+        invocation: { modelInvocable: true, userInvocable: false },
+      })),
+      get: async candidate => {
+        const skill = request.skills.find(item => item.id === candidate.locator)
+        return skill && { ...candidate, content: skill.load() }
+      },
+    })) : undefined
+    binding.active = request
+    return () => { binding.active = undefined; dispose?.() }
   }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
   async holds(sessionId: string, requestId: string): Promise<boolean> {
@@ -234,8 +275,23 @@ export class Sessions {
     const host = this.host
     const master = agent.id === host.masterId
     const ticket = master ? undefined : this.ticketOf(agent)
-    if (!master && !ticket) { this.limitSubagent(agent); return }
-    const binding: SessionBinding = { disposers: [] }
+    const draft = agent.id.startsWith(DRAFT_SESSION_PREFIX)
+    if (!draft && !master && !ticket) { this.limitSubagent(agent); return }
+    const binding: SessionBinding = { draft, disposers: [] }
+    if (draft) {
+      // Restrict inherited tools and guard local ones too (including preset-local delegation).
+      const allow = ['skill', 'web_search', 'web_fetch']
+      binding.disposers.push(agent.ctx.tools.guard(({ name, arguments: args }) => {
+        const req = binding.active
+        if (!req || !allow.includes(name)) return 'Tool denied for review-only worker'
+        if (name === 'web_fetch' && !forecastUrl((args as { url?: unknown })?.url)) return 'Only public forecasts are allowed'
+        if (name === 'skill') {
+          const skill = (args as { name?: string })?.name
+          if (!req.skills.some(item => item.name === skill) &&
+            !Object.keys(host.prompts.current().config.skills).some(key => SKILL_PREFIX + key === skill)) return 'Skill not enabled'
+        }
+      }), agent.ctx.tools.restrict({ allow }))
+    }
     this.bindings.set(agent, binding)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
     if (agent.status === 'idle') this.retryHealth.clear(agent.id)
@@ -243,10 +299,11 @@ export class Sessions {
     // Disable variable interpolation so literal ${{ ... }} expressions in team prompts are preserved.
     binding.disposers.push(agent.ctx.systemPrompt.section({ name: 'dsh-superagent-policy', order: 9999, interpolate: false, text: context => {
       const version = this.promptFor(agent, context.signal !== undefined)
+      if (draft) return composeDraftPrompt(version, binding.active?.memory ?? '')
       const current = ticket && host.store.tickets.get(ticket.id)
       const composed = host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
       return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
-    }, ...(master ? { complete: true } : {}) }))
+    }, ...(master || draft ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
       binding.scope = scope
@@ -256,7 +313,7 @@ export class Sessions {
     binding.disposers.push(() => { skillScope.dispose().catch((error: unknown) => { this.ctx.logger.warn('dsh-superagent could not release a skill scope: %s', String(error)) }) })
     await skillScope
     // Bail out if the agent was disposed while awaiting the skill scope.
-    if (this.bindings.get(agent) !== binding) return
+    if (draft || this.bindings.get(agent) !== binding) return
     const register = this.registerTool(agent, binding)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
@@ -317,6 +374,7 @@ export class Sessions {
     previous?.dispose()
     const disposers: (() => void)[] = []
     for (const [name, content] of this.host.prompts.skills(version.config)) {
+      if (binding.draft && !Object.hasOwn(version.config.skills, name)) continue
       const bundled = name === 'feishu' || name === 'github' ? bundledSkills[name] : undefined
       const body = version.config.skills[name] ?? ''
       const description = bundled?.description ?? (body.replace(/\s+/g, ' ').slice(0, 120) || 'Custom dsh-superagent operational skill.')

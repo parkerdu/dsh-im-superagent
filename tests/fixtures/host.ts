@@ -152,7 +152,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
     [scoped]: `global\0credential.helper\n\0global\0credential.https://github.com.helper\n${credentialHelper(AGENT)}\0`,
   }
   /** A prepare command (`sh -c`) waits for this while it is set. */
-  const hooks: { prepare?: Promise<void> } = {}
+  const hooks: { prepare?: Promise<void>; draft?: Promise<string> } = {}
   const subprocess = { spawn: vi.fn((spec: { argv: readonly string[] }) => {
     const argv = [...spec.argv]
     while (argv[0] === 'env' || /^[A-Z_]+=/.test(argv[0] ?? '')) argv.shift()
@@ -176,7 +176,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
       tools.set(sessionId, sessionTools)
       const register = (tool: RegisteredTool) => { sessionTools.set(tool.name, tool); return () => sessionTools.delete(tool.name) }
       agentCtx.reflect.provide('tools', { register, get: () => undefined, restrict: vi.fn(() => () => {}), guard: vi.fn(() => () => {}) })
-      agentCtx.reflect.provide('skills', { register: () => () => {} })
+      agentCtx.reflect.provide('skills', { register: vi.fn(() => () => {}), registerProvider: vi.fn(() => () => {}) })
       agentCtx.reflect.provide('systemPrompt', { section: () => () => {} })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
         // A pending message taken out, as DSH's inbox does by its id.
@@ -212,17 +212,17 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
         take(true)
         if (sessionId.startsWith('im-draft-')) {
           queueMicrotask(async () => {
-            try {
-              const submit = tools.get(sessionId)?.get('im_submit_draft')
-              if (submit) await submit.execute({ kind: 'reply', text: 'Mock review text' }, { signal: new AbortController().signal })
-            } finally {
+            const text = await (hooks.draft ?? Promise.resolve('Mock review text'))
+            if (agent.status === 'running') {
+              events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: JSON.stringify({ text }) }] } } })
               agent.status = 'idle'
               ctx.emit('agent/status', { agent, status: 'idle' } as never)
             }
           })
         }
       })
-      const session = { id: sessionId, snapshotEvents: () => [], requestHeader: () => undefined, append: vi.fn() }
+      const events: unknown[] = []
+      const session = { id: sessionId, snapshotEvents: () => [...events], requestHeader: () => undefined, append: vi.fn() }
       let status = 'idle'
       const idle: (() => void)[] = []
       // A cancel drops the inbox unless kept, and the turn it stops ends a moment later, which DSH says.

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -230,7 +230,8 @@ it('retries only the requested HTTP projection through a later memory queue pass
     if (input.sourceId === 'queued-after-retry') return { entries: [{ file: 'notes', key: 'check', text: 'Queue advanced' }] }
     return { entries: [] }
   })
-  const people = join(f.memory, 'people.md'), memory = join(f.memory, 'memory.md')
+  mkdirSync(join(f.memory, 'memory'), { recursive: true })
+  const people = join(f.memory, 'memory', 'people.md'), memory = join(f.memory, 'MEMORY.md')
   writeFileSync(people, 'Unmanaged people file')
   writeFileSync(memory, 'Unmanaged preferences file')
   f.ingest('people-blocked')
@@ -239,8 +240,8 @@ it('retries only the requested HTTP projection through a later memory queue pass
   const directId = f.service.memoryView(dm.id, account.profile).projections[0]!.id
   const retry = (id: string, conversation: string) => f.request('POST', `memory/projections/${id}/retry`, { profile: account.profile, conversation })
   const view = (conversation: string) => f.request('GET', `memory/overview?${new URLSearchParams({ profile: account.profile, conversation })}`)
-  expect(await view(dm.id)).toMatchObject({ status: 200, body: { projections: [{ id: directId, path: 'people.md', error: 'foreign' }] } })
-  expect(await view(group.id)).toMatchObject({ status: 200, body: { projections: [{ id: correctionId, path: 'memory.md', error: 'foreign' }] } })
+  expect(await view(dm.id)).toMatchObject({ status: 200, body: { projections: [{ id: directId, path: 'memory/people.md', error: 'foreign' }] } })
+  expect(await view(group.id)).toMatchObject({ status: 200, body: { projections: [{ id: correctionId, path: 'MEMORY.md', error: 'foreign' }] } })
 
   rmSync(people)
   rmSync(memory)
@@ -253,7 +254,7 @@ it('retries only the requested HTTP projection through a later memory queue pass
     jobs: expect.arrayContaining([expect.objectContaining({ id: directId, state: 'committed' })]),
     notes: [expect.objectContaining({ content: expect.stringContaining('Queue advanced') })] } })
   expect(await view(group.id)).toMatchObject({ status: 200, body: { memoryMd: '',
-    projections: [{ id: correctionId, path: 'memory.md', error: 'foreign' }],
+    projections: [{ id: correctionId, path: 'MEMORY.md', error: 'foreign' }],
     jobs: expect.arrayContaining([expect.objectContaining({ id: correctionId, state: 'blocked' })]) } })
   expect(f.draft(group.id).state).toBe('regenerating')
   expect(existsSync(memory)).toBe(false)

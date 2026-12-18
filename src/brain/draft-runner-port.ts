@@ -10,9 +10,8 @@ export interface DraftRunRequest {
   conversationKind: DraftConversationKind
   at: number
   promptInput: Record<string, unknown>
-  availableSkills: string
-  readMemory: (part: 'soul' | 'memory' | 'topic', topic?: string) => string
-  readSkill: (skillId: string) => string
+  memory: string
+  skills: { id: string; name: string; description: string; load: () => string }[]
   onSessionBound?: (sessionId: string) => void
 }
 

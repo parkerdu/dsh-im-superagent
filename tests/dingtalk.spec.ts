@@ -153,7 +153,7 @@ it('keeps correction ahead of model regeneration, isolates failed memory, and cl
   expect(f.service.retry(correction.jobId!, account.profile)).toEqual({ retried: true })
   await f.service.idle()
   expect(f.draft()).toMatchObject({ revision: draft.revision + 1, state: 'pending_review', text: 'Short answer.',
-    memory: { sources: ['people.md'] } })
+    memory: { sources: ['memory/people.md'] } })
   const next = f.draft()
   const dismissed = f.service.dismiss(next.id, account.profile, next.revision)
   expect(dismissed.expiresAt - f.time()).toBe(5000)

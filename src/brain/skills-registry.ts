@@ -5,7 +5,11 @@ import { basename, isAbsolute, join } from 'node:path'
 import { parse } from 'yaml'
 import { z } from 'zod'
 import { escapeXml, redactPaths } from './memory/prompt-composer.ts'
-import type { Memory } from './memory/ledger.ts'
+
+export interface SkillRefStore {
+  references<T>(channel: string): T[]
+  reference(channel: string, id: string, metadata?: object): void
+}
 
 export interface SkillRef {
   id: string; name: string; description: string; sourcePath: string
@@ -37,7 +41,7 @@ function inspect(path: string, load = false) {
 
 /** Resolves skill IDs to validated local files without storing their bodies. */
 export class SkillsRegistry {
-  constructor(private readonly ledger: () => Memory, private readonly channel: string) {}
+  constructor(private readonly ledger: () => SkillRefStore, private readonly channel: string) {}
   list() {
     return this.ledger().references<SkillRef>(this.channel).map(item => {
       let status: SkillRef['status'] = 'ready'
@@ -79,9 +83,14 @@ export class SkillsRegistry {
     if (loaded.sourcePath !== item.sourcePath) throw new SkillError('unavailable_skill')
     return loaded.body!
   }
+  enabled() {
+    return this.list().filter(item => item.enabled && item.status === 'ready').map(({ id, name, description }) => ({
+      id, name: 'im-' + id, description: redactPaths(name + ' — ' + description), load: () => this.readSkill(id),
+    }))
+  }
   preview(items = this.list()) {
     const ready = items.filter(item => item.enabled && item.status === 'ready')
-    const xml = ['<available-skills>', 'Request {"read_skill":"id"} to read_skill(id) only when needed.',
+    const xml = ['<available-skills>', '使用原生 skill 工具，名称为 im- 加技能 ID。',
       ...ready.map(({ id, name, description }) =>
         '<skill id="' + id + '" name="' + escapeXml(name) + '"><description>' + escapeXml(description) + '</description></skill>'),
       '</available-skills>'].join('\n')

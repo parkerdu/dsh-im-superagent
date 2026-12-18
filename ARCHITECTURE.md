@@ -6,11 +6,21 @@
 
 1. `src/index.ts` 以 `src/deployment.ts` 配置启动 `src/app/runtime.ts`。Runtime 组装 Store、领域 Engine、执行器和钉钉服务。
 2. `src/core/` 表达工单、触发、评估与分配规则。`src/sources/` 管理 GitHub 和飞书机器人来源。`src/executor/` 适配 DSH 执行。
-3. `src/dingtalk/service.ts` 保留构造器，装配 `src/channels/dingtalk/` 协议适配器、`src/im-core/` 渠道服务和 `src/brain/` 端口。无工具模型请求由 `src/app/draft-model.ts` 注入。
+3. `src/dingtalk/service.ts` 保留构造器，装配 `src/channels/dingtalk/` 协议适配器、`src/im-core/` 渠道服务和 `src/brain/` 端口。后台记忆提取使用 `src/app/draft-model.ts` 的无工具请求。
 4. `src/app/http.ts` 统一校验回环同源请求，委派到 [M1-A 接口](docs/IM_API.md) 或兼容的 `/orchestrator/api/dingtalk/*`。
 5. `src/client/route.ts` 的 HOME 是 `{ page: 'im', query: { channel: 'dingtalk' } }`。旧钉钉路由和无版本的概览首页迁移至 IM。飞书轨道显示机器人配置状态，个人 IM 仍在规划中。顶栏记忆中心通过 HTTP 管理规矩、笔记与快照。
 
-Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_message`，业务入站进 `dt_message`。记忆中心复用原账本，新增工作区隔离大小写不敏感卷上的新旧索引。
+Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_message`，业务入站进 `dt_message`。归档与编排各自提交，IM 队列负责重启后的草稿恢复。
+
+## IM → SuperAgent → DSH Worker
+
+1. **IM** 的 `DraftQueue.drainDrafts` 通过 BrainPort 递交入站消息、上下文和矫正。它只保存返回的会话标识和高层结果，审核、409 拦截、一次性授权、演练与急停均留在 IM。
+2. **SuperAgent** 的 `createBrain.submitInbound` 读取账号快照，交给 `DshExecutor.runDraft`。工单与拟稿共用 `Effects.enqueue('launch') → launchQueued → WorkerSlots.reserve`。拟稿 effect 只持久化不透明请求键，重启后失效的键不会重新投递聊天内容。
+3. **DSH Worker** 由 `draftTurn → Sessions.ensure` 以 `dsh-superagent-worker` 创建或复用。`workspaceRegistry` 维护「钉钉工作台」，标题为「私聊 / 群聊 · 会话名 · HH:mm」。持久化后先回填 `workerSessionId`，再经 `Sessions.prompt → AgentDelivery.send → agent.followup` 交付。草稿卡直达运行轨迹，可返回原会话。重拟沿用同一 Session，只回收本轮最终 JSON 和成功的技能调用。超时、停机和取消会中止本轮。
+
+`Sessions.decorate` 通过 `systemPrompt.section` 和 `promptFor` 绑定版本化团队配置。`composeDraftPrompt` 采用沟通、范围、交付偏好，加入脱敏的 SOUL、MEMORY 和匹配主题摘录。消息和反馈由原生 inbox 提供。团队技能通过 `bindSkills` 注册，启用的本地 SKILL.md 由同一作用域的 `skills.registerProvider` 按需读取，统一使用 DSH 的 `skill` 工具。
+
+**Worker 不直连 IM。** 拟稿会话使用 read-only 权限，工具白名单和执行守卫同时生效。仅允许启用的技能、模型路由可用的 `web_search`，以及通过原生 `web_fetch` 查询 Open-Meteo 当日预报。匿名抓取只接受固定 HTTPS 端点、经纬度和指定字段。无搜索凭据时天气仍可查。禁止 Shell、任意文件访问、委派、渠道工具和凭据，回合结束后拒绝工具调用。
 
 ## M1 分层
 
@@ -32,7 +42,7 @@ Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_m
 | IM → BrainPort | `submitInbound(event, signal)` 接收归一化入站事件，`redraftWithClue(draftId, ownerClue, signal)` 补充线索。两者返回 SourceResult |
 | IM → BrainPort | `redraftWithCorrection(req, signal)` 返回分流结果和 SourceResult，`health()` 返回 ready 与 activeWorkers |
 | Brain → IM | SourceResult 是封闭联合。reply 带 text、citedUrls、memoryVersion、sources，no_reply 带 reason，ask_owner 带 question 和 missingClues，defer 带 retryAfterMs 和 reason，failed 带 userMessage 和 retryable |
-| IM → BrainMemoryPort | `submitCorrection` 返回 case_only、rule 或 knowledge 和 revision。`recordEditLearning` 记录改稿。`previewInjection`、`listRules`、`listSnapshots` 只读，`rollback` 校验 scope、snapshotId 和 baseRevision |
+| IM → BrainMemoryPort | `submitCorrection` 支持 once、memory 和 soul_proposal。`apply` 提取改稿与观察，`previewInjection`、`listSnapshots` 只读，`rollback` 校验 snapshotId 和 baseRevision |
 | im-core ↔ ChannelAdapter | `account`、`openStreams`、`catchUp`、`directory`、`recentMessages` 提供标准读接口。`send` 只接受已放行的目标、正文、幂等键和可选引用，返回投递回执 |
 | 审核 → OutboundGate | `verifyContent` 校验来源与内容，`issueGrant` 绑定解锁态及待发内容，`authorizeAndConsume` 在外发前复核并一次性消费。只有审核或受控放行服务可触发投递 |
 
@@ -44,7 +54,7 @@ reply 仅形成待审核草稿。其余结果分别静默结束、询问操作�
 | --- | --- | --- |
 | `orchestrator.sqlite` | `app/store.ts` 执行 brain/core 领域事务 | 工单、触发、评估、执行轨迹，不含 IM 展示缓存或长期记忆 |
 | `im-archive.sqlite` | `im-core/archive-store.ts` | 会话、独立展示缓存、业务入站、草稿、投递、白名单、屏蔽和建群状态 |
-| `memoryDir/` | `brain/memory/ledger.ts` | `.ledger.sqlite`、旧投影和 `memory-workspace/` 下的索引、规矩、知识笔记和快照。业务 Worker 物理只读，Steward 无规矩写权限 |
+| `memoryDir/` | `brain/memory/store.ts` 的 AccountMemoryStore | `.ledger.sqlite` 的账号快照、提取任务与技能引用。SOUL.md 由 Owner 编辑，MEMORY.md 与 memory/ 下的主题跨会话生效。旧账本仅供兼容与迁移，运行时不再双写 entry |
 
 首次打开归档时按白名单复制旧表，保留 rowid 和幂等键。双向比对所有行并执行 quick_check 后才移除旧表。发生冲突时停止启动，禁止双写。
 验收见[可靠性约束](docs/RELIABILITY.md)和[存量债本](docs/exec-plans/debt.md)。

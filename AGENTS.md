@@ -3,22 +3,15 @@
 本仓库 `dsh-im-superagent` 只交付一个 DeepSeek Harness 插件包。保留包名、Cordis 主入口与面板 ID `dsh-superagent`。
 Owner 决定产品行为、安全策略和契约变更。开发者实现最小变更，用可复现证据说明结果。独立验收者以冻结提交为基准，记录失败，禁止代修。
 
-## 当前基线（M0）
+## 当前架构和协作红线
 
-- 从 [README](README.md) 和 [架构边界](ARCHITECTURE.md) 开始。模块与测试索引在 [007](docs/007-architecture.md)。
-- `src/app/runtime.ts` 组装宿主，`src/core/` 维护工单领域，`src/dingtalk/` 承载钉钉服务，`src/client/` 渲染面板。
-- 首页由 `src/client/route.ts` 定义，首个 Tab 为 **钉钉消息**。保留现有钉钉桌面工作台、审核、记忆和治理页交互。
-- 当前 `orchestrator.sqlite` 也包含 `dt_*` 表。浏览历史只进展示缓存，不能改变未读、补采进度、拟稿或记忆队列。
-- M0 增加工程门禁和契约，禁止借机迁移存储、重构渠道或更改工作台布局。
+从 [README](README.md) 和 [架构边界](ARCHITECTURE.md) 开始。模块与测试索引见 [007](docs/007-architecture.md)。首页由 `src/client/route.ts` 定义，保留钉钉消息、审核、记忆和治理页交互。
 
-## 目标分层（M1）与四条红线
-
-以下目录与接口是 UI 原型定稿后的迁移目标。多 IM 切换、独立归档库和规矩中心尚未落地。
-
-1. **大脑无外发能力。** `brain` 不依赖 IM 协议、渠道或 UI。模型只能给出高层结果，不能取得发送凭据或调用渠道。
-2. **渠道不穿透执行器。** `im-core` 经 BrainPort 和 BrainMemoryPort 协作。渠道只实现适配器，禁止接触 Worker、Session 和记忆账本。
-3. **写者唯一。** 编排、归档和长期记忆各有唯一写入口。Steward 不得修改 `notes/rules/*`。外部非受管文件必须保留原字节。
-4. **前后端隔离，发送默认拒绝。** 客户端只走 HTTP、类型和白名单共享导出。IM 外发必须经过审核和最终复核。禁止绕过解锁、一次性授权及幂等校验。
+1. **IM 负责收发与审核。** `channels/dingtalk` 适配协议，`im-core` 经 BrainPort 和 BrainMemoryPort 协作。渠道不得接触执行器、Session 或记忆库。历史浏览只进展示缓存。
+2. **SuperAgent 统一派单。** `app/runtime.ts` 将拟稿请求交给 `DshExecutor.runDraft`，复用 `Effects` 的 launch 队列、WorkerSlots、Sessions 和 AgentDelivery。遵守暂停、取消和超时。禁止另建拟稿调度器或预设。
+3. **Worker 不直连 IM。** 复用 `dsh-superagent-worker`。拟稿只允许已启用的原生 skill、可用的 web_search 和限定的天气 web_fetch。禁止 Shell、文件操作、委派、IM 工具和发送凭据。派单前绑定「钉钉工作台」会话，重拟复用会话。
+4. **记忆只有一个写入口。** AccountMemoryStore 管理账号级快照、提取、矫正和回滚。仅 Owner 可编辑 SOUL.md，Steward 不得修改它。保留非受管文件原字节。通过 DSH 系统提示段注入团队偏好、账号记忆和匹配主题，通过原生技能目录按需加载正文。
+5. **外发默认拒绝。** 客户端只走 HTTP、类型和白名单共享导出。IM 外发必须经过审核和最终复核。禁止绕过解锁、一次性授权、幂等校验、409 门禁、演练或急停。
 
 ## 开发与裁判
 

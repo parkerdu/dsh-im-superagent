@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { Memory, defaultMemoryRoot } from './ledger.ts'
+import { defaultMemoryRoot } from './ledger.ts'
 import { AccountMemoryStore } from './store.ts'
 import { SoulStore } from './soul-store.ts'
 import { MemoryLineOps, type MemoryEntry } from './memory-ops.ts'
@@ -9,12 +9,12 @@ import { CorrectionRouter, type CorrectionRequest } from './correction-router.ts
 import { PromptComposer, type ComposeInput } from './prompt-composer.ts'
 import { organizeMemory } from './steward.ts'
 import { detectLegacy, migrateLegacyMemory, rollbackLegacyMigration, type MigrationReport } from './migrate.ts'
+import { mergeExtractionIntoDraft, selectExtractedEntries, type ExtractedEntry } from './extract.ts'
 import { SkillsRegistry } from '../skills-registry.ts'
-import type { Generate, MemoryContext, MemoryInput } from '../memory-port.ts'
+import { ProjectionBlocked, type Generate, type MemoryContext, type MemoryInput, type MemorySnapshot, type ProjectionIssue } from '../memory-port.ts'
 
 /** Single-account Orca-style memory facade (SOUL.md + MEMORY.md + memory/<topic>.md). */
 export class MemoryCenter {
-  private opened?: Memory
   private accountStore?: AccountMemoryStore
   private soulStore?: SoulStore
   private lineOps?: MemoryLineOps
@@ -28,10 +28,9 @@ export class MemoryCenter {
   readonly skills: SkillsRegistry
 
   constructor(private readonly path = defaultMemoryRoot(), private readonly generate: Generate, readonly channel: string) {
-    this.skills = new SkillsRegistry(() => this.ledger, channel)
+    this.skills = new SkillsRegistry(() => this.store, channel)
   }
 
-  private get ledger() { return this.opened ??= new Memory(this.path, this.generate) }
   private get store() {
     if (!this.accountStore) {
       this.accountStore = new AccountMemoryStore(this.path)
@@ -51,10 +50,9 @@ export class MemoryCenter {
 
   bindAccount(account?: string) { this.account = account }
   accountId() { return this.account }
-  get root() { return this.opened?.root ?? this.accountStore?.root ?? this.store.root }
+  get root() { return this.accountStore?.root ?? this.store.root }
   exists() { return existsSync(join(this.path, '.ledger.sqlite')) || detectLegacy(this.path) }
   close() {
-    this.opened?.close()
     this.accountStore?.close()
   }
 
@@ -67,18 +65,75 @@ export class MemoryCenter {
     return this.migrationRun
   }
 
-  // Legacy M0 extraction / projection compatibility
-  blockedCount(profile: string) { return (this.opened?.blockedCount(profile) ?? 0) + (this.accountStore?.blockedCount() ?? 0) }
+  // Single-track Orca extraction, overview snapshot, and recovery surface
+  blockedCount(_profile?: string) { return this.accountStore?.blockedCount() ?? 0 }
   async recover(signal: AbortSignal) {
-    if (existsSync(join(this.path, '.ledger.sqlite'))) await this.ledger.recover(signal)
     if (detectLegacy(this.path)) await this.ensureMigrated()
     if (this.exists()) await this.store.recover(signal)
   }
-  version(id: string) { return this.ledger.version(id) }
-  snapshot(scope: MemoryContext, budget: number) { return this.ledger.snapshot(scope, budget) }
-  projections(scope: MemoryContext) { return this.ledger.projections(scope) }
-  retryProjection(...args: Parameters<Memory['retryProjection']>) { return this.ledger.retryProjection(...args) }
-  apply(id: string, input: MemoryInput, signal: AbortSignal) { return this.ledger.apply(id, input, signal) }
+  version(id: string) { return this.store.jobRevision(id) }
+  snapshot(scope: MemoryContext, budget = 48_000): MemorySnapshot {
+    const account = this.store.readAccount()
+    let remaining = Math.max(0, budget)
+    const take = (text: string) => {
+      if (!text || remaining <= 0) return ''
+      const slice = text.length <= remaining ? text : text.slice(0, remaining)
+      remaining -= slice.length
+      return slice
+    }
+    const memoryMd = take(account.memoryMd)
+    const peopleMd = take(account.topics['people.md'] ?? '')
+    const notes = Object.entries(account.topics)
+      .filter(([file]) => file !== 'people.md')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([file, content]) => ({ path: `memory/${file}`, content: take(content) }))
+      .filter(note => note.content)
+    return {
+      version: account.revision,
+      memoryMd,
+      peopleMd,
+      notes,
+      sourceIds: this.store.jobSourceIds(scope),
+    }
+  }
+  projections(scope: Pick<MemoryContext, 'account' | 'conversation'>): ProjectionIssue[] {
+    return this.store.listBlockedJobs(scope)
+  }
+  async retryProjection(scope: Pick<MemoryContext, 'account' | 'conversation'>, id: string, signal: AbortSignal): Promise<boolean> {
+    return this.store.retryBlockedJob(scope, id, signal, (draft, payload) => {
+      const saved = payload as { entries: ExtractedEntry[]; peerName: string; sourceAt: number; kind?: MemoryInput['kind'] }
+      mergeExtractionIntoDraft(draft, saved.entries, saved.peerName, saved.sourceAt, saved.kind)
+    })
+  }
+  async apply(id: string, input: MemoryInput, signal: AbortSignal): Promise<number> {
+    await this.ensureMigrated()
+    const done = this.store.jobRevision(id)
+    if (done !== undefined) return done
+    if (this.store.isJobBlocked(id)) throw new ProjectionBlocked('foreign')
+    const composed = this.composePrompt({
+      conversationTitle: input.peerInfo.name,
+      recentText: input.source?.text ?? '',
+    })
+    const raw = await this.generate(input.kind, { ...input, committedMemory: composed.xml }, signal)
+    signal.throwIfAborted()
+    const entries = selectExtractedEntries(input, raw)
+    const peerName = input.peerInfo.name || input.peerInfo.id
+    const summary = input.kind === 'edited'
+      ? '从人工改稿中提取长期记忆'
+      : input.kind === 'correction'
+        ? '记入人工矫正记忆'
+        : `记录背景观察（${peerName}）`
+    const payload = { entries, peerName, sourceAt: input.sourceAt, kind: input.kind }
+    const { revision } = await this.store.commitJob(
+      signal,
+      { id, account: input.account, conversation: input.conversation, sourceId: input.sourceId },
+      'steward',
+      summary,
+      payload,
+      draft => mergeExtractionIntoDraft(draft, entries, peerName, input.sourceAt, input.kind),
+    )
+    return revision
+  }
 
   // Account-level Orca memory surface
   readAccount() {
@@ -159,8 +214,8 @@ export class MemoryCenter {
     return this.store.rollback(snapshotId, baseRevision)
   }
 
-  composePrompt(input: Omit<ComposeInput, 'skillsXml'> = {}) {
-    return this.promptComposer.compose({ ...input, skillsXml: this.skills.preview().xml })
+  composePrompt(input: Omit<ComposeInput, 'skillsXml'> = {}, includeCatalog = true) {
+    return this.promptComposer.compose({ ...input, skillsXml: includeCatalog ? this.skills.preview().xml : '' })
   }
   previewInjection(input: Omit<ComposeInput, 'skillsXml'> = {}) { return this.composePrompt(input) }
 
@@ -168,7 +223,6 @@ export class MemoryCenter {
   rollbackMigration() {
     const root = this.store.root
     this.close()
-    this.opened = undefined
     this.accountStore = undefined
     return rollbackLegacyMigration(root)
   }

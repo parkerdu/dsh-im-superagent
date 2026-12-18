@@ -21,7 +21,7 @@
 | POST C/groups/:id/create | 消费 grant，建群成功后持久化 openConversationId 再发开场白 |
 | GET C/groups/pending / POST C/groups/:id/resume | 仅 opening 可在同源面板下续发。creating 或 delivery_unknown 需人工对账 |
 
-拟稿后、面板审批与草稿投递均按当前账号合并 shared、渠道默认和会话三个作用域的启用规则，仅匹配本次消息类别。审稿默认时限 1,500 毫秒。规则不通过、审稿超时或异常分别记录 rule_violation、policy_timeout、policy_unavailable。草稿进入 blocked_for_review，审批或发送请求返回 409。无效、过期或已消费的授权不能改写草稿。最终投递前再次检查放行、会话、原消息、URL、内联图片与当前规则。
+拟稿后、面板审批与草稿投递均复核当前账号的 SOUL 红线与内容约束。审稿默认时限 1,500 毫秒。规则不通过、审稿超时或异常分别记录 rule_violation、policy_timeout、policy_unavailable。草稿进入 blocked_for_review，审批或发送请求返回 409。无效、过期或已消费的授权不能改写草稿。最终投递前再次检查放行、会话、原消息、URL、内联图片与当前规则。
 
 可执行 checks 包括行数和字数上限（如 `3行`、`80字`）、同单位时长上限、`require:词语`、`forbid:词语`、文字超链接校验、禁裸长链接、禁内联图片、群内简洁校验、显式@锚点、行动项必填和时间节点明确。自动标签按规矩中的引号、链接限定和消息来源校验。未识别的显式检查项阻止投递。确定性文本检查无法证明自然语言陈述真实。
 
@@ -36,24 +36,24 @@ DWS 普通发送遇到 Markdown 链接走富文本。当前 DWS 的个人原生�
 | POST C/skills | sourcePath 指向 SKILL.md 或其目录，可选 enabled |
 | PATCH / DELETE C/skills/:id | 修改 enabled 或 sourcePath，删除只移除引用 |
 
-只有模型主动请求已披露的技能 ID 时才会只读加载正文。每次拟稿最多读取两个不同技能，模型无任意文件读取或执行工具。源文件移动或元数据无效后显示 missing。
+Worker 通过 DSH 原生 `skill` 工具按需读取启用的本地技能与团队技能。源文件移动或元数据无效后显示 missing。
 
 ## 记忆中心
 
-GET 用 scope 查询，默认 shared。dingtalk:default 属于当前账号，conv:会话ID 进一步隔离会话。写入请求体必须带 scope 和从对应工作区读取的 baseRevision。预览中的 revision 是多层版本之和，不能用来提交修改。
+账号内跨会话共享记忆。编辑时使用当前 baseRevision，冲突后重新读取。矫正动作支持 once、memory 与 soul_proposal，修改 SOUL 需 Owner 确认。
 
 | 方法与路径 | 输入或行为 |
 | --- | --- |
-| GET memory/rules | revision、rules |
-| POST memory/rules 或 PATCH / DELETE memory/rules/:id | 新增需 text，其他字段有 category、title、checks、enabled。分类为 proactive-dm、dm-reply、group。改写正文保留旧规则并返回新 ID |
-| GET memory/notes / PUT memory/notes/:id | 读取 revision、notes、files。只接受 files 内的文件名和 content |
-| POST memory/corrections | feedback，可选 category、draftId。返回 case_only、rule 或 knowledge。需要同时重拟时使用草稿 correct 接口 |
-| POST memory/organize | 整理背景 Markdown 和索引，管家无规则写接口 |
-| GET memory/preview-injection | 可选 kind=dm 或 group。依次给出规矩、群提示、索引、背景和技能元数据 |
-| GET memory/snapshots / POST memory/rollback | 查看历史，传 snapshotId 恢复到新版本。跨作用域和过期写入返回 409 |
+| GET memory/account | 当前账号、版本、灵魂、长期记忆、主题和提案 |
+| GET / PUT memory/soul 或 POST memory/soul/confirm | 读取、Owner 编辑或确认提案 |
+| GET / POST memory/entries 或 PATCH / DELETE memory/entries/:id | 管理长期记忆行 |
+| GET memory/topics 或 GET / PUT / DELETE memory/topics/:topic | 查看主题列表或操作具体主题 |
+| POST memory/organize | 整理长期记忆和主题，不改 SOUL |
+| GET memory/preview-injection | 可选 conversationTitle、recentText，预览记忆和本地技能元数据 |
+| GET memory/snapshots / POST memory/rollback | 查看历史，传 snapshotId 和 baseRevision 恢复到新版本 |
 
 ## 升级与回退
 
-首次启动前停机并一起备份 stateDir 和 memoryDir，保持目录权限。启动时从 orchestrator.sqlite 复制旧 IM 表到 im-archive.sqlite，逐行验证和完整性检查通过后移除旧表。记忆沿用 memoryDir/.ledger.sqlite，新投影与快照进入 memoryDir/memory-workspace/，保留旧投影。
+首次启动前停机并一起备份 stateDir 和 memoryDir，保持目录权限。启动时从 orchestrator.sqlite 复制旧 IM 表到 im-archive.sqlite，逐行验证和完整性检查通过后移除旧表。记忆沿用 memoryDir/.ledger.sqlite，账号快照投影到 SOUL.md、MEMORY.md 和 memory/ 主题目录。
 
-回退时先停止宿主并保存当前状态，再恢复升级前配对备份和旧版本。升级后的投递与建群先按回执核对，避免恢复旧队列导致重复外发。记忆中心的快照仅回滚选中作用域的规则与背景笔记。
+回退时先停止宿主并保存当前状态，再恢复升级前配对备份和旧版本。升级后的投递与建群先按回执核对，避免恢复旧队列导致重复外发。记忆中心的回滚作用于账号快照。

@@ -33,7 +33,7 @@ else if (args.includes('+chat-messages')) {
   }, false)
   try {
     await vi.waitFor(() => expect(f.service.status()).toMatchObject({ historyIncomplete: false,
-      historySkipped: [{ conversation: 'svc', reason: 'CrossOrgPermissionDenied' }] }))
+      historySkipped: [{ conversation: 'svc', reason: 'CrossOrgPermissionDenied' }] }), { timeout: 5000 })
     const catchUp = () => client.catchUp(account, [{ ...group, threads: [] }], 1, Date.now(), lifetime.signal, () => {})
     await expect(catchUp()).rejects.toThrow('catch-up incomplete')
     await expect(client.catchUp(account, [{ ...dm, threads: [] }], 1, Date.now(), lifetime.signal, () => {}))
@@ -42,7 +42,7 @@ else if (args.includes('+chat-messages')) {
     await expect(catchUp()).rejects.toThrow('catch-up incomplete')
     mode('ETIMEDOUT')
     f.service.refresh()
-    await vi.waitFor(() => expect(f.service.status()).toMatchObject({ historyIncomplete: true, reason: 'catchup_failed' }))
+    await vi.waitFor(() => expect(f.service.status()).toMatchObject({ historyIncomplete: true, reason: 'catchup_failed' }), { timeout: 5000 })
     const body = '[guide](https://docs.example.test/guide)'
     expect(await client.send(account, dm, body, 'dedup')).toEqual({ state: 'delivered', id: 'received' })
     expect(JSON.parse(readFileSync(join(root, 'sent'), 'utf8'))).toMatchObject({

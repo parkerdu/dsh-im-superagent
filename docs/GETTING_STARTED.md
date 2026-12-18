@@ -220,17 +220,7 @@ description: 周报与里程碑纪要整理：将零散群消息提炼为已完�
 
 #### 渐进式披露（Progressive Disclosure）原理
 
-点击技能页签中的 **预览拟稿 Worker 技能注入**，可以看到系统注入给拟稿模型的 `<available-skills>` 片段：
-
-```xml
-<available-skills>
-Request {"read_skill":"id"} to read_skill(id) only when needed.
-<skill id="skill-weekly" name="weekly-report-helper"><description>周报与里程碑纪要整理：将零散群消息提炼为已完成项、风险清单与下周计划。</description></skill>
-</available-skills>
-```
-
-- **默认只披露元数据**：系统仅将已启用且可读技能的 `id`、`name` 与 `description` 注入提示词，大幅节省上下文 Token；
-- **按需受控只读**：只有当拟稿 Worker 判断确实需要某技能时，才通过受控协议请求 `read_skill(id)` 只读加载该技能正文（单次拟稿最多读取 **2 个**不同技能，且自动脱敏路径）；模型不具备任意文件读取或命令执行工具。
+点击 **预览拟稿 Worker 技能注入** 查看启用的本地技能名称与简介。DSH 将它们与 SuperAgent 团队技能放入同一份原生技能目录。Worker 调用 `skill` 时，宿主重新检查本地引用是否启用、文件是否可读，再只读加载并脱敏正文。草稿卡记录成功调用的技能，运行轨迹保留工具结果。拟稿不开放任意文件读取和命令执行。
 
 ---
 

@@ -15,7 +15,7 @@ export function SkillPreview({ close, invoked }: { close: () => void; invoked?: 
   return <Modal open title="拟稿 Worker 技能注入预览" closeLabel="关闭" onClose={close}
     footer={<Button variant="primary" onClick={close}>关闭</Button>}>
     {error ? <p role="alert">读取技能失败</p> : !data ? '读取中…' : <>
-      {invoked && <p>本次调用 · {invoked.map(id => data.items.find(item => item.id === id)?.name ?? '引用已移除').join('、')}</p>}
+      {invoked && <p>本次调用 · {invoked.map(id => data.items.find(item => item.id === id)?.name ?? (id.startsWith('dsh-superagent-') ? id : '引用已移除')).join('、')}</p>}
       <p>渐进式披露 · {data.preview.total} 条元数据 · 约 {data.approxTokens} tokens</p>
       <pre className="dt-pre">{data.preview.xml}</pre>
     </>}
