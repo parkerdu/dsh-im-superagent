@@ -116,6 +116,23 @@ it('shows the real 409 SOUL.md guard rejection and supports three-way correction
   await settle()
   expect(text()).toContain('已记入长期记忆 (MEMORY.md)')
   expect(f.service.memories.listEntries()).toMatchObject([{ text: '给陈明发排期先给结论' }])
+
+  // Now verify soul_proposal: diff preview shown, SOUL.md unchanged until explicit owner confirm click
+  const soulBefore = f.service.memories.readSoul().sha256
+  await click(review('矫正'))
+  await click(find('提议更新灵魂 (SOUL.md)', '.dt-correct-modes button'))
+  await type(field<HTMLTextAreaElement>(zh['ding.feedback']), '绝不说「大概」两个字')
+  await click(review(zh['ding.submitCorrection']))
+  await f.service.idle()
+  await settle()
+  expect(all('[data-testid=draft-soul-proposal]')).toHaveLength(1)
+  expect(all('[data-testid=draft-soul-proposal]')[0]!.textContent).toContain('绝不说「大概」两个字')
+  expect(f.service.memories.readSoul().sha256).toBe(soulBefore)
+  await click(find('确认写入灵魂 (SOUL.md)', '[data-testid=draft-soul-proposal] button'))
+  await settle()
+  expect(all('[data-testid=draft-soul-proposal]')).toHaveLength(0)
+  expect(f.service.memories.readSoul().sha256).not.toBe(soulBefore)
+  expect(f.service.memories.hardGuards()).toContain('绝不说「大概」两个字')
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 

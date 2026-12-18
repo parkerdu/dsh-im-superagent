@@ -20,7 +20,7 @@ export interface ComposedPrompt {
   availableSkills: string
 }
 
-const PATH_PATTERN = /https?:\/\/[^\s<>"']+|(?:file:\/\/|\b[A-Za-z]:[\\/]|~\/|\/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|Applications|Library|mnt|usr|srv|data|workspace)\/|(?<![\w/:])\/(?=[^/\s]+\/))(?:(?![ \t]https?:\/\/)[^\r\n<>"'`，。；！？\]\)])*/gi
+const PATH_PATTERN = /https?:\/\/[^\s<>"'`，。；！？\]\)]+|(?:file:\/\/|\b[A-Za-z]:[\\/]|~\/|\/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|Applications|Library|mnt|usr|srv|data|workspace)\/|(?<![\w/:])\/(?=[^/\s]+\/))[^\s<>"'`，。；！？\]\)]*(?:(?:[ \t]+[^\s/:~<>"'`，。；！？\]\)\p{Script=Han}]+){1,4}(?=[\\/])[^\s<>"'`，。；！？\]\)]*)*(?:[ \t]+[^\s/:~<>"'`，。；！？\]\)\p{Script=Han}]+\.[A-Za-z0-9]{1,8})?/giu
 
 /** Redact all local filesystem paths (including macOS paths with spaces) while preserving http(s) URLs. */
 export function redactPaths(text: string): string {

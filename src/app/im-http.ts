@@ -161,6 +161,8 @@ export function imRoutes(host: HttpHost) {
       const data = z.object({ snapshotId: z.string().uuid(), baseRevision: revision }).strict().parse(await body())
       return memory().rollback(data.snapshotId, data.baseRevision)
     },
+    'POST memory/migrate': () => memory().migrate(),
+    'POST memory/migrate/rollback': () => memory().rollbackMigration(),
     'GET memory/preview-injection': ({ query }) => memory().previewInjection({
       conversationTitle: query.conversationTitle,
       recentText: query.recentText,

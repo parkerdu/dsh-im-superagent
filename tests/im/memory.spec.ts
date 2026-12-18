@@ -208,20 +208,75 @@ it('migrates synthetic M0+M1 legacy directories losslessly with cold backup and 
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-it('redacts local paths including macOS spaces, ~/, and file:// while preserving URLs and matching topic excerpts', async () => {
+it('preserves all legacy files intact and skips receipt when migration hits a foreign file conflict (ProjectionBlocked)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-migrate-conflict-'))
+  try {
+    mkdirSync(join(root, 'memory-workspace', 'notes'), { recursive: true })
+    mkdirSync(join(root, 'memory'), { recursive: true })
+    const wsMem = join(root, 'memory-workspace', 'MEMORY.md')
+    const wsPeople = join(root, 'memory-workspace', 'notes', 'people.md')
+    const legacyMem = join(root, 'memory.md')
+    const wsMemBody = `${MANAGED_MARKER}\n- 2026-12-10 必须保留的旧记忆\n`
+    const wsPeopleBody = `${MANAGED_MARKER}\n## 陈明\n- 偏好明确节点\n`
+    const legacyMemBody = `${MANAGED_MARKER}\n# Writing preferences\n- 旧偏好好用短句\n`
+    writeFileSync(wsMem, wsMemBody)
+    writeFileSync(wsPeople, wsPeopleBody)
+    writeFileSync(legacyMem, legacyMemBody)
+
+    // Unmanaged foreign file at target memory/people.md causes store.commit('migration') to throw ProjectionBlocked
+    const foreignTarget = join(root, 'memory', 'people.md')
+    const foreignBytes = Buffer.from('operator unmanaged people file\r\n\0keep-intact')
+    writeFileSync(foreignTarget, foreignBytes)
+
+    const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+    try {
+      await expect(center.migrate()).rejects.toBeInstanceOf(ProjectionBlocked)
+      expect(existsSync(join(root, '.migrated-v2.json'))).toBe(false)
+      expect(readFileSync(wsMem, 'utf8')).toBe(wsMemBody)
+      expect(readFileSync(wsPeople, 'utf8')).toBe(wsPeopleBody)
+      expect(readFileSync(legacyMem, 'utf8')).toBe(legacyMemBody)
+      expect(readFileSync(foreignTarget)).toEqual(foreignBytes)
+      expect(center.readAccount().revision).toBe(0)
+      expect(readdirSync(root).some(name => name.startsWith('.legacy-backup-'))).toBe(true)
+    } finally { center.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('auto-migrates legacy data idempotently on recover() startup before any account write', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-recover-migrate-'))
+  try {
+    mkdirSync(join(root, 'memory-workspace'), { recursive: true })
+    writeFileSync(join(root, 'memory-workspace', 'MEMORY.md'), `${MANAGED_MARKER}\n- 2026-12-11 启动自动迁移记忆\n`)
+    const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+    try {
+      expect(center.exists()).toBe(true)
+      await center.recover(new AbortController().signal)
+      expect(existsSync(join(root, '.migrated-v2.json'))).toBe(true)
+      expect(center.listEntries().map(e => e.text)).toContain('启动自动迁移记忆')
+      expect(readdirSync(root).some(name => name.startsWith('.legacy-backup-'))).toBe(true)
+    } finally { center.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('redacts local paths including macOS spaces, ~/, and file:// without swallowing surrounding prose or URLs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'im-compose-'))
   const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
   try {
     const macPath = '/Users/fixture/Library/Application Support/orca/Private Folder/secret.md'
-    await center.saveSoul(`# 灵魂\n\n## 工作方式\n- 查看 "${macPath}" 与 ~/.dsh/secret 后回答\n`, 0)
-    await center.remember({ text: '参考 file:///Users/demo/secret.txt 与 https://docs.example.test/help', topic: 'projects.md' }, 1)
+    const mixed = '排查 /Users/demo/secret.key 和 ~/.dsh/x 以及 file:///a 参考 https://safe.example.test/doc'
+    await center.saveSoul(`# 灵魂\n\n## 工作方式\n- 查看 "${macPath}" 后回答\n`, 0)
+    await center.remember({ text: mixed, topic: 'projects.md' }, 1)
     await center.writeTopic('projects.md', '## 启明星语音转写 V2.4\n- 本周五 18:00 演示环境冻结\n', 2)
 
+    // Verify distillMemoryLine (via correction) also preserves connectors and URLs without swallowing prose
+    const routed = await center.submitCorrection({ draftId: 'd-path', feedback: mixed, action: 'memory' })
+    expect(routed.entry?.text).toBe('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
+
     const composed = center.previewInjection({ conversationTitle: '林夏', recentText: '启明星语音转写这周五怎么安排？' })
-    expect(composed.xml).toMatch(/<soul revision="3">[\s\S]*<memory count="1">[\s\S]*<topic-index>[\s\S]*<topic-excerpt topic="projects\.md">[\s\S]*<available-skills>/)
-    expect(composed.xml).toContain('https://docs.example.test/help')
-    expect(composed.xml).toContain('[path]')
-    expect(composed.xml).not.toMatch(/fixture|Private Folder|secret\.md|secret\.txt|~\/\.dsh|file:\/\//)
+    expect(composed.xml).toMatch(/<soul revision="4">[\s\S]*<memory count="2">[\s\S]*<topic-index>[\s\S]*<topic-excerpt topic="projects\.md">[\s\S]*<available-skills>/)
+    expect(composed.xml).toContain('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
+    expect(composed.xml).toContain('查看 &quot;[path]&quot; 后回答')
+    expect(composed.xml).not.toMatch(/fixture|Private Folder|secret\.md|secret\.key|~\/\.dsh|file:\/\//)
     expect(composed.matchedTopics).toEqual(['projects.md'])
     expect(composed.sources).toEqual(['SOUL.md', 'MEMORY.md', 'memory/projects.md'])
   } finally { center.close(); rmSync(root, { recursive: true, force: true }) }

@@ -11,6 +11,8 @@
   --m-muted:light-dark(#8F959E,#6E7787);
   --m-accent:light-dark(#007FFF,#4DA3FF);
   --m-accent-hover:light-dark(#006BE0,#318EF5);
+  --m-primary-bg:light-dark(#006BE0,#1668DC);
+  --m-primary-hover:light-dark(#0059BC,#1D74ED);
   --m-accent-pill:light-dark(#D6E8FF,rgba(77,163,255,0.18));
   --m-accent-soft:light-dark(#EBF4FF,rgba(77,163,255,0.12));
   --m-danger:light-dark(#D93025,#F87171);
@@ -103,8 +105,8 @@
 }
 .mem-app .m-btn:hover:not(:disabled) { background:var(--m-hover); border-color:var(--m-border) }
 .mem-app .m-btn.sm { height:26px; padding:0 10px; font-size:12px }
-.mem-app .m-btn.primary { background:var(--m-accent); border-color:var(--m-accent); color:#FFFFFF; box-shadow:none }
-.mem-app .m-btn.primary:hover:not(:disabled) { background:var(--m-accent-hover); border-color:var(--m-accent-hover); color:#FFFFFF }
+.mem-app .m-btn.primary { background:var(--m-primary-bg); border-color:var(--m-primary-bg); color:#FFFFFF; box-shadow:none }
+.mem-app .m-btn.primary:hover:not(:disabled) { background:var(--m-primary-hover); border-color:var(--m-primary-hover); color:#FFFFFF }
 .mem-app .m-btn.ghost { border-color:transparent; background:transparent; color:var(--m-text-2); box-shadow:none }
 .mem-app .m-btn.ghost:hover:not(:disabled) { background:var(--m-hover); color:var(--m-text) }
 .mem-app .m-btn.ghost-danger { border-color:transparent; background:transparent; color:var(--m-muted); box-shadow:none }

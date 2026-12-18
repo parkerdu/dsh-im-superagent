@@ -80,7 +80,9 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
   }
   if (!size && (req.method === 'DELETE'
     || req.url?.split('?')[0]?.endsWith('/skills/pick-local')
-    || req.url?.split('?')[0]?.endsWith('/memory/organize'))) return {}
+    || req.url?.split('?')[0]?.endsWith('/memory/organize')
+    || req.url?.split('?')[0]?.endsWith('/memory/migrate')
+    || req.url?.split('?')[0]?.endsWith('/memory/migrate/rollback'))) return {}
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
   catch { throw new RouteError(400, 'The request body is not JSON') }
 }

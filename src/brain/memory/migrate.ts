@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './memory-ops.ts'
@@ -90,7 +90,33 @@ function pushUnique(target: string[], raw: string) {
   if (clean && !target.includes(clean)) target.push(clean)
 }
 
-/** Lossless legacy M0/M1 migration: cold backup + manifest.sha256 + deterministic semantic merge into v2 layout. */
+function verifyBackup(backupDir: string, items: readonly ManifestItem[]) {
+  for (const item of items) {
+    const src = join(backupDir, item.path)
+    if (!existsSync(src)) throw new Error(`missing_backup_file:${item.path}`)
+    if (sha256Buf(readFileSync(src)) !== item.sha256) throw new Error(`corrupt_backup_file:${item.path}`)
+  }
+}
+
+function restoreNonSqliteFromBackup(root: string, backupDir: string, items: readonly ManifestItem[], createdTopics: readonly string[]) {
+  verifyBackup(backupDir, items)
+  for (const file of ['SOUL.md', 'MEMORY.md']) {
+    const abs = join(root, file)
+    if (existsSync(abs) && isManaged(abs)) rmSync(abs, { force: true })
+  }
+  for (const topic of createdTopics) {
+    const abs = join(root, 'memory', topic)
+    if (existsSync(abs) && isManaged(abs)) rmSync(abs, { force: true })
+  }
+  for (const item of items) {
+    if (item.path === '.ledger.sqlite') continue
+    const dest = join(root, item.path)
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
+    cpSync(join(backupDir, item.path), dest)
+  }
+}
+
+/** Lossless legacy M0/M1 migration: cold backup + verified manifest.sha256 + atomic commit before cleanup. */
 export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<MigrationReport> {
   const root = store.root
   if (existsSync(join(root, RECEIPT)) || !detectLegacy(root)) return { migrated: false }
@@ -131,6 +157,7 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
   }
   writeFileSync(join(backupDir, 'manifest.sha256'),
     managedFiles.map(item => `${item.sha256}  ${item.path}`).join('\n') + (managedFiles.length ? '\n' : ''), { mode: 0o600 })
+  verifyBackup(backupDir, managedFiles)
 
   const { entries: m0Entries, workspaces: m1Workspaces } = readLegacySqlite(root)
   for (const item of m0Entries) {
@@ -186,18 +213,6 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
     }
   }
 
-  // Remove old managed M1 workspace and lowercase M0 memory.md (to avoid APFS collision with MEMORY.md).
-  for (const item of managedFiles) {
-    if (item.path === '.ledger.sqlite') continue
-    if (item.path.startsWith('memory-workspace/') || item.path === 'memory.md') {
-      rmSync(join(root, item.path), { force: true })
-    }
-  }
-  if (existsSync(join(root, 'memory-workspace'))) {
-    const leftover = walkFiles(join(root, 'memory-workspace'), root)
-    if (!leftover.length) rmSync(join(root, 'memory-workspace'), { recursive: true, force: true })
-  }
-
   const seenMem = new Set<string>()
   const dedupedMem = memEntries.filter(entry => {
     const key = entry.text.replace(/\r?\n+/g, ' ').trim()
@@ -217,16 +232,38 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
     if (joined) topics[`${slug}.md`] = joined + '\n'
   }
 
-  const { snapshotId } = await store.commit('migration', undefined, '从旧版记忆无损迁移', draft => {
-    if (soulText) draft.soul = soulText
-    draft.memoryMd = formatMemoryMd(dedupedMem)
-    draft.topics = topics
-  })
-
-  const receipt: MigrationReceipt = {
-    version: 2, backupDir: backupName, migratedAt: Date.now(), snapshotId, managedFiles, unmanagedFiles,
+  // Never delete legacy files before commit succeeds; auto-restore from cold backup on any failure.
+  let snapshotId = ''
+  try {
+    const committed = await store.commit('migration', undefined, '从旧版记忆无损迁移', draft => {
+      if (soulText) draft.soul = soulText
+      draft.memoryMd = formatMemoryMd(dedupedMem)
+      draft.topics = topics
+    })
+    snapshotId = committed.snapshotId
+    const receipt: MigrationReceipt = {
+      version: 2, backupDir: backupName, migratedAt: Date.now(), snapshotId, managedFiles, unmanagedFiles,
+    }
+    writeFileSync(join(root, RECEIPT), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 })
+  } catch (error) {
+    restoreNonSqliteFromBackup(root, backupDir, managedFiles, Object.keys(topics))
+    rmSync(join(root, RECEIPT), { force: true })
+    throw error
   }
-  writeFileSync(join(root, RECEIPT), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 })
+
+  // Post-commit cleanup: remove obsolete M1 workspace files and normalize APFS casing for MEMORY.md.
+  for (const item of managedFiles) {
+    if (item.path.startsWith('memory-workspace/')) rmSync(join(root, item.path), { force: true })
+  }
+  if (existsSync(join(root, 'memory-workspace')) && !walkFiles(join(root, 'memory-workspace'), root).length) {
+    rmSync(join(root, 'memory-workspace'), { recursive: true, force: true })
+  }
+  const afterRoot = exactRootFiles(root)
+  if (afterRoot.has('memory.md') && !afterRoot.has('MEMORY.md')) {
+    if (dedupedMem.length) renameSync(join(root, 'memory.md'), join(root, 'MEMORY.md'))
+    else if (isManaged(join(root, 'memory.md'))) rmSync(join(root, 'memory.md'), { force: true })
+  }
+
   return {
     migrated: true,
     backupDir: backupName,
@@ -246,12 +283,7 @@ export function rollbackLegacyMigration(root: string): { restored: number } {
   if (!existsSync(receiptPath)) throw new Error('missing_migration_receipt')
   const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as MigrationReceipt
   const backupDir = join(root, receipt.backupDir)
-  for (const item of receipt.managedFiles) {
-    const src = join(backupDir, item.path)
-    if (!existsSync(src)) throw new Error(`missing_backup_file:${item.path}`)
-    if (sha256Buf(readFileSync(src)) !== item.sha256) throw new Error(`corrupt_backup_file:${item.path}`)
-  }
-  // Remove v2 managed files only; never touch unmanaged external files.
+  verifyBackup(backupDir, receipt.managedFiles)
   for (const file of ['SOUL.md', 'MEMORY.md']) {
     const abs = join(root, file)
     if (existsSync(abs) && isManaged(abs)) rmSync(abs, { force: true })

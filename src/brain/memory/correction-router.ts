@@ -1,4 +1,5 @@
 import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './memory-ops.ts'
+import { redactPaths } from './prompt-composer.ts'
 import type { SoulProposal, SoulStore } from './soul-store.ts'
 import type { AccountMemoryStore } from './store.ts'
 import { normalizeTopicFile } from './topic-store.ts'
@@ -21,16 +22,12 @@ export interface CorrectionResult {
   soulProposal?: SoulProposal
 }
 
-const LOCAL_PATH_RE = /(?:file:\/\/|\b[A-Za-z]:[\\/]|~\/|\/(?:Users|home|private|tmp|var|opt|etc|root|Volumes|Applications|Library|mnt|usr|srv|data|workspace)\/)[^\r\n<>"'`，。；！？\]\)]*/gi
-
 /**
  * Distill operator correction into a concise, high-signal single line.
  * Preserves full business entity, person, and project names; only strips control noise and local paths.
  */
 export function distillMemoryLine(feedback: string): string {
-  return feedback
-    .replace(/\r?\n+/g, ' ')
-    .replace(LOCAL_PATH_RE, '[path]')
+  return redactPaths(feedback.replace(/\r?\n+/g, ' '))
     .replace(/\s+/g, ' ')
     .trim()
 }
