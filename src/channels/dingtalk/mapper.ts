@@ -70,6 +70,10 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
     : str(row.conversationTitle, row.conversation_title, row.conversationName, row.chatName, realtime ? undefined : scope.title, conversationId)
   const quoted = record(row.quoted_message ?? row.quotedMessage)
   const replyTo = str(quoted.message_id, quoted.messageId, quoted.openMessageId, row.referenceOpenMessageId, row.replyTo)
+  const quotedBody = record(quoted.content)
+  const quotedText = str(quotedBody.text, quotedBody.content, quoted.text, typeof quoted.content === 'string' ? quoted.content : undefined)
+  const quotedSender = str(quoted.sender, quoted.senderNick, quoted.senderName, record(quoted.sender).name)
+  const replyQuote = replyTo && quotedText ? { sender: quotedSender, text: quotedText.slice(0, 400) } : undefined
   const threadId = str(row.threadId, row.thread_id, row.openConvThreadId)
   const senderAvatarUrl = avatars?.register(account.profile, str(row.senderAvatarUrl, row.senderAvatar, sender.avatarUrl, sender.avatar))
   const readState = row.readState
@@ -81,6 +85,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
       ...(readState === 'sending' || readState === 'sent' || readState === 'read' || readState === 'failed' ? { readState } : {}),
       ...(row.messageAiSendFlag === true ? { aiSent: true } : {}),
       text: str(body.text, body.content, row.text, typeof row.content === 'string' ? row.content : undefined), ...(replyTo ? { replyTo } : {}),
+      ...(replyQuote ? { replyQuote } : {}),
       ...(threadId ? { threadId } : {}), ...(clientMsgId ? { clientMsgId } : {}) },
     raw: value, ...(accountType ? { accountType } : {}), ...(outbound ? { outbound: true } : {}),
   }

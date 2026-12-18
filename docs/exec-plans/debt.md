@@ -8,7 +8,7 @@ M1-B 拆分工作台、消息审核、输入区、设置与样式，移除 `src/
 
 | 文件 | 上限 | M1 收敛路径 |
 | --- | ---: | --- |
-| `src/client/locales.ts` | 899 | 按产品域拆词表，保持双语键一致 |
+| `src/client/locales.ts` | 895 | 按产品域拆词表，保持双语键一致 |
 | `src/executor/dsh.ts` | 679 | 分离会话生命周期和工具预算 |
 | `src/app/migration.ts` | 616 | 保留迁移回归，按版本划分 |
 | `src/sources/github.ts` | 461 | 分离协议映射与轮询 |

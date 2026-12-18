@@ -7,14 +7,14 @@ import { Composer, type ComposeEntry } from '../../im/composer.tsx'
 import { DraftCard, type DraftEntry } from '../../im/draft-card.tsx'
 import { Glyph } from '../../im/glyph.tsx'
 import type { Panes } from '../../im/panes.tsx'
-import { DINGTALK_POLL, failureKey, reviewable, RichText, time } from '../../im/shared.tsx'
+import { DINGTALK_POLL, failureKey, reviewable, time } from '../../im/shared.tsx'
+import { isFramelessMessage, MessageBody, QuoteBar } from '../../im/message-render.tsx'
 import { usePanel } from '../../provider.tsx'
-import { readableMarkers } from '../../text.ts'
 import type { Panel, Policy } from './policy.ts'
 import { ChatActions } from './chat-actions.tsx'
 
 export function Chat({ account, selected, policy, panes, panel, toggle, pendingCount, active, preview, marks, setMarks, anchor, clearAnchor, onAnchor, onBack, onRefresh, refreshStatus,
-  entries, setEntry, composer, setComposer, unlock, showMore, setShowMore }: {
+  entries, setEntry, composer, setComposer, showMore, setShowMore }: {
   account: Account; selected: Conversation; policy: Policy; panes: Panes; active: boolean; pendingCount: number
   preview: boolean; marks: string[]; setMarks: (value: string[]) => void
   panel: Panel; toggle: (panel: Panel) => void; anchor?: { message: string }; clearAnchor: () => void; onAnchor: (message: string) => void
@@ -22,7 +22,7 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
   refreshStatus: () => Promise<void>
   entries: Record<string, DraftEntry>; setEntry: (id: string, entry?: DraftEntry) => void
   composer: ComposeEntry; setComposer: (change: SetStateAction<ComposeEntry>) => void
-  unlock: () => void; showMore: boolean; setShowMore: (open: boolean) => void
+  showMore: boolean; setShowMore: (open: boolean) => void
 }) {
   const { t, call, notify, navigate } = usePanel()
   const status = policy.channel
@@ -138,7 +138,7 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
         if (byId.has(draft.replyTo)) jump(draft.replyTo, 'message')
         else onAnchor(draft.replyTo)
       }} highlighted={highlight === draft.id}
-      entry={entries[draft.id]} setEntry={value => setEntry(draft.id, value)} unlock={unlock}
+      entry={entries[draft.id]} setEntry={value => setEntry(draft.id, value)}
       historyIncomplete={!!status?.historyIncomplete || status?.reason === 'catchup_failed'}
       showMemory={memory} dismiss={value => setUndo({ ...value, id: draft.id })} />
     <span className="dt-draft-av"><ImAvatar name={account.name} avatarUrl={account.avatarUrl} /><small className="dt-ai-badge">AI</small></span>
@@ -162,10 +162,9 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
             onClick={memory}><ImAvatar name={message.sender} avatarUrl={message.senderAvatarUrl} /></button>)}
         <div className="dt-msg-col">
           {!message.own && selected.kind === 'group' && <span className="dt-sender-name">{message.sender}</span>}
-          <div className="dt-bubble">
-            {message.replyTo && <button type="button" className="dt-quote-bar" onClick={() => jump(message.replyTo!, 'message')}>
-              {byId.get(message.replyTo)?.text || t('ding.reference')}</button>}
-            <RichText text={readableMarkers(t, message.text)} />
+          <div className={'dt-bubble' + (isFramelessMessage(message) ? ' media-only' : '')}>
+            {message.replyTo && <QuoteBar message={message} quoted={byId.get(message.replyTo)} t={t} onJump={() => jump(message.replyTo!, 'message')} />}
+            <MessageBody message={message} />
           </div>
           {message.own && (message.draftId || message.aiSent || message.readState) &&
             <div className="ding-bubble-foot dt-own-meta">
@@ -187,7 +186,7 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
         <button className="ding-back im-chip" onClick={onBack}><Glyph name="back" />返回</button>
         <ImAvatar name={selected.title} group={selected.kind === 'group'} avatarUrl={selected.avatarUrl} memberAvatars={selected.memberAvatars} />
         <div className="dt-chat-title">
-          <strong title={selected.title}>{selected.title}{selected.members !== undefined && ' (' + selected.members + ')'}</strong>
+          <strong title={selected.title}>{selected.title}{selected.kind === 'group' && selected.members !== undefined && ' (' + selected.members + ')'}</strong>
           <small>{selected.org || (selected.kind === 'group' ? '群聊 · @我' : '单聊')}</small>
         </div>
         <ChatActions selected={selected} panel={panel} policy={policy} pending={pendingCount} toggle={toggle} />
@@ -229,7 +228,7 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
       }}>{t('ding.latest')}</Button>}
 
       {panes.handle('composer')}
-      <Composer profile={profile} conversation={selected} connected={canSend} entry={composer} setEntry={setComposer} refresh={refresh} unlock={unlock}
+      <Composer profile={profile} conversation={selected} connected={canSend} entry={composer} setEntry={setComposer} refresh={refresh}
         reported={page?.manualSends ?? []} panes={panes} mode={policy.mode} toggleMode={() => policy.setMode(policy.mode === 'drill' ? 'normal' : 'drill')}
         directory={() => toggle('directory')} pending={pending.length} jump={() => jump(pending[reviewIndex.current++ % pending.length]!.id, 'draft')} />
       {undo && <div className="ding-undo" role="status">{t('ding.dismissed')}

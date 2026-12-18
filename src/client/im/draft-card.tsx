@@ -3,7 +3,7 @@ import type { ChatMessage, Draft, SendState } from '../../im-core/types.ts'
 import { ApiError } from '../api.ts'
 import { Button, Modal } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'
-import { readableMarkers } from '../text.ts'
+import { formatChatPreview } from '../text.ts'
 import { failureKey, gateReason, modalOpen, reviewable, RichText } from './shared.tsx'
 import { SkillPreview } from './skills.tsx'
 
@@ -14,9 +14,9 @@ export type DraftEntry = {
 }
 
 export function DraftCard({ draft, profile, connected, lockReason, refresh, source, jump, highlighted, showMemory, dismiss,
-  entry, setEntry, unlock, historyIncomplete }: {
+  entry, setEntry, historyIncomplete }: {
   draft: Draft; profile: string; connected: boolean; lockReason?: string; refresh: () => Promise<void>; source?: ChatMessage
-  entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; unlock: () => void; historyIncomplete: boolean
+  entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; historyIncomplete: boolean
   jump: () => void; highlighted: boolean; showMemory: () => void; dismiss: (value: { revision: number; expiresAt: number }) => void
 }) {
   const { t, call, im } = usePanel()
@@ -51,8 +51,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
     setBusy(true)
     setError(undefined)
     try { await action() } catch (failure) {
-      if (failureKey(failure) === 'ding.error.approvalRequired') unlock()
-      else if (!(failure instanceof ApiError && failure.details.dingtalkCode === 'blocked_for_review')) setError(failureKey(failure))
+      if (!(failure instanceof ApiError && failure.details.dingtalkCode === 'blocked_for_review')) setError(failureKey(failure))
       if (failure instanceof ApiError && failure.details.dingtalkCode === 'stale') setConfirm('stale')
     } finally {
       await refresh()
@@ -115,7 +114,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
       <span className={'dt-state-tag ' + (visible === 'blocked_for_review' ? 'blocked' : available ? 'pending' : 'muted')}>
         {t(`ding.state.${visible}`)}</span><span className="im-badge muted">{saved ? '面板暂存 ' : ''}v{version}</span>
     </header>
-    <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + readableMarkers(t, source.text) : t('ding.reference')}</button>
+    <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + formatChatPreview(t, source.text) : t('ding.reference')}</button>
     {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>记忆中心</button></div>}
     {entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
     {visible === 'blocked_for_review' && <div className="dt-gate-box" role="alert">

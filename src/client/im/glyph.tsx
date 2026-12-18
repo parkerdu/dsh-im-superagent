@@ -21,7 +21,25 @@ const paths = {
   back: <><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></>,
   bellOff: <><path d="M6 15.5h12l-1.4-2V10a4.6 4.6 0 0 0-7.4-3.6M4.5 4.5l15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></>,
   refresh: <><path d="M19 12a7 7 0 1 1-2-4.9M19 4.5v3.8h-3.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></>,
+  chat: <><path d="M5 7.5A2.5 2.5 0 0 1 7.5 5h9A2.5 2.5 0 0 1 19 7.5v6a2.5 2.5 0 0 1-2.5 2.5H10l-3.8 2.8V16H7.5A2.5 2.5 0 0 1 5 13.5z" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round"/></>,
+  pin: <><path d="M15 4.5 19.5 9l-2 2-1-.5-3.2 3.2.5 2.3-1.5 1.5-3.3-3.3-3.8 3.8-.7-.7 3.8-3.8-3.3-3.3L6.5 8.7l2.3.5 3.2-3.2-.5-1z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/></>,
+  unread: <><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" strokeWidth="1.55"/><circle cx="16.5" cy="7.5" r="2.6" fill="currentColor"/></>,
+  at: <><circle cx="12" cy="12" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M15.4 12v1.2a2.2 2.2 0 0 0 4.4 0V12a7.8 7.8 0 1 0-3.1 6.2" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round"/></>,
+  user: <><circle cx="12" cy="8.5" r="3.3" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M5.5 19c1-3.3 3.4-5 6.5-5s5.5 1.7 6.5 5" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round"/></>,
+  users: <><circle cx="9.2" cy="9" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.5"/><path d="M4.2 18.5c.8-2.8 2.7-4.3 5-4.3s4.2 1.5 5 4.3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/><circle cx="16.2" cy="9.8" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.5"/><path d="M16.2 14.4c1.8.2 3.1 1.4 3.6 3.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></>,
+  clock: <><circle cx="12" cy="12" r="7.8" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M12 7.8v4.5l3 1.8" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round"/></>,
+  bell: <><path d="M12 4.5a5 5 0 0 0-5 5v3l-1.5 2.4a.8.8 0 0 0 .7 1.2h11.6a.8.8 0 0 0 .7-1.2L17 12.5v-3a5 5 0 0 0-5-5Z" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round"/><path d="M9.8 18.2a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round"/></>,
+  star: <><path d="m12 4.5 2.3 4.7 5.2.7-3.8 3.6.9 5.2-4.6-2.5-4.6 2.5.9-5.2-3.8-3.6 5.2-.7z" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round"/></>,
+  review: <><path d="M6 5.5h12a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 17V7A1.5 1.5 0 0 1 6 5.5Z" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="m8.8 12.2 2.1 2.1 4.4-4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></>,
+  shield: <><path d="M12 3.8 5.5 6.4v4.9c0 4.2 2.7 7.6 6.5 8.9 3.8-1.3 6.5-4.7 6.5-8.9V6.4z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"/><path d="m9.3 12 1.8 1.8 3.6-3.7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></>,
+  persona: <><circle cx="10.5" cy="8.5" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M4.5 18.8c.8-3 3-4.6 6-4.6 1 0 1.9.2 2.7.5" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round"/><path d="m14.8 18.6 4.4-4.4 1.6 1.6-4.4 4.4-2.1.5z" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"/></>,
+  spark: <><path d="M12 3.8 13.9 9.2 19.3 11.1 13.9 13 12 18.4 10.1 13 4.7 11.1 10.1 9.2z" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round"/></>,
+  layout: <><rect x="4" y="5" width="16" height="14" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M9.5 5v14M9.5 11.5H20" fill="none" stroke="currentColor" strokeWidth="1.5"/></>,
+  info: <><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="1.55"/><path d="M12 11v5M12 8h.01" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"/></>,
+  close: <><path d="M7 7l10 10M17 7 7 17" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></>,
+  check: <><path d="m5.5 12.2 4.3 4.3 8.7-9" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></>,
 }
-export function Glyph({ name, size = 16 }: { name: keyof typeof paths; size?: number }) {
+export type GlyphName = keyof typeof paths
+export function Glyph({ name, size = 16 }: { name: GlyphName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>
 }

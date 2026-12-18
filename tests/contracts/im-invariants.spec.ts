@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,11 +10,9 @@ import { Memory, ProjectionBlocked, type MemoryInput } from '../../src/dingtalk/
 it('rejects altered bindings, other sessions and every replay, including the 30s expiry boundary', () => {
   let now = 0, seed = 41
   const next = () => seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-  const secret = randomBytes(32).toString('hex')
-  const authority = new PanelApproval(() => now, sha256(secret))
-  const origin = 'http://127.0.0.1:3082'
-  const login = () => authority.session({ origin, ...authority.unlock(origin, secret) })
-  const first = login(), second = login()
+  const authority = new PanelApproval(() => now)
+  const first = authority.session({ origin: 'http://127.0.0.1:3082' })
+  const second = authority.session({ origin: 'http://127.0.0.1:3083' })
   const denied = { status: 403, code: 'approval_invalid' }
   for (let index = 0; index < 32; index++) {
     const binding = sha256(`message-${index}-${next()}`)

@@ -29,6 +29,7 @@ import { ProjectionBlocked } from '../brain/memory-port.ts'
 import { MemoryConflict } from '../brain/memory/rules-store.ts'
 import { SkillError } from '../brain/skills-registry.ts'
 import { avatarPrefix } from '../dingtalk/avatar.ts'
+import { mediaPrefix } from '../im-core/media-proxy.ts'
 import { panelDenied, type PanelProof } from '../dingtalk/approval.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
@@ -151,7 +152,6 @@ export type PromptsView = ReturnType<typeof promptsView>
 interface Input<K extends keyof Api> {
   params: RouteParams<K>; query: Record<string, string>; body: (maxBytes?: number) => Promise<unknown>
   panel: () => PanelProof
-  panelCookie: (value: string, maxAge: number) => void
 }
 type Routes = { [K in keyof Api]: (input: Input<K>) => ApiResponse<K> | Promise<ApiResponse<K>> }
 const offset = z.coerce.number().int().nonnegative().catch(0)
@@ -171,7 +171,6 @@ const Revision = z.object({ profile: Profile, revision: z.number().int().positiv
 const DraftSend = Revision.extend({ text: z.string().optional(), forceSendIfStale: z.boolean().optional() }).strict()
 const ManualSend = z.object({ profile: Profile, text: z.string(), clientMsgId: ClientMessageId, replyToMsgId: z.string().optional() }).strict()
 const Grant = z.string().max(128).optional()
-const PanelCookie = 'dsh-dingtalk-panel'
 const ChatQuery = z.object({ profile: Profile, before: z.coerce.number().int().refine(value => value !== 0).optional() })
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
@@ -203,13 +202,6 @@ function routes(runtime: HttpHost): Routes {
     'POST dingtalk/conversations/:id/mark': async ({ params, body }) => {
       const value = z.object({ profile: Profile, pinned: z.boolean().optional(), read: z.boolean().optional() }).parse(await body())
       return ding().mark(params.id, value.profile, value.pinned, value.read)
-    },
-    'POST dingtalk/panel/unlock': async ({ body, panel, panelCookie }) => {
-      const { origin } = panel()
-      const { secret } = z.object({ secret: z.string().max(128) }).parse(await body(1024))
-      const { cookie, proof, maxAge } = ding().unlockPanel(origin, secret)
-      panelCookie(cookie, maxAge)
-      return { proof }
     },
     'POST dingtalk/conversations/:id/approval': async ({ params, body, panel }) => {
       const auth = panel()
@@ -347,14 +339,16 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       if (!sameOrigin(req, ctx.webServer.port, protocol)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready
-        if (req.method === 'GET' && url.pathname.startsWith(avatarPrefix)) {
+        if (req.method === 'GET' && (url.pathname.startsWith(avatarPrefix) || url.pathname.startsWith(mediaPrefix))) {
+          const isMedia = url.pathname.startsWith(mediaPrefix)
+          const key = url.pathname.slice((isMedia ? mediaPrefix : avatarPrefix).length)
           const cancel = new AbortController()
           const close = () => cancel.abort()
           res.once('close', close)
           try {
-            const image = await runtime.dingtalk?.avatar(url.pathname.slice(avatarPrefix.length), cancel.signal)
+            const image = await (isMedia ? runtime.dingtalk?.media(key, cancel.signal) : runtime.dingtalk?.avatar(key, cancel.signal))
             if (cancel.signal.aborted) return
-            if (!image) { json(res, 404, { error: 'Avatar unavailable' }); return }
+            if (!image) { json(res, 404, { error: isMedia ? 'Media unavailable' : 'Avatar unavailable' }); return }
             res.writeHead(200, { 'content-type': image.type, 'content-length': image.body.length,
               'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' })
             res.end(image.body)
@@ -369,16 +363,11 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
         const panel = (): PanelProof => {
-          const { origin, host, cookie } = req.headers
+          const { origin, host } = req.headers
           if (origin !== `${protocol}//${host}` || req.headers['sec-fetch-site'] !== 'same-origin') throw panelDenied()
-          const pair = cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(`${PanelCookie}=`))
-          const proof = req.headers['x-im-panel-proof'] ?? req.headers['x-dingtalk-panel-proof']
-          return { origin, cookie: pair?.slice(PanelCookie.length + 1), proof: typeof proof === 'string' ? proof : undefined }
+          return { origin }
         }
-        const panelCookie = (value: string, maxAge: number) => {
-          res.setHeader('set-cookie', `${PanelCookie}=${value}; Path=/orchestrator/api/${canonical ? 'im/' : 'dingtalk/'}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${protocol === 'https:' ? '; Secure' : ''}`)
-        }
-        json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), panel, panelCookie }))
+        json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), panel }))
       } catch (error) { json(res, ...failure(error)) }
     } })]
   return () => { for (const dispose of disposers) dispose() }

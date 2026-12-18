@@ -9,10 +9,10 @@ import { failureKey } from './shared.tsx'
 
 export type ComposeEntry = { text: string; clientId: string; quote?: ChatMessage; attempt?: SendState }
 export const emptyCompose: ComposeEntry = { text: '', clientId: '' }
-export function Composer({ panes, mode, toggleMode, directory, pending, jump, profile, conversation, connected, entry, setEntry, refresh, reported, unlock }: {
+export function Composer({ panes, mode, toggleMode, directory, pending, jump, profile, conversation, connected, entry, setEntry, refresh, reported }: {
   panes: Panes; mode?: string; toggleMode: () => void; directory: () => void; pending: number; jump: () => void
   profile: string; conversation: Conversation; connected: boolean; entry: ComposeEntry; setEntry: (change: SetStateAction<ComposeEntry>) => void
-  refresh: () => Promise<void>; reported: { clientMsgId: string; state: SendState }[]; unlock: () => void
+  refresh: () => Promise<void>; reported: { clientMsgId: string; state: SendState }[]
 }) {
   const { t, call, notify, navigate } = usePanel()
   const { id, kind, peerId } = conversation
@@ -44,10 +44,7 @@ export function Composer({ panes, mode, toggleMode, directory, pending, jump, pr
       setEntry(result.state === 'sent' ? emptyCompose : { ...entry, clientId: requestId, attempt: result.state })
     } catch (error) {
       const key = failureKey(error)
-      if (key === 'ding.error.approvalRequired') {
-        setEntry({ ...entry, clientId: requestId, attempt: undefined })
-        unlock()
-      } else if (key === 'ding.error.peerIdRequired') {
+      if (key === 'ding.error.peerIdRequired') {
         setEntry({ ...entry, clientId: requestId, attempt: undefined })
         setError(key)
       } else {

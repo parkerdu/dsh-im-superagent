@@ -2,24 +2,24 @@
 
 请求以 `/orchestrator/api/` 为前缀，使用 JSON 和 `X-Orchestrator-Request: 1`。只接受回环同源面板请求。下表中 `C` 代表 `im/dingtalk`，其他渠道未注册。路径参数需单独编码，查询用 URLSearchParams。新增响应类型见 `src/app/im-http.ts` 的 `ImResponses`。
 
-现有 `dingtalk/*` 继续服务旧面板。新面板可在 `C/*` 使用同一套会话、消息、草稿、审批和发送路由。请从同一前缀的 `POST C/panel/unlock` 解锁。审批和外发要求浏览器同源 Origin、Sec-Fetch-Site、HttpOnly Cookie 和 `X-IM-Panel-Proof`。审批返回的一次性 grant 在 30 秒后失效。403 需查授权，409 需重新读取状态和复核。禁止自动重试未知投递。
+现有 `dingtalk/*` 继续服务旧面板。新面板可在 `C/*` 使用同一套会话、消息、草稿、审批和发送路由。审批和外发依赖回环宿主会话鉴权与浏览器同源 Origin、`Sec-Fetch-Site: same-origin` 校验，无需手工密钥解锁。审批返回的一次性 grant 在 30 秒后失效。403 需查同源校验或 grant 绑定，409 需重新读取状态和复核。禁止自动重试未知投递。
 
 ## 工作台
 
 | 方法与路径 | 输入或行为 |
 | --- | --- |
 | GET im/status | channels、mode、activeReleases、brain、steward。渠道包含补采完整性和跳过明细 |
-| POST im/mode | mode 取 normal 或 drill。进入演练清空放行并拒绝外发和建群。切回 normal 需有效解锁会话和 proof，否则返回 403 |
+| POST im/mode | mode 取 normal 或 drill。进入演练清空放行并拒绝外发和建群。切回 normal 需浏览器同源头校验，否则返回 403 |
 | POST im/emergency-stop | 立即清空全部放行并返回 revoked。已提交给平台的消息无法撤回 |
 | GET / PATCH C/settings | 读取放行、屏蔽与过滤状态，可修改 filterEnterpriseBots 和 filterServiceAccounts |
-| POST C/conversations/:id/auto-release | profile、enabled。开启另需解锁与 confirmed=true，仅对开启后的实时新稿生效 |
+| POST C/conversations/:id/auto-release | profile、enabled。开启另需浏览器同源校验与 confirmed=true，仅对开启后的实时新稿生效 |
 | POST C/conversations/:id/block | profile、blocked。false 恢复联系人 |
 | GET C/replies | 返回 items，优先展示拦截稿。原生端已回复为 replied_externally |
 | POST C/drafts/:id/correct | profile、revision、correctionFeedback、可选 baseRevision。执行三分流并排队重拟 |
 | POST C/drafts/:id/clue | profile、revision、ownerClue。仅本次重拟使用 |
 | POST C/groups/approval | profile、name、members、opening。返回 id 和 grant |
 | POST C/groups/:id/create | 消费 grant，建群成功后持久化 openConversationId 再发开场白 |
-| GET C/groups/pending / POST C/groups/:id/resume | 仅 opening 可在解锁后续发。creating 或 delivery_unknown 需人工对账 |
+| GET C/groups/pending / POST C/groups/:id/resume | 仅 opening 可在同源面板下续发。creating 或 delivery_unknown 需人工对账 |
 
 拟稿后、面板审批与草稿投递均按当前账号合并 shared、渠道默认和会话三个作用域的启用规则，仅匹配本次消息类别。审稿默认时限 1,500 毫秒。规则不通过、审稿超时或异常分别记录 rule_violation、policy_timeout、policy_unavailable。草稿进入 blocked_for_review，审批或发送请求返回 409。无效、过期或已消费的授权不能改写草稿。最终投递前再次检查放行、会话、原消息、URL、内联图片与当前规则。
 

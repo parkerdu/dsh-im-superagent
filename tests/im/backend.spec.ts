@@ -9,7 +9,7 @@ import { registerHttp, type HttpHost } from '../../src/app/http.ts'
 import { DingTalk } from '../../src/dingtalk/service.ts'
 import { openArchive } from '../../src/im-core/archive-store.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { account, approvalDigest, dm, event, fixture, historical, panelSecret, testPanel } from '../fixtures/dingtalk.ts'
+import { account, approvalDigest, dm, event, fixture, historical, testPanel } from '../fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void> | void)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
@@ -30,31 +30,24 @@ async function http(generate?: Parameters<typeof fixture>[0], reviewTimeoutMs?: 
   } })
   registerHttp(ctx, { dingtalk: f.service, ready: Promise.resolve(), pickLocalSkill: async () => path } as unknown as HttpHost)
   const headers: Record<string, string> = { 'x-orchestrator-request': '1', origin, 'sec-fetch-site': 'same-origin' }
-  const request = async (method: string, route: string, body?: object, status = 200) => {
-    const res = await fetch(origin + '/orchestrator/api/' + route, { method, headers, body: JSON.stringify(body) })
+  const request = async (method: string, route: string, body?: object, status = 200, customHeaders?: Record<string, string>) => {
+    const res = await fetch(origin + '/orchestrator/api/' + route, { method, headers: customHeaders ?? headers, body: JSON.stringify(body) })
     const data = await res.json()
     expect(res.status, method + ' ' + route).toBe(status)
-    if (route.endsWith('/unlock')) {
-      expect(res.headers.get('set-cookie')).toContain('Path=/orchestrator/api/im/')
-      headers.cookie = res.headers.get('set-cookie')!.split(';')[0]!
-      headers['x-im-panel-proof'] = data.proof
-    }
     return data
   }
-  const post = (route: string, body: object, status?: number) => request('POST', route, body, status)
+  const post = (route: string, body: object, status?: number, customHeaders?: Record<string, string>) => request('POST', route, body, status, customHeaders)
   return { ...f, request, post, path }
 }
 const channel = 'im/dingtalk/'
 const release = channel + 'conversations/' + dm.id + '/auto-release'
-const unlock = channel + 'panel/unlock'
 it('gates real HTTP, rechecks changed content, and admits only new live drafts until emergency revocation', async () => {
   const f = await http(async (task, input) => task === 'draft' ? { text: (input as { source: { text: string } }).source.text } : { entries: [] })
   f.ingest('prior')
   await f.service.idle()
   const previous = f.draft()
   const allow = { profile, enabled: true, confirmed: true }
-  await f.post(release, allow, 403)
-  await f.post(unlock, { secret: panelSecret })
+  await f.post(release, allow, 403, { 'x-orchestrator-request': '1' })
   await f.post(release, { ...allow, confirmed: false }, 409)
   await f.post(release, allow)
   expect(await f.request('GET', 'im/status')).toMatchObject({ mode: 'normal', activeReleases: 1, brain: { ready: true } })
@@ -213,7 +206,6 @@ it('keeps bot filters scoped, restores the chosen contact, and never releases a 
   bot('restored')
   await f.service.idle()
   expect(f.draft().replyTo).toBe('restored')
-  await f.post(unlock, { secret: panelSecret })
   await f.post(release, { profile, confirmed: true, enabled: true })
   f.ingest('delayed')
   await started.promise
@@ -245,23 +237,17 @@ it('protects versioned memory routes and separates the same conversation across 
   await f.post('memory/rollback', { ...rollback, baseRevision: 0 }, 409)
 })
 
-it('permits an immediate stop and drill but requires the current unlocked panel to resume', async () => {
+it('permits an immediate stop and drill and requires same-origin browser headers to resume', async () => {
   const f = await http()
   expect(await f.post('im/mode', { mode: 'drill' })).toEqual({ mode: 'drill' })
   await f.post('im/emergency-stop', {})
-  await f.post('im/mode', { mode: 'normal' }, 403)
+  await f.post('im/mode', { mode: 'normal' }, 403, { 'x-orchestrator-request': '1' })
   expect((await f.request('GET', 'im/status')).mode).toBe('drill')
-  await f.post(unlock, { secret: panelSecret })
   expect(await f.post('im/mode', { mode: 'normal' })).toEqual({ mode: 'normal' })
-  f.advance(8 * 3600_000)
-  await f.post('im/mode', { mode: 'drill' })
-  await f.post('im/mode', { mode: 'normal' }, 403)
-  expect((await f.request('GET', 'im/status')).mode).toBe('drill')
 })
 
 it('rechecks committed rules after approval, consuming only a matching grant before recording a refusal', async () => {
   const f = await http()
-  await f.post(unlock, { secret: panelSecret })
   const scope = 'conv:' + dm.id
   const rule = await f.post('memory/rules', { scope, baseRevision: 0, text: '不得超过 3 字', enabled: false })
   await f.post('memory/rules', { scope: 'shared', baseRevision: 0, category: 'group', text: '最多 1 字' })
@@ -295,7 +281,6 @@ it('rechecks committed rules after approval, consuming only a matching grant bef
 
 it('fails closed over HTTP on an overdue or rejected policy read and ignores late success', async () => {
   const f = await http(undefined, 40)
-  await f.post(unlock, { secret: panelSecret })
   await f.post('memory/rules', { scope: 'shared', baseRevision: 0, text: '回复不超过 100 字' })
   f.ingest('slow')
   await f.service.idle()
@@ -331,7 +316,6 @@ it('revokes an automatic send while its final rule read is in flight', async () 
   const f = await http()
   f.ingest('prior')
   await f.service.idle()
-  await f.post(unlock, { secret: panelSecret })
   await f.post(release, { profile, enabled: true, confirmed: true })
   const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
   cleanup.push(() => resume.resolve())

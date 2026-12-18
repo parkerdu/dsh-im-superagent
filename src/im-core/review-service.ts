@@ -26,7 +26,6 @@ export class ReviewService {
   }
   private readonly sends = new Set<Promise<SendResult>>()
   checkPanel(auth: PanelProof) { this.gate.approval.session(auth) }
-  unlockPanel(origin: string, secret: string) { return this.gate.approval.unlock(origin, secret) }
 
   approve(id: string, action: 'draft', input: SendInput, auth: PanelProof): { grant: string }
   approve(id: string, action: 'manual', input: ManualInput, auth: PanelProof): { grant: string }

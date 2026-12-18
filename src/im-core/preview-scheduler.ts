@@ -305,6 +305,14 @@ export class PreviewScheduler {
     return epoch === this.accountEpoch ? image : undefined
   }
 
+  async media(key: string, signal: AbortSignal) {
+    const profile = this.store.profile()
+    const epoch = this.accountEpoch
+    if (!profile || !this.store.statusValue.loggedIn) return
+    const image = await this.store.adapter?.media?.read(profile, key, signal)
+    return epoch === this.accountEpoch ? image : undefined
+  }
+
   async idle() {
     await Promise.allSettled([this.previewRun, ...this.directories.values(), ...this.displayReads.values(),
       ...[...this.descriptions.values()].map(value => value.task)])

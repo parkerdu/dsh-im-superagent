@@ -2,6 +2,7 @@ import type { Account, ChatMessage, Conversation, Draft, SendState, ChatPage, Ch
 import type { ChannelAdapter, HistoryTarget, IdentityResolver } from './adapter.ts'
 import { priority, type MemoryInput } from '../brain/memory-port.ts'
 import { ImError } from './errors.ts'
+import { extractMediaRefs } from './media-proxy.ts'
 import { normalizeOutbound } from './text.ts'
 import { createHash } from 'node:crypto'
 import { chmodSync } from 'node:fs'
@@ -296,13 +297,33 @@ export class ArchiveStore {
       const open = this.identity.sender(message) || (metadata && this.identity.sender(metadata)) || (raw ? this.identity.fromRaw(JSON.parse(raw)) : '')
       const own = !!open && open === (account && this.identity.self(account))
       const path = own && account?.avatarUrl || metadata?.senderAvatarUrl || message.senderAvatarUrl
+      const refs = extractMediaRefs(message.text)
+      const media: Record<string, string> = {}
+      for (const resourceId of refs.mediaIds) {
+        const mapped = this.adapter?.media?.register({ profile, conversation: id, messageId: message.id, resourceId })
+        if (mapped) media[resourceId] = mapped
+      }
+      for (const link of refs.urls) {
+        const mapped = this.adapter?.avatars?.register(profile, link)
+        if (mapped) media[link] = mapped
+      }
+      let replyQuote = metadata?.replyQuote ?? message.replyQuote
+      if (message.replyTo && !replyQuote) {
+        const cited = this.message(profile, message.replyTo) ?? this.displayMessage(profile, id, message.replyTo)
+        if (cited?.conversation === id) replyQuote = { sender: cited.sender, text: cited.text.slice(0, 400) }
+      }
       return { ...message, own, sender: own ? account!.name : message.sender, ...this.identity.provenance(open || undefined),
         senderAvatarUrl: this.adapter?.avatars?.has(profile, path) ? path : undefined,
         readState: metadata?.readState ?? message.readState, aiSent: metadata?.aiSent ?? message.aiSent,
+        ...(replyQuote ? { replyQuote } : {}), ...(Object.keys(media).length ? { media } : {}),
         ...(seq < 0 ? { displayOnly: true as const } : {}) }
     })
     return { profile, conversation: id, messages, drafts,
       earlierCursor: page.length > 60 ? page[59]!.seq : null, manualSends }
+  }
+  private displayMessage(profile: string, conversation: string, id: string) {
+    const row = this.one<{ value: string }>('SELECT value FROM dt_display_message WHERE profile=? AND conversation=? AND id=?', profile, conversation, id)
+    return row ? JSON.parse(row.value) as ChatMessage : undefined
   }
 
   readyAccount(expected: string) {

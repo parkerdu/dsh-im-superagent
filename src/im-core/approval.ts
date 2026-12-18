@@ -1,42 +1,37 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { ImError } from './errors.ts'
 
-const sessionSeconds = 8 * 60 * 60
 const grantLifetime = 30_000
 const random = () => randomBytes(32).toString('base64url')
 export const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 export const panelDenied = () => new ImError(403, 'approval_required')
-export interface PanelProof { origin: string; cookie?: string; proof?: string }
+export interface PanelProof { origin: string }
 
-/** Process-local authority. The operator supplies a random secret whose digest is installed by the host. */
+function validOrigin(value: string | undefined): string | undefined {
+  if (!value) return
+  try {
+    const parsed = new URL(value)
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === value) return value
+  } catch { /* Invalid origin. */ }
+}
+
+/** Process-local single-use grant authority scoped to verified same-origin host panel sessions. */
 export class PanelApproval {
-  #sessions = new Map<string, { origin: string; proof: string; expiry: number }>()
   #grants = new Map<string, { session: string; binding: string; expiry: number }>()
-  constructor(private readonly now: () => number, private readonly digest?: string) {}
-
-  unlock(origin: string, secret: string) {
-    if (!this.digest || !/^[\da-f]{64}$/i.test(this.digest) || !/^[\da-f]{64}$/i.test(secret) ||
-      !timingSafeEqual(Buffer.from(sha256(secret), 'hex'), Buffer.from(this.digest, 'hex'))) throw panelDenied()
-    for (const [key, session] of this.#sessions) if (session.expiry <= this.now()) this.#sessions.delete(key)
-    if (this.#sessions.size >= 32) this.#sessions.delete(this.#sessions.keys().next().value!)
-    const cookie = random(), proof = random()
-    this.#sessions.set(sha256(cookie), { origin, proof: sha256(proof), expiry: this.now() + sessionSeconds * 1000 })
-    return { cookie, proof, maxAge: sessionSeconds }
-  }
+  constructor(private readonly now: () => number, _digest?: string) {}
 
   session(auth?: PanelProof) {
-    if (!auth?.cookie || !auth.proof) throw panelDenied()
-    const key = sha256(auth.cookie), session = this.#sessions.get(key)
-    if (!session || session.expiry <= this.now() || session.origin !== auth.origin ||
-      !timingSafeEqual(Buffer.from(session.proof), Buffer.from(sha256(auth.proof)))) throw panelDenied()
-    return key
+    const origin = validOrigin(auth?.origin)
+    if (!origin) throw panelDenied()
+    return sha256(`panel:${origin}`)
   }
 
   active(session: string) {
-    return (this.#sessions.get(session)?.expiry ?? 0) > this.now()
+    return /^[\da-f]{64}$/i.test(session)
   }
 
   issue(session: string, binding: string) {
+    if (!this.active(session)) throw panelDenied()
     for (const [key, grant] of this.#grants) if (grant.expiry <= this.now()) this.#grants.delete(key)
     if (this.#grants.size >= 2048) throw panelDenied()
     const grant = random()

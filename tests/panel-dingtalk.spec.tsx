@@ -2,14 +2,14 @@
 import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
-import { account, dm, fixture, group, panelSecret, reply } from './fixtures/dingtalk.ts'
+import { account, dm, fixture, group, reply } from './fixtures/dingtalk.ts'
 import { all, click, field, find, mount, remount, settle, tab, text, type, usePanel } from './fixtures/panel.tsx'
 import { server } from './fixtures/panel-server.ts'
 
 usePanel()
 let close: (() => Promise<void>) | undefined
 afterEach(async () => { await close?.(); close = undefined })
-async function chat(unlock = true) {
+async function chat() {
   const f = await fixture(async (kind, input) => kind === 'draft'
     ? { text: JSON.stringify(input).includes('Concise and direct') ? 'Short revised text' : 'Initial review text' }
     : { entries: kind === 'correction' ? [{ file: 'memory', key: 'tone', text: 'Concise and direct' }] : [] })
@@ -18,11 +18,6 @@ async function chat(unlock = true) {
   f.ingest('ui')
   await f.service.idle()
   await mount()
-  if (unlock) {
-    await click(find(zh['ding.account'], '.ding-groups button'))
-    await click(zh['ding.unlock'])
-    await unlockPanel()
-  }
   await click(all('.ding-conversation')[0]!)
   return f
 }
@@ -32,10 +27,6 @@ const update = async () => {
   await settle()
 }
 const modalButton = (label: string) => find(label, '[role="dialog"] button')
-async function unlockPanel() {
-  await type(field<HTMLInputElement>(zh['ding.approvalSecret']), panelSecret)
-  await click(modalButton(zh['ding.unlock']))
-}
 
 it.each(['fresh', 'legacy Overview'])('opens DingTalk on %s, keeps Overview second, and restores an explicit Overview selection', async initial => {
   const routeKey = 'dsh-superagent/route'
@@ -264,47 +255,17 @@ it('localizes a server-side peer change and restores the retained Composer with 
   expect(f.dws.send.mock.calls.map(([, target, text, , quote]) => [target.peerId, text, quote])).toEqual([[dm.peerId, message, undefined]])
 })
 
-it('opens the shared unlock dialog for a manual send and preserves the text without an error after Cancel', async () => {
-  const f = await chat(false)
-  const message = 'Keep this message until sending is unlocked'
+it('sends a manual message directly without any unlock dialog and preserves idempotency key on retry after failure', async () => {
+  const f = await chat()
+  const message = 'Direct message without unlock secret'
   const composer = field<HTMLTextAreaElement>(zh['ding.compose'])
   await type(composer, message)
-  await click(find(zh['ding.manualSend'], '.ding-composer button'))
-  expect(all('.ding-composer [role="alert"]')).toHaveLength(0)
-  const password = field<HTMLInputElement>(zh['ding.approvalSecret'])
-  const dialog = all('[role="dialog"]')[0]!
-  expect(dialog.classList.contains('ding-modal')).toBe(true)
-  expect(dialog.parentElement?.parentElement).toBe(document.body)
-  expect(document.querySelector('.ding-workspace')?.contains(dialog)).toBe(false)
-  expect(password.parentElement?.classList.contains('dt-input')).toBe(true)
-  expect(password.type).toBe('password')
-  expect(password.autocomplete).toBe('off')
-  expect(document.activeElement).toBe(password)
-  await type(password, 'synthetic canceled input')
-  await click(find(zh.cancel, '[role="dialog"] .dt-modal-footer button'))
-  expect(all('[role="dialog"]')).toHaveLength(0)
-  expect(composer.value).toBe(message)
-  expect(all('.ding-composer [role="alert"]')).toHaveLength(0)
-  expect(all('.ding-composer button').some(button => button.textContent === zh['ding.retrySend'])).toBe(false)
-  expect(f.dws.send).not.toHaveBeenCalled()
-  expect(server.requests.some(({ path }) => path === 'im/dingtalk/panel/unlock' || path.endsWith('/send'))).toBe(false)
-
-  await click(find(zh['ding.manualSend'], '.ding-composer button'))
-  expect(field<HTMLInputElement>(zh['ding.approvalSecret']).value).toBe('')
-  await unlockPanel()
-  expect(f.dws.send).not.toHaveBeenCalled()
   f.dws.send.mockResolvedValueOnce(reply('failed'))
   await click(find(zh['ding.manualSend'], '.ding-composer button'))
+  expect(all('[role="dialog"]')).toHaveLength(0)
   expect(text()).toContain(zh['ding.sendFailed'])
-  f.advance(8 * 60 * 60 * 1000)
-  await click(find(zh['ding.retrySend'], '.ding-composer button'))
-  await click(modalButton(zh.cancel))
-  expect(all('.ding-composer [role="alert"]')).toHaveLength(0)
   expect(composer.value).toBe(message)
-  expect(f.dws.send).toHaveBeenCalledTimes(1)
-  await click(find(zh['ding.manualSend'], '.ding-composer button'))
-  await unlockPanel()
-  await click(find(zh['ding.manualSend'], '.ding-composer button'))
+  await click(find(zh['ding.retrySend'], '.ding-composer button'))
   expect(f.dws.send).toHaveBeenCalledTimes(2)
   expect(f.dws.send.mock.calls[0]?.[3]).toBe(f.dws.send.mock.calls[1]?.[3])
   expect(composer.value).toBe('')
@@ -403,26 +364,22 @@ it('closes both menus and the settings drawer through their own dismissal contro
   expect(all('.ding-chat-menu[open]')).toHaveLength(0)
   await click(find('工作台设置', '.ding-chat-head button'))
   expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(1)
-  await click(find('关闭', '.dt-right-head button'))
-  expect(all('.dt-right')).toHaveLength(0)
+  await click(find('关闭', '.dt-mac-header button'))
+  expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(0)
   await click(find('工作台设置', '.ding-chat-head button'))
   expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(1)
   await escape()
-  expect(all('.dt-right')).toHaveLength(0)
+  expect(all('[data-testid=ding-settings-drawer]')).toHaveLength(0)
 })
 
-it('requires a new send click after entering the operator secret and requests a grant before sending', async () => {
-  const f = await chat(false)
+it('requests a single-use grant directly on send without requiring any manual unlock dialog', async () => {
+  const f = await chat()
   await click(action(zh['ding.send']))
-  expect(all('[role="dialog"]')).toHaveLength(1)
-  expect(f.dws.send).not.toHaveBeenCalled()
-  await unlockPanel()
-  expect(f.dws.send).not.toHaveBeenCalled()
-  await click(action(zh['ding.send']))
+  expect(all('[role="dialog"]')).toHaveLength(0)
   expect(f.dws.send).toHaveBeenCalledTimes(1)
   const writes = server.requests.filter(({ path }) => /dingtalk\/drafts\/.*\/(?:approval|send)$/.test(path))
-  expect(writes.map(({ path }) => path.split('/').at(-1))).toEqual(['approval', 'approval', 'send'])
-  expect(writes[2]?.body).toEqual(expect.objectContaining({ grant: expect.any(String) }))
+  expect(writes.map(({ path }) => path.split('/').at(-1))).toEqual(['approval', 'send'])
+  expect(writes[1]?.body).toEqual(expect.objectContaining({ grant: expect.any(String) }))
 })
 
 it('filters all desktop groups and preserves global badge counts while searching', async () => {
@@ -484,7 +441,7 @@ it('exposes rail labels, an independently truncated mention preview, and a keybo
 })
 
 it('keeps Enter during IME composition inside the composer', async () => {
-  const f = await chat(false)
+  const f = await chat()
   const composer = field<HTMLTextAreaElement>(zh['ding.compose'])
   expect(composer.placeholder).toBe(zh['ding.composeTo'].replace('{name}', dm.title))
   await type(composer, 'Synthetic input')
