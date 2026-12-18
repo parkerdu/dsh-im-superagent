@@ -82,16 +82,25 @@ export class ChannelService {
   readonly retryProjection
   readonly idle
 
-  async revise(id: string, profile: string, revision: number, feedback: string, clueOnly = false, baseRevision?: number) {
+  async revise(
+    id: string,
+    profile: string,
+    revision: number,
+    feedback: string,
+    options: { clueOnly?: boolean; action?: 'once' | 'memory' | 'soul_proposal'; topic?: string; topicDetail?: string; baseRevision?: number } = {},
+  ) {
     this.store.requireProfile(profile)
     const { draft } = this.store.requireDraft(profile, id, revision)
     const source = this.store.message(profile, draft.replyTo)
     if (!source || !['pending_review','stale_pending','send_failed','ask_owner','blocked_for_review'].includes(draft.state)) throw conflict()
-    const group = this.store.conversation(profile, draft.conversation).kind === 'group'
-    const scope = this.memories.channel + ':default'
-    const routing = clueOnly ? { route: 'case_only' as const } : await this.memories.submitCorrection({
-      scope, baseRevision: baseRevision ?? this.memories.state(scope).revision, draftId: id, feedback, category: group ? 'group' : 'dm-reply',
-      privateNames: [source.sender, source.senderId, profile],
+    const action = options.clueOnly ? 'once' : (options.action ?? 'once')
+    const routing = await this.memories.submitCorrection({
+      draftId: id,
+      feedback,
+      action,
+      topic: options.topic,
+      topicDetail: options.topicDetail,
+      baseRevision: options.baseRevision,
     })
     const current = this.store.requireDraft(profile, id, revision).draft
     if (current.state !== draft.state) throw conflict()

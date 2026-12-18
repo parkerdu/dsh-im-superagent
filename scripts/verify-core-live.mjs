@@ -295,41 +295,47 @@ try {
   console.log(`      PASS Proof 1: draftId=${draft1.draft.id} rev=${draft1.draft.revision} state=generating->${draft1.draft.state} latency=${draft1.elapsedMs}ms memoryVersion=${draft1.draft.memory?.version ?? 0}`)
   console.log(`      Draft #1 text: ${JSON.stringify(draft1.draft.text)}`)
 
-  // Proof 2A: Real correction -> real disk memory persistence
-  console.log(`[4/6] Proof 2A: Submitting real correction and verifying disk memory write`)
-  const rulesBefore = await api(origin, cookie, 'memory/rules?scope=dingtalk:default')
-  assert.equal(rulesBefore.status, 200)
+  // Proof 2A: Real correction -> real disk MEMORY.md persistence
+  console.log(`[4/6] Proof 2A: Submitting real correction (action="memory") and verifying disk MEMORY.md write`)
+  const entriesBefore = await api(origin, cookie, 'memory/entries')
+  assert.equal(entriesBefore.status, 200, `GET memory/entries failed: ${JSON.stringify(entriesBefore.value)}`)
   const filesBefore = walkFiles(memoryDir)
   const corrRes = await api(origin, cookie, `im/dingtalk/drafts/${encodeURIComponent(draft1.draft.id)}/correct`, 'POST', {
     profile: syntheticProfile,
     revision: draft1.draft.revision,
     correctionFeedback: correctionText,
-    baseRevision: rulesBefore.value.revision,
+    action: 'memory',
+    baseRevision: entriesBefore.value.revision,
   })
   assert.equal(corrRes.status, 200, `Correction API failed: ${JSON.stringify(corrRes.value)}`)
-  assert.equal(corrRes.value.route, 'rule', `Expected rule route, got ${JSON.stringify(corrRes.value)}`)
-  assert.ok(corrRes.value.revision > rulesBefore.value.revision, 'Memory revision did not increment')
+  assert.equal(corrRes.value.action, 'memory', `Expected action="memory", got ${JSON.stringify(corrRes.value)}`)
+  assert.ok(corrRes.value.revision > entriesBefore.value.revision, 'Memory revision did not increment')
 
   const filesAfter = walkFiles(memoryDir)
   const diffs = diffSnapshots(filesBefore, filesAfter)
-  const ruleFileDiff = diffs.find(item => item.file.includes('/notes/rules/') && item.added.some(line => line.includes(requiredRoom) && line.includes(requiredPhrase)))
-  assert.ok(ruleFileDiff, `Expected persisted disk rule file under notes/rules/ containing ${requiredRoom} and ${requiredPhrase}, diffs=${JSON.stringify(diffs)}`)
-  console.log(`      PASS Proof 2A: route=${corrRes.value.route} ruleId=${corrRes.value.ruleId} revision=${rulesBefore.value.revision}->${corrRes.value.revision}`)
-  console.log(`      Disk rule file: ${ruleFileDiff.file} (${ruleFileDiff.beforeBytes}B -> ${ruleFileDiff.afterBytes}B)`)
-  console.log(`      Added lines: ${JSON.stringify(ruleFileDiff.added)}`)
+  const memoryFileDiff = diffs.find(item => item.file === 'MEMORY.md'
+    && item.added.some(line => /^- \d{4}-\d{2}-\d{2}\s+/.test(line) && line.includes(requiredRoom) && line.includes(requiredPhrase)))
+  assert.ok(memoryFileDiff, `Expected persisted disk MEMORY.md containing dated line with ${requiredRoom} and ${requiredPhrase}, diffs=${JSON.stringify(diffs)}`)
+  const entriesAfter = await api(origin, cookie, 'memory/entries')
+  assert.equal(entriesAfter.status, 200)
+  assert.ok(entriesAfter.value.items.some(item => item.text.includes(requiredRoom) && item.text.includes(requiredPhrase)),
+    `GET memory/entries missing saved entry: ${JSON.stringify(entriesAfter.value)}`)
+  console.log(`      PASS Proof 2A: action=${corrRes.value.action} entryId=${corrRes.value.entry?.id} revision=${entriesBefore.value.revision}->${corrRes.value.revision}`)
+  console.log(`      Disk memory file: ${memoryFileDiff.file} (${memoryFileDiff.beforeBytes}B -> ${memoryFileDiff.afterBytes}B)`)
+  console.log(`      Added lines: ${JSON.stringify(memoryFileDiff.added)}`)
 
   // Wait for conv1 v2 redraft to settle
   const draft1v2 = await waitForDraft(origin, cookie, conv1, draft1.draft.revision + 1)
   assert.equal(draft1v2.draft.state, 'pending_review', `Expected rev2 pending_review, got ${draft1v2.draft.state}`)
   console.log(`      Conv #1 redraft v${draft1v2.draft.revision} (${draft1v2.elapsedMs}ms): ${JSON.stringify(draft1v2.draft.text)}`)
 
-  // Proof 2B: Brand-new conversation (zero correctionFeedback) reads persisted memory rule into real second AI draft
+  // Proof 2B: Brand-new conversation (zero correctionFeedback) reads persisted MEMORY.md into real second AI draft
   const conv2 = 'conv-live-meeting-2'
   console.log(`[5/6] Proof 2B: Triggering real second AI draft in NEW conversation (${conv2}, no correctionFeedback)`)
-  const preview = await api(origin, cookie, `memory/preview-injection?scope=${encodeURIComponent('conv:' + conv2)}&kind=dm`)
-  assert.equal(preview.status, 200)
-  assert.ok(preview.value.xml.includes(requiredRoom) && preview.value.xml.includes(requiredPhrase),
-    `Expected persisted rule in injection XML for ${conv2}`)
+  const preview = await api(origin, cookie, `memory/preview-injection?conversationTitle=${encodeURIComponent('架构同步沟通')}&recentText=${encodeURIComponent('架构评审会议确认')}`)
+  assert.equal(preview.status, 200, `GET memory/preview-injection failed: ${JSON.stringify(preview.value)}`)
+  assert.ok(preview.value.xml.includes('<memory') && preview.value.xml.includes(requiredRoom) && preview.value.xml.includes(requiredPhrase),
+    `Expected persisted MEMORY.md entry in injection XML for ${conv2}: ${preview.value.xml}`)
   writeFileSync(inboundFile, readFileSync(inboundFile, 'utf8') + JSON.stringify({
     type: 'user_im_message_receive_o2o_all',
     conversation_id: conv2,
@@ -344,7 +350,7 @@ try {
   assert.equal(draft2.draft.state, 'pending_review', `Expected conv2 pending_review, got ${draft2.draft.state}: ${draft2.draft.text}`)
   assert.ok(draft2.draft.text.includes(requiredRoom), `Second real draft missing required room "${requiredRoom}": ${draft2.draft.text}`)
   assert.ok(draft2.draft.text.includes(requiredPhrase), `Second real draft missing required phrase "${requiredPhrase}": ${draft2.draft.text}`)
-  assert.ok((draft2.draft.memory?.sources ?? []).includes('rules'), `Second draft memory.sources missing 'rules': ${JSON.stringify(draft2.draft.memory)}`)
+  assert.ok((draft2.draft.memory?.sources ?? []).includes('MEMORY.md'), `Second draft memory.sources missing 'MEMORY.md': ${JSON.stringify(draft2.draft.memory)}`)
   console.log(`      PASS Proof 2B: draftId=${draft2.draft.id} rev=${draft2.draft.revision} latency=${draft2.elapsedMs}ms memoryVersion=${draft2.draft.memory?.version} sources=${JSON.stringify(draft2.draft.memory?.sources)}`)
   console.log(`      Draft #2 text: ${JSON.stringify(draft2.draft.text)}`)
 

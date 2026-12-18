@@ -117,7 +117,7 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
     else if (earlier) void loadEarlier()
     else { notify('未找到原消息'); clearAnchor() }
   }, [active, anchor, page, earlier, loading])
-  const memory = () => navigate({ page: 'memory', query: { conversation: id } })
+  const memory = () => navigate({ page: 'memory' })
   const drafts = [...page?.drafts ?? []]
   for (const d of policy.replies) {
     if (d.conversation === id && d.state === 'replied_externally' && !drafts.some(item => item.id === d.id)) drafts.push(d)

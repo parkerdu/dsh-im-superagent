@@ -9,7 +9,7 @@ export type Tab = typeof TABS[number]
 export const SETTINGS_GROUPS = ['source', 'eval', 'execution', 'prompts', 'deployment'] as const
 export type SettingsGroup = typeof SETTINGS_GROUPS[number]
 export type Route = { page: 'im'; id?: undefined; query: { channel: import('./im/im-registry.ts').Channel } }
-  | { page: 'memory'; id?: undefined; query?: { conversation: string } }
+  | { page: 'memory'; id?: undefined; query?: { view?: string } }
   | { page: 'overview' | 'source'; id?: undefined; query?: undefined }
   | { page: 'trigger'; id?: undefined; query?: { filter?: ThreadFilter } }
   | { page: 'trigger'; id: string; query?: { trigger?: string } }
@@ -38,7 +38,8 @@ export function parseRoute(value: unknown): Route | undefined {
   switch (page) {
     case 'dingtalk': return HOME
     case 'im': return { page, query: { channel: query?.channel === 'feishu' ? 'feishu' : 'dingtalk' } }
-    case 'memory': case 'overview': case 'source': return { page }
+    case 'memory': return { page, ...compact({ query: compact({ view: text('view') }) }) }
+    case 'overview': case 'source': return { page }
     case 'trigger': return record ? { page, id: record, query: compact({ trigger: text('trigger') }) }
       : { page, query: compact({ filter: pick(THREAD_FILTERS, query?.filter) }) }
     case 'eval': return { page, query: compact({ filter: pick(DECISION_FILTERS, query?.filter),

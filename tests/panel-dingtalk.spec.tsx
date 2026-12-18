@@ -178,7 +178,7 @@ it('retains unsaved correction on polling, confirms closing, supports undo, and 
   expect(text()).toContain('Short revised text')
   expect(f.dws.send).not.toHaveBeenCalled()
   expect(text()).toContain('仅修正本条')
-  expect(f.service.memories.state('dingtalk:default').revision).toBe(0)
+  expect(f.service.memories.readAccount().revision).toBe(0)
 })
 
 it('sends manual text explicitly and renders unknown delivery without any retry button', async () => {

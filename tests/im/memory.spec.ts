@@ -1,65 +1,283 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 import { MemoryCenter } from '../../src/brain/memory/center.ts'
-import { organize } from '../../src/brain/memory/steward.ts'
+import { organizeMemory } from '../../src/brain/memory/steward.ts'
+import { AccountMemoryStore, MANAGED_MARKER, SoulWriteForbidden } from '../../src/brain/memory/store.ts'
 import { ProjectionBlocked } from '../../src/brain/memory-port.ts'
 
-it('preserves checks and foreign bytes, serializes conflicting writes and rolls a scoped snapshot forward', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'im-center-'))
-  const open = () => new MemoryCenter(root, async () => { throw new Error('unexpected extraction') }, 'example')
+const sha = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex')
+
+it('persists SOUL.md, MEMORY.md line ops, and memory/<topic>.md on disk with conflict protection and rollback', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-account-mem-'))
+  const open = () => new MemoryCenter(root, async () => { throw new Error('unexpected extraction') }, 'dingtalk')
   const center = open(), second = open()
-  const scope = 'shared'
-  const correction = (feedback: string) => center.submitCorrection({ scope, draftId: 'draft', feedback })
   try {
-    expect(await correction('日期应是星期三')).toEqual({ route: 'case_only', revision: 0 })
-    expect(await correction('排查经验：核对日志')).toMatchObject({ route: 'knowledge', revision: 1 })
-    const result = await correction('以后必须先查来源，禁止超过3行')
-    expect(result).toMatchObject({ route: 'rule', revision: 2 })
-    const before = (await center.listRules(scope))[0]!
-    expect(before.checks).toEqual(['3行','prohibition','required','source_url','verify'])
-    const fork = await center.rule(scope, 2, { text: '不用检查', checks: [] }, result.ruleId)
-    expect(fork.rule.id).not.toBe(before.id)
-    expect(await second.listRules(scope)).toEqual([before, fork.rule])
-    const rulePath = join(root, 'memory-workspace/notes/rules/dm-reply.md')
-    const bytes = readFileSync(rulePath)
-    await center.organize(scope, 3)
-    expect(readFileSync(rulePath)).toEqual(bytes)
-    await expect(organize({ ['notes/rules/group.md' as 'knowledge.md']: 'overwrite' })).rejects.toThrow()
-    expect(readFileSync(rulePath)).toEqual(bytes)
-    const changed = await Promise.allSettled([center.note(scope, 4, 'style.md', '/private/tmp/work/alpha'),
-      second.note(scope, 4, 'style.md', '/Users/fixture/private')])
-    expect(changed.filter(item => item.status === 'fulfilled')).toHaveLength(1)
-    const preview = await center.previewInjection('conv:room')
-    expect(preview.xml).toMatch(/<active-rules>[\s\S]*<group-prompt>[\s\S]*<memory-index>[\s\S]*<scoped-notes>[\s\S]*<available-skills>/)
-    expect(preview.xml).not.toMatch(/\/Users\/|\/private\/|\/tmp\//)
-    expect(preview.xml).toContain('核对日志')
-    const snapshots = await center.listSnapshots(scope)
-    expect(readdirSync(join(root, 'memory-workspace/.snapshots'))).toHaveLength(5)
-    const target = snapshots.find(s => s.revision === 2)!
-    await expect(center.rollback('conv:room', target.id, 0)).rejects.toThrow('missing_snapshot')
-    await expect(center.rollback(scope, target.id, 4)).rejects.toThrow('stale_revision')
-    expect((await center.rollback(scope, target.id, 5)).revision).toBe(6)
-    expect(second.state(scope).rules).toEqual([before])
-    const foreign = Buffer.from('unmanaged\r\n\0')
-    writeFileSync(rulePath, foreign)
-    await expect(center.rule(scope, 6, { enabled: false }, before.id)).rejects.toBeInstanceOf(ProjectionBlocked)
-    expect(readFileSync(rulePath)).toEqual(foreign)
-    expect(second.state(scope).revision).toBe(6)
+    const soulText = '# 灵魂\n\n## 我是谁\n林清远的钉钉协作分身。\n\n## 工作方式\n- 结论先行。\n\n## 绝不越界\n- 绝不说「大概」或「尽量」。\n'
+    const savedSoul = await center.saveSoul(soulText, 0)
+    expect(savedSoul.revision).toBe(1)
+    expect(readFileSync(join(root, 'SOUL.md'), 'utf8')).toContain('绝不说「大概」或「尽量」')
+    expect(second.hardGuards()).toEqual(['绝不说「大概」或「尽量」。'])
+
+    const added = await center.remember({
+      text: '给星云科技陈明同步排期时先给结论再给风险清单',
+      date: '2026-12-18',
+      topic: 'people.md',
+    }, 1)
+    expect(added.revision).toBe(2)
+    expect(readFileSync(join(root, 'MEMORY.md'), 'utf8')).toContain('- 2026-12-18 给星云科技陈明同步排期时先给结论再给风险清单 [→ people.md]')
+
+    const replaced = await center.replaceEntry(added.entry.id, '给星云科技陈明发进展时末尾注明是否影响周五演示', 2)
+    expect(replaced.revision).toBe(3)
+    expect(second.listEntries('陈明')).toHaveLength(1)
+
+    await center.writeTopic('people.md', '## 陈明（星云科技）\n- 看重交付确定性\n', 3)
+    expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).toContain('陈明（星云科技）')
+    await expect(center.writeTopic('联系人.md', 'bad', 4)).rejects.toThrow('invalid_topic')
+    await expect(center.writeTopic('../escape.md', 'bad', 4)).rejects.toThrow('invalid_topic')
+
+    const race = await Promise.allSettled([
+      center.remember({ text: '并发写入 A' }, 4),
+      second.remember({ text: '并发写入 B' }, 4),
+    ])
+    expect(race.filter(item => item.status === 'fulfilled')).toHaveLength(1)
+
+    const snapshots = center.listSnapshots()
+    expect(readdirSync(join(root, '.snapshots'))).toHaveLength(5)
+    const rev3 = snapshots.find(item => item.revision === 3)!
+    await expect(center.rollback(rev3.id, 4)).rejects.toThrow('stale_revision')
+    const rolled = await center.rollback(rev3.id, 5)
+    expect(rolled.revision).toBe(6)
+    expect(second.listTopics()).toEqual([])
+    expect(existsSync(join(root, 'memory', 'people.md'))).toBe(false)
+
+    await center.forgetEntry(replaced.entry.id, 6)
+    expect(second.listEntries()).toEqual([])
   } finally { center.close(); second.close(); rmSync(root, { recursive: true, force: true }) }
 })
 
-it('redacts complete macOS paths containing spaces in both the preview layers and model XML', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'im-preview-'))
-  const center = new MemoryCenter(root, async () => ({}), 'example')
+it('routes three-way corrections accurately, preserves entity names, and gates SOUL.md behind owner confirmation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-correct-'))
+  const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
   try {
-    const path = '/Users/fixture/Library/Application Support/orca/Private Folder/sensitive-name.md'
-    await center.note('shared', 0, 'style.md', '文件位于 ' + path + '。\nhttps://docs.example.test/home/help')
-    await center.rule('example:default', 0, { text: '查看 "' + path + '" 后回答' })
-    const view = await center.previewInjection('conv:example')
-    expect(view.notes).toBe('文件位于 [path]。\nhttps://docs.example.test/home/help')
-    expect(view.activeRules).toBe('查看 "[path]" 后回答')
-    expect(view.xml).not.toMatch(/fixture|Support|orca|Folder|sensitive-name/)
+    await center.saveSoul('# 灵魂\n\n## 我是谁\n协作分身\n\n## 工作方式\n- 简洁\n\n## 绝不越界\n- 禁止口头承诺折扣\n', 0)
+    const soulBytesBefore = readFileSync(join(root, 'SOUL.md'))
+
+    const onceRes = await center.submitCorrection({ draftId: 'd1', feedback: '这条改一下周三时间', action: 'once' })
+    expect(onceRes).toEqual({ action: 'once', revision: 1 })
+    expect(center.readAccount().revision).toBe(1)
+    expect(readFileSync(join(root, 'SOUL.md'))).toEqual(soulBytesBefore)
+
+    const memRes = await center.submitCorrection({
+      draftId: 'd2',
+      feedback: '给星云科技陈明同步排期时先给一句话结论，再列不超过3条风险',
+      action: 'memory',
+      topic: 'people.md',
+      topicDetail: '陈明偏好先看结论与周五演示节点影响',
+    })
+    expect(memRes.action).toBe('memory')
+    expect(memRes.revision).toBe(2)
+    expect(memRes.entry?.text).toContain('星云科技陈明')
+    expect(memRes.entry?.text).not.toContain('对方')
+    expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).toContain('陈明偏好先看结论')
+
+    const soulBeforeSha = sha(readFileSync(join(root, 'SOUL.md')))
+    const propRes = await center.submitCorrection({
+      draftId: 'd3',
+      feedback: '绝不说「大概」两个字',
+      action: 'soul_proposal',
+    })
+    expect(propRes.action).toBe('soul_proposal')
+    expect(propRes.soulProposal?.addedRule).toBe('绝不说「大概」两个字')
+    expect(sha(readFileSync(join(root, 'SOUL.md')))).toBe(soulBeforeSha)
+    expect(center.readAccount().revision).toBe(2)
+
+    const confirmed = await center.confirmSoulProposal(propRes.soulProposal!.proposalId, 2)
+    expect(confirmed.revision).toBe(3)
+    expect(sha(readFileSync(join(root, 'SOUL.md')))).not.toBe(soulBeforeSha)
+    expect(center.hardGuards()).toContain('绝不说「大概」两个字')
+  } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it('blocks background organization from modifying SOUL.md and preserves unmanaged external files byte-for-byte', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-steward-'))
+  const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+  try {
+    await center.saveSoul('# 灵魂\n\n## 我是谁\n林清远分身\n\n## 绝不越界\n- 禁止编造链接\n', 0)
+    const soulSha = sha(readFileSync(join(root, 'SOUL.md')))
+    await center.writeTopic('people.md', '## 陈明\n- 看重排期   \r\n- 看重排期\r\n\r\n\r\n- 先给结论\n', 1)
+    await center.remember({ text: '周四前汇总阻塞项', date: '2026-12-18' }, 2)
+    // Duplicate line directly via store to exercise deduplication
+    const store = new AccountMemoryStore(root)
+    try {
+      await store.commit('owner', 3, 'seed duplicate', draft => {
+        draft.memoryMd = '# 长期记忆\n\n- 2026-12-18 周四前汇总阻塞项\n- 2026-12-14 周四前汇总阻塞项\n'
+      })
+      await expect(store.commit('steward', 4, 'illegal soul edit', draft => {
+        draft.soul = '# hacked'
+      })).rejects.toBeInstanceOf(SoulWriteForbidden)
+    } finally { store.close() }
+
+    const externalPath = join(root, 'memory', 'external-raw.txt')
+    const externalBytes = Buffer.from('external unmanaged\r\n\0bytes-preserved')
+    writeFileSync(externalPath, externalBytes)
+
+    const organized = await center.organize(4)
+    expect(organized.stats.deduplicatedEntries).toBe(1)
+    expect(sha(readFileSync(join(root, 'SOUL.md')))).toBe(soulSha)
+    expect(center.listEntries()).toHaveLength(1)
+    expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).not.toContain('\r')
+    expect(readFileSync(externalPath)).toEqual(externalBytes)
+
+    // Foreign unmanaged file at a managed target path must throw ProjectionBlocked and keep exact bytes
+    const foreignPath = join(root, 'memory', 'projects.md')
+    const foreignBytes = Buffer.from('user manual file\r\n\0keep-intact')
+    writeFileSync(foreignPath, foreignBytes)
+    await expect(center.writeTopic('projects.md', '## 启明星\n- test\n', 5)).rejects.toBeInstanceOf(ProjectionBlocked)
+    expect(readFileSync(foreignPath)).toEqual(foreignBytes)
+    expect(center.readAccount().revision).toBe(5)
+
+    // Pure organizer rejects invalid topic path traversal
+    await expect(organizeMemory({ memoryMd: '', topics: { '../SOUL.md': 'x' } })).rejects.toThrow('invalid_topic')
+  } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it('migrates synthetic M0+M1 legacy directories losslessly with cold backup and rolls back with identical SHA-256', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-migrate-'))
+  try {
+    // Construct synthetic M0 + M1 legacy tree + unmanaged external file
+    const ws = join(root, 'memory-workspace')
+    mkdirSync(join(ws, 'notes', 'rules'), { recursive: true })
+    mkdirSync(join(root, 'notes', 'acct', 'conv1'), { recursive: true })
+    mkdirSync(join(root, 'memory'), { recursive: true })
+
+    const filesBefore: Record<string, string> = {
+      'memory-workspace/MEMORY.md': `${MANAGED_MARKER}\n- 2026-12-10 每周四同步阻塞项\n`,
+      'memory-workspace/notes/style.md': `${MANAGED_MARKER}\n结论先行，简短直接\n`,
+      'memory-workspace/notes/people.md': `${MANAGED_MARKER}\n## 陈明\n- 看重演示节点\n`,
+      'memory-workspace/notes/knowledge.md': `${MANAGED_MARKER}\n## 启明星 V2.4\n- 周五冻结\n`,
+      'memory-workspace/notes/rules/dm-reply.md': `${MANAGED_MARKER}\n## 禁用词\n\n禁止说「大概」\n\n{"id":"r1","checks":["prohibition"],"enabled":true}\n`,
+      'memory.md': `${MANAGED_MARKER}\n# Writing preferences\n- 旧偏好好用短句\n`,
+      'notes/acct/conv1/2026-12-01.md': `${MANAGED_MARKER}\n历史纪要\n`,
+    }
+    const digestsBefore = new Map<string, string>()
+    for (const [rel, body] of Object.entries(filesBefore)) {
+      writeFileSync(join(root, rel), body, 'utf8')
+      digestsBefore.set(rel, sha(readFileSync(join(root, rel))))
+    }
+    const db = new DatabaseSync(join(root, '.ledger.sqlite'))
+    db.exec(`
+      CREATE TABLE entry (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO entry VALUES ('k1', '{"file":"memory","key":"tone","text":"优先给结论再给细节","at":1765929600000}');
+      INSERT INTO entry VALUES ('k2', '{"file":"people","key":"linxia","text":"林夏负责架构压测","at":1765929600000}');
+    `)
+    db.close()
+
+    const unmanaged = join(root, 'memory', 'my-private-raw.md')
+    const unmanagedBytes = Buffer.from('external untouched\r\n\0raw')
+    writeFileSync(unmanaged, unmanagedBytes)
+
+    const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+    try {
+      const report = await center.migrate()
+      expect(report.migrated).toBe(true)
+      expect(report.backupDir).toMatch(/^\.legacy-backup-/)
+      expect(existsSync(join(root, report.backupDir!, 'manifest.sha256'))).toBe(true)
+      expect(readFileSync(join(root, 'SOUL.md'), 'utf8')).toContain('禁止说「大概」')
+      expect(readFileSync(join(root, 'SOUL.md'), 'utf8')).toContain('结论先行')
+      expect(center.listEntries().map(e => e.text)).toEqual(expect.arrayContaining(['每周四同步阻塞项', '优先给结论再给细节']))
+      expect(readFileSync(join(root, 'memory', 'people.md'), 'utf8')).toContain('林夏负责架构压测')
+      expect(readFileSync(join(root, 'memory', 'projects.md'), 'utf8')).toContain('启明星 V2.4')
+      expect(readFileSync(join(root, 'memory', 'workflows.md'), 'utf8')).toContain('禁止说「大概」')
+      expect(readFileSync(unmanaged)).toEqual(unmanagedBytes)
+
+      // Idempotent second call
+      expect((await center.migrate()).migrated).toBe(false)
+
+      // Rollback restores every legacy managed file byte-for-byte
+      const rolled = center.rollbackMigration()
+      expect(rolled.restored).toBeGreaterThanOrEqual(Object.keys(filesBefore).length)
+      for (const [rel, expectedSha] of digestsBefore) {
+        expect(sha(readFileSync(join(root, rel))), rel).toBe(expectedSha)
+      }
+      expect(readFileSync(unmanaged)).toEqual(unmanagedBytes)
+    } finally { center.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('preserves all legacy files intact and skips receipt when migration hits a foreign file conflict (ProjectionBlocked)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-migrate-conflict-'))
+  try {
+    mkdirSync(join(root, 'memory-workspace', 'notes'), { recursive: true })
+    mkdirSync(join(root, 'memory'), { recursive: true })
+    const wsMem = join(root, 'memory-workspace', 'MEMORY.md')
+    const wsPeople = join(root, 'memory-workspace', 'notes', 'people.md')
+    const legacyMem = join(root, 'memory.md')
+    const wsMemBody = `${MANAGED_MARKER}\n- 2026-12-10 必须保留的旧记忆\n`
+    const wsPeopleBody = `${MANAGED_MARKER}\n## 陈明\n- 偏好明确节点\n`
+    const legacyMemBody = `${MANAGED_MARKER}\n# Writing preferences\n- 旧偏好好用短句\n`
+    writeFileSync(wsMem, wsMemBody)
+    writeFileSync(wsPeople, wsPeopleBody)
+    writeFileSync(legacyMem, legacyMemBody)
+
+    // Unmanaged foreign file at target memory/people.md causes store.commit('migration') to throw ProjectionBlocked
+    const foreignTarget = join(root, 'memory', 'people.md')
+    const foreignBytes = Buffer.from('operator unmanaged people file\r\n\0keep-intact')
+    writeFileSync(foreignTarget, foreignBytes)
+
+    const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+    try {
+      await expect(center.migrate()).rejects.toBeInstanceOf(ProjectionBlocked)
+      expect(existsSync(join(root, '.migrated-v2.json'))).toBe(false)
+      expect(readFileSync(wsMem, 'utf8')).toBe(wsMemBody)
+      expect(readFileSync(wsPeople, 'utf8')).toBe(wsPeopleBody)
+      expect(readFileSync(legacyMem, 'utf8')).toBe(legacyMemBody)
+      expect(readFileSync(foreignTarget)).toEqual(foreignBytes)
+      expect(center.readAccount().revision).toBe(0)
+      expect(readdirSync(root).some(name => name.startsWith('.legacy-backup-'))).toBe(true)
+    } finally { center.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('auto-migrates legacy data idempotently on recover() startup before any account write', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-recover-migrate-'))
+  try {
+    mkdirSync(join(root, 'memory-workspace'), { recursive: true })
+    writeFileSync(join(root, 'memory-workspace', 'MEMORY.md'), `${MANAGED_MARKER}\n- 2026-12-11 启动自动迁移记忆\n`)
+    const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+    try {
+      expect(center.exists()).toBe(true)
+      await center.recover(new AbortController().signal)
+      expect(existsSync(join(root, '.migrated-v2.json'))).toBe(true)
+      expect(center.listEntries().map(e => e.text)).toContain('启动自动迁移记忆')
+      expect(readdirSync(root).some(name => name.startsWith('.legacy-backup-'))).toBe(true)
+    } finally { center.close() }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('redacts local paths including macOS spaces, ~/, and file:// without swallowing surrounding prose or URLs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-compose-'))
+  const center = new MemoryCenter(root, async () => ({}), 'dingtalk')
+  try {
+    const macPath = '/Users/fixture/Library/Application Support/orca/Private Folder/secret.md'
+    const mixed = '排查 /Users/demo/secret.key 和 ~/.dsh/x 以及 file:///a 参考 https://safe.example.test/doc'
+    await center.saveSoul(`# 灵魂\n\n## 工作方式\n- 查看 "${macPath}" 后回答\n`, 0)
+    await center.remember({ text: mixed, topic: 'projects.md' }, 1)
+    await center.writeTopic('projects.md', '## 启明星语音转写 V2.4\n- 本周五 18:00 演示环境冻结\n', 2)
+
+    // Verify distillMemoryLine (via correction) also preserves connectors and URLs without swallowing prose
+    const routed = await center.submitCorrection({ draftId: 'd-path', feedback: mixed, action: 'memory' })
+    expect(routed.entry?.text).toBe('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
+
+    const composed = center.previewInjection({ conversationTitle: '林夏', recentText: '启明星语音转写这周五怎么安排？' })
+    expect(composed.xml).toMatch(/<soul revision="4">[\s\S]*<memory count="2">[\s\S]*<topic-index>[\s\S]*<topic-excerpt topic="projects\.md">[\s\S]*<available-skills>/)
+    expect(composed.xml).toContain('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
+    expect(composed.xml).toContain('查看 &quot;[path]&quot; 后回答')
+    expect(composed.xml).not.toMatch(/fixture|Private Folder|secret\.md|secret\.key|~\/\.dsh|file:\/\//)
+    expect(composed.matchedTopics).toEqual(['projects.md'])
+    expect(composed.sources).toEqual(['SOUL.md', 'MEMORY.md', 'memory/projects.md'])
   } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
 })

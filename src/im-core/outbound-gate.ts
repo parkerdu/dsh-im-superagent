@@ -1,6 +1,6 @@
 import { setTimeout, clearTimeout } from 'node:timers'
 import type { BrainMemoryPort } from '../brain/memory-port.ts'
-import { checkRules, scopes, type ReviewScope } from './review-policy.ts'
+import { checkHardGuards, type ReviewScope } from './review-policy.ts'
 import { PanelApproval, panelDenied } from './approval.ts'
 import { ImError } from './errors.ts'
 import { normalizeOutbound } from './text.ts'
@@ -30,19 +30,18 @@ export class OutboundGate {
     this.approval = new PanelApproval(now, digest)
   }
 
-  /** Read every applicable layer through the async port, independently of the draft model. */
+  /** Read SOUL.md hard guards through the async port, independently of the draft model. */
   async review(text: string, scope: ReviewScope): Promise<GateDecision> {
     const started = performance.now()
     const denied = (issue: string) => ({ ok: false, issues: [issue] })
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const deadline = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), this.timeoutMs) })
-      const reads = scopes(this.memory, scope).map(key => this.memory.listRules(key, scope.profile))
-      const layers = await Promise.race([Promise.all(reads), deadline])
-      if (!layers) return denied('policy_timeout')
-      const ok = checkRules(layers.flat(), scope, normalizeOutbound(text))
+      const guards = await Promise.race([this.memory.listHardGuards(), deadline])
+      if (!guards) return denied('policy_timeout')
+      const ok = checkHardGuards(guards, scope, normalizeOutbound(text))
       if (performance.now() - started >= this.timeoutMs) return denied('policy_timeout')
-      return ok ? { ok, issues: [] } : denied('rule_violation')
+      return ok ? { ok, issues: [] } : denied('soul_never_violation')
     } catch { return denied('policy_unavailable') }
     finally { clearTimeout(timer) }
   }
@@ -66,8 +65,8 @@ export class OutboundGate {
         const url = match[1]!.trim()
         if (!match[0].endsWith(')') || !safeLink(url) || !allowed.has(url)) issues.push('unsafe_link')
       }
-      const rules = scopes(this.memory, scope).flatMap(key => this.memory.state(key, scope.profile).rules)
-      if (!checkRules(rules, scope, text)) issues.push('rule_violation')
+      const guards = this.memory.hardGuards()
+      if (!checkHardGuards(guards, scope, text)) issues.push('soul_never_violation')
       if (performance.now() - started >= this.timeoutMs) issues.push('policy_timeout')
     } catch { issues.push('policy_unavailable') }
     return { ok: !issues.length, issues: [...new Set(issues)] }

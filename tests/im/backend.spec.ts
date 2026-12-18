@@ -169,21 +169,49 @@ it('moves M0 IM rows once and leaves the orchestrator database independent', asy
   }
 })
 
-it('routes corrections through the canonical endpoint, redrafts immediately, and honors native replies', async () => {
-  const f = await http(async (kind, data) => kind === 'draft'
-    ? { text: (data as { correctionFeedback?: string }).correctionFeedback ?? 'Draft' } : { entries: [] })
-  f.ingest('source')
+it('routes three-way corrections over HTTP, propagates MEMORY.md across distinct conversations, and honors native replies', async () => {
+  const prompts: { id: string; injection: string }[] = []
+  const f = await http(async (kind, data) => {
+    if (kind !== 'draft') return { entries: [] }
+    const payload = data as { source: { id: string }; injection: string; correctionFeedback?: string }
+    prompts.push({ id: payload.source.id, injection: payload.injection })
+    return { text: payload.injection.includes('先给一句话结论') ? '结论：周五按期交付。\n风险：1. 压测待收口' : 'Draft' }
+  })
+  f.ingest('source-a')
   await f.service.idle()
   const { id, revision } = f.draft()
-  const res = await f.post(channel + 'drafts/' + id + '/correct', { profile, revision, correctionFeedback: '以后回复Alice时必须先查来源' })
-  expect(res.route).toBe('rule')
+  const res = await f.post(channel + 'drafts/' + id + '/correct', {
+    profile,
+    revision,
+    correctionFeedback: '给星云科技陈明同步排期时先给一句话结论，再列不超过3条风险',
+    action: 'memory',
+  })
+  expect(res.action).toBe('memory')
+  expect(res.entry.text).toContain('星云科技陈明')
   await f.service.idle()
-  expect(f.draft()).toMatchObject({ revision: 2, state: 'pending_review' })
-  const rules = await f.request('GET', 'memory/rules?scope=dingtalk:default')
-  expect(rules.rules[0].text).not.toContain('Alice')
-  f.dws.listeners.get('all-direct')!.receive({ ...event('native', { own: true, at: f.time() }), replyTo: 'source' })
-  expect(f.service.pending().count).toBe(0)
-  expect((await f.request('GET', channel + 'replies')).items[0].state).toBe('replied_externally')
+  expect(f.draft()).toMatchObject({ revision: 2, state: 'pending_review', memory: { sources: expect.arrayContaining(['MEMORY.md']) } })
+
+  // Switch to a completely different conversation B (林夏) and verify MEMORY.md takes effect immediately!
+  f.advance(100)
+  f.dws.listeners.get('all-direct')!.receive({
+    type: 'user_im_message_receive_o2o_all',
+    conversation_id: 'conv-linxia',
+    conversation_title: '林夏',
+    message_id: 'source-b',
+    sender: '林夏',
+    sender_open_dingtalk_id: 'D-linxia',
+    content: '同步一下排期',
+    timestamp: f.time(),
+  })
+  await f.service.idle()
+  const draftB = f.draft('conv-linxia')
+  expect(draftB.text).toContain('结论：周五按期交付')
+  expect(draftB.memory?.sources).toContain('MEMORY.md')
+  expect(prompts.find(p => p.id === 'source-b')?.injection).toContain('星云科技陈明')
+
+  // Native reply closes draft A without sending via DWS
+  f.dws.listeners.get('all-direct')!.receive({ ...event('native', { own: true, at: f.time() }), replyTo: 'source-a' })
+  expect((await f.request('GET', channel + 'replies')).items.find((d: { id: string }) => d.id === id)?.state).toBe('replied_externally')
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
@@ -216,25 +244,20 @@ it('keeps bot filters scoped, restores the chosen contact, and never releases a 
   expect(f.service.messages(dm.id, profile).drafts.find(d => d.replyTo === 'delayed')?.state).toBe('pending_review')
 })
 
-it('protects versioned memory routes and separates the same conversation across profiles', async () => {
+it('protects versioned account memory HTTP routes including SOUL.md, entries, topics, organize and rollback', async () => {
   const f = await http()
-  const scope = 'conv:fixture'
-  const note = (baseRevision: number, content: string, status = 200) =>
-    f.request('PUT', 'memory/notes/style.md', { scope, content, baseRevision }, status)
-  await note(0, 'Concise')
-  await note(0, 'Stale', 409)
-  await f.post('memory/organize', { scope, baseRevision: 1 })
-  const snapshots = await f.request('GET', 'memory/snapshots?scope=' + scope)
-  expect(snapshots.items.map((item: { revision: number }) => item.revision)).toEqual([2, 1])
-  const rollback = { scope, snapshotId: snapshots.items[1].id, baseRevision: 2 }
-  await f.post('memory/rollback', rollback)
-  const preview = () => f.request('GET', 'memory/preview-injection?scope=' + scope)
-  expect((await preview()).notes).toBe('Concise')
-  f.dws.current = { ...account, profile: 'other:operator' }
-  f.service.refresh()
-  await vi.waitFor(() => expect(f.service.status().account?.profile).toBe('other:operator'), { interval: 5 })
-  expect((await preview()).notes).toBe('')
-  await f.post('memory/rollback', { ...rollback, baseRevision: 0 }, 409)
+  await f.request('PUT', 'memory/soul', { raw: '# 灵魂\n\n## 我是谁\n协作分身\n', baseRevision: 0 })
+  await f.request('PUT', 'memory/soul', { raw: 'Stale', baseRevision: 0 }, 409)
+  const entry = await f.post('memory/entries', { text: '每周四汇总阻塞项', topic: 'journal.md', baseRevision: 1 })
+  await f.request('PUT', 'memory/topics/people.md', { content: '## 陈明\n- 看重确定性\n', baseRevision: 2 })
+  await f.post('memory/organize', { baseRevision: 3 })
+  const snapshots = await f.request('GET', 'memory/snapshots')
+  expect(snapshots.items.map((item: { revision: number }) => item.revision)).toEqual([4, 3, 2, 1])
+  const rev2 = snapshots.items.find((item: { revision: number }) => item.revision === 2)
+  await f.post('memory/rollback', { snapshotId: rev2.id, baseRevision: 4 })
+  expect((await f.request('GET', 'memory/topics')).items).toEqual([])
+  expect((await f.request('GET', 'memory/entries')).items).toMatchObject([{ id: entry.entry.id, text: '每周四汇总阻塞项' }])
+  await f.post('memory/rollback', { snapshotId: rev2.id, baseRevision: 0 }, 409)
 })
 
 it('permits an immediate stop and drill and requires same-origin browser headers to resume', async () => {
@@ -246,11 +269,8 @@ it('permits an immediate stop and drill and requires same-origin browser headers
   expect(await f.post('im/mode', { mode: 'normal' })).toEqual({ mode: 'normal' })
 })
 
-it('rechecks committed rules after approval, consuming only a matching grant before recording a refusal', async () => {
+it('rechecks committed SOUL.md Never guards after approval, consuming only a matching grant before recording a refusal', async () => {
   const f = await http()
-  const scope = 'conv:' + dm.id
-  const rule = await f.post('memory/rules', { scope, baseRevision: 0, text: '不得超过 3 字', enabled: false })
-  await f.post('memory/rules', { scope: 'shared', baseRevision: 0, category: 'group', text: '最多 1 字' })
   f.ingest('review')
   await f.service.idle()
   const before = f.draft()
@@ -260,42 +280,42 @@ it('rechecks committed rules after approval, consuming only a matching grant bef
   const expired = await f.post(path + '/approval', input)
   f.advance(30_001)
   const valid = await f.post(path + '/approval', input)
-  await f.request('PATCH', 'memory/rules/' + rule.rule.id, { scope, baseRevision: 1, enabled: true })
+  await f.request('PUT', 'memory/soul', { raw: '# 灵魂\n\n## 绝不越界\n- 不得超过 3 字\n', baseRevision: 0 })
   for (const auth of [expired, { grant: 'invalid' }, {}]) {
     await f.post(path + '/send', { ...input, ...auth }, 403)
     expect(f.draft()).toEqual(before)
   }
   expect(await f.post(path + '/send', { ...input, ...valid }, 409)).toMatchObject({ error: 'blocked_for_review' })
   const blocked = f.draft()
-  expect(blocked).toMatchObject({ state: 'blocked_for_review', gateIssues: ['rule_violation'] })
+  expect(blocked).toMatchObject({ state: 'blocked_for_review', gateIssues: ['soul_never_violation'] })
   await f.post(path + '/send', { ...input, ...valid }, 403)
   expect(f.draft()).toEqual(blocked)
   await f.post(path + '/approval', input, 409)
   f.advance(1)
   f.ingest('new')
   await f.service.idle()
-  expect(f.draft()).toMatchObject({ replyTo: 'new', state: 'blocked_for_review', gateIssues: ['rule_violation'] })
+  expect(f.draft()).toMatchObject({ replyTo: 'new', state: 'blocked_for_review', gateIssues: ['soul_never_violation'] })
   expect(f.dws.send).not.toHaveBeenCalled()
   expect(f.store.db.prepare('SELECT count(*) AS n FROM dt_send').get()?.n).toBe(0)
 })
 
-it('fails closed over HTTP on an overdue or rejected policy read and ignores late success', async () => {
+it('fails closed over HTTP on an overdue or rejected SOUL.md guard read and ignores late success', async () => {
   const f = await http(undefined, 40)
-  await f.post('memory/rules', { scope: 'shared', baseRevision: 0, text: '回复不超过 100 字' })
+  await f.request('PUT', 'memory/soul', { raw: '# 灵魂\n\n## 绝不越界\n- 回复不超过 100 字\n', baseRevision: 0 })
   f.ingest('slow')
   await f.service.idle()
   const { id, revision } = f.draft()
   const path = channel + 'drafts/' + id
   const input = { profile, revision }
-  const original = f.service.memories.listRules.bind(f.service.memories)
-  const read = vi.spyOn(f.service.memories, 'listRules')
+  const original = f.service.memories.listHardGuards.bind(f.service.memories)
+  const read = vi.spyOn(f.service.memories, 'listHardGuards')
   const approved = await f.post(path + '/approval', input)
   let finished = false
-  read.mockImplementationOnce(async (...args) => {
-    const rules = await original(...args)
+  read.mockImplementationOnce(async () => {
+    const guards = await original()
     await delay(180)
     finished = true
-    return rules
+    return guards
   })
   const start = performance.now()
   const response = await f.post(path + '/send', { ...input, ...approved }, 409)
@@ -305,29 +325,29 @@ it('fails closed over HTTP on an overdue or rejected policy read and ignores lat
   expect(f.draft()).toMatchObject({ state: 'blocked_for_review', gateIssues: ['policy_timeout'] })
   await vi.waitFor(() => expect(finished).toBe(true), { interval: 10 })
   const retry = await f.post(path + '/approval', input)
-  read.mockRejectedValueOnce(new Error('rule storage unavailable'))
+  read.mockRejectedValueOnce(new Error('guard storage unavailable'))
   await f.post(path + '/send', { ...input, ...retry }, 409)
   expect(f.draft()).toMatchObject({ state: 'blocked_for_review', gateIssues: ['policy_unavailable'] })
   expect(f.dws.send).not.toHaveBeenCalled()
   expect(f.store.db.prepare('SELECT count(*) AS n FROM dt_send').get()?.n).toBe(0)
 })
 
-it('revokes an automatic send while its final rule read is in flight', async () => {
+it('revokes an automatic send while its final SOUL.md guard read is in flight', async () => {
   const f = await http()
   f.ingest('prior')
   await f.service.idle()
   await f.post(release, { profile, enabled: true, confirmed: true })
   const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
   cleanup.push(() => resume.resolve())
-  const original = f.service.memories.listRules.bind(f.service.memories)
+  const original = f.service.memories.listHardGuards.bind(f.service.memories)
   let reviews = 0
-  vi.spyOn(f.service.memories, 'listRules').mockImplementation(async (scope, account) => {
-    const rules = await original(scope, account)
-    if (scope === 'shared' && ++reviews === 2) {
+  vi.spyOn(f.service.memories, 'listHardGuards').mockImplementation(async () => {
+    const guards = await original()
+    if (++reviews === 2) {
       started.resolve()
       await resume.promise
     }
-    return rules
+    return guards
   })
   f.advance(1)
   f.ingest('in-flight')

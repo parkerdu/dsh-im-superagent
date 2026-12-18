@@ -151,7 +151,7 @@ function Pages({ route, openTab, deploymentForm }: { route: Route; openTab: (tab
   const page = (() => {
     switch (route.page) {
       case 'im': return <ImWorkbench channel={route.query.channel} pending={pending} />
-      case 'memory': return <MemoryCenterPage conversation={route.query?.conversation} />
+      case 'memory': return <MemoryCenterPage initialView={route.query?.view} />
       case 'overview': return <OverviewPage />
       case 'source': return <SourceStatus />
       case 'trigger': return route.id !== undefined ? <ThreadPage key={route.id} id={route.id} target={route.query?.trigger} />

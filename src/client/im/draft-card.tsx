@@ -7,9 +7,11 @@ import { formatChatPreview } from '../text.ts'
 import { failureKey, gateReason, modalOpen, reviewable, RichText } from './shared.tsx'
 import { SkillPreview } from './skills.tsx'
 
+export type CorrectionChoice = 'once' | 'memory' | 'soul_proposal'
 export type DraftEntry = {
   mode: 'edit' | 'correct' | 'clue' | 'saved'
   revision: number; original: string; initial: string; value: string
+  action?: CorrectionChoice
   saved?: { text: string; version: number }
 }
 
@@ -19,7 +21,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; historyIncomplete: boolean
   jump: () => void; highlighted: boolean; showMemory: () => void; dismiss: (value: { revision: number; expiresAt: number }) => void
 }) {
-  const { t, call, im } = usePanel()
+  const { t, call, im, notify } = usePanel()
   const entryId = useId()
   const [confirm, setConfirm] = useState<'stale' | 'close' | 'discard'>()
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
@@ -33,6 +35,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const payload = { profile, revision: entry?.revision ?? draft.revision }
 
   const [route, setRoute] = useState<string>()
+  const [proposal, setProposal] = useState<{ proposalId: string; addedRule: string; after: string }>()
   const [preview, setPreview] = useState(false)
   const saved = entry?.saved
   const version = saved?.version ?? draft.revision
@@ -42,7 +45,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const start = (mode: 'edit' | 'correct' | 'clue') => {
     if (changedRevision) return
     const initial = mode === 'edit' ? text : ''
-    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, saved })
+    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, action: 'once', saved })
     setError(undefined)
   }
   const working = async (action: () => Promise<void>) => {
@@ -81,10 +84,29 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
         await im('POST im/:channel/drafts/:id/clue', { id: draft.id, body: { ...payload, ownerClue: entry.value } })
         setRoute('已补充本次拟稿线索')
       } else {
-        const result = await im('POST im/:channel/drafts/:id/correct', { id: draft.id, body: { ...payload, correctionFeedback: entry.value } })
-        setRoute(({ case_only: '仅修正本条', rule: '已写入工作规矩', knowledge: '已写入背景记忆' })[result.route])
+        const action = entry.action ?? 'once'
+        const result = await im('POST im/:channel/drafts/:id/correct', {
+          id: draft.id,
+          body: { ...payload, correctionFeedback: entry.value, action },
+        })
+        if (result.action === 'soul_proposal' && result.soulProposal) {
+          setProposal(result.soulProposal)
+          setRoute('已生成灵魂更新提议，确认后生效')
+        } else {
+          setProposal(undefined)
+          setRoute(({ once: '仅修正本条', memory: '已记入长期记忆 (MEMORY.md)', soul_proposal: '已生成灵魂更新提议' })[result.action])
+        }
       }
       setEntry(undefined)
+    })
+  }
+  const confirmSoul = () => {
+    if (!proposal || busy) return
+    void working(async () => {
+      await im('POST memory/soul/confirm', { body: { proposalId: proposal.proposalId } })
+      setProposal(undefined)
+      setRoute('已更新灵魂 (SOUL.md)')
+      notify('已更新灵魂 (SOUL.md)')
     })
   }
   const dirty = !!entry && entry.value !== entry.initial
@@ -115,7 +137,16 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
         {t(`ding.state.${visible}`)}</span><span className="im-badge muted">{saved ? '面板暂存 ' : ''}v{version}</span>
     </header>
     <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + formatChatPreview(t, source.text) : t('ding.reference')}</button>
-    {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>记忆中心</button></div>}
+    {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>查看记忆</button></div>}
+    {proposal && <div className="dt-soul-proposal" data-testid="draft-soul-proposal">
+      <strong>提议更新灵魂 (SOUL.md)</strong>
+      <span>将新增：+ {proposal.addedRule}</span>
+      <pre>{proposal.after}</pre>
+      <div className="dt-draft-actions">
+        <Button variant="primary" size="sm" disabled={busy} onClick={confirmSoul}>确认写入灵魂 (SOUL.md)</Button>
+        <Button size="sm" disabled={busy} onClick={() => setProposal(undefined)}>暂不修改</Button>
+      </div>
+    </div>}
     {entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
     {visible === 'blocked_for_review' && <div className="dt-gate-box" role="alert">
       <strong>拦截原因</strong>{draft.gateIssues?.map(issue => <span key={issue} title={issue}>{gateReason(issue)}</span>)}</div>}
@@ -139,6 +170,16 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
     {visible === 'ask_owner' && !editing && <Button size="sm" disabled={busy || changedRevision} onClick={() => start('clue')}>补充线索</Button>}
     {editing ? <div className="ding-entry dt-inline-box">
       <label htmlFor={entryId}>{entry.mode === 'clue' ? '补充关键事实' : t(entry.mode === 'edit' ? 'ding.editText' : 'ding.feedback')}</label>
+      {entry.mode === 'correct' && <div className="dt-correct-modes" role="radiogroup" aria-label="矫正生效方式">
+        {([
+          ['once', '仅改这一次'],
+          ['memory', '记入长期记忆 (MEMORY.md)'],
+          ['soul_proposal', '提议更新灵魂 (SOUL.md)'],
+        ] as const).map(([value, label]) => <button key={value} type="button" role="radio"
+          aria-checked={(entry.action ?? 'once') === value}
+          className={'dt-mode-pill' + ((entry.action ?? 'once') === value ? ' active' : '')}
+          disabled={busy} onClick={() => setEntry({ ...entry, action: value })}>{label}</button>)}
+      </div>}
       <textarea id={entryId} className="dt-textarea" autoFocus rows={3} value={entry.value} disabled={busy} maxLength={entry.mode === 'edit' ? 24000 : 4000}
         onChange={event => setEntry({ ...entry, value: event.target.value })} />
       <div className="ding-draft-actions dt-draft-actions">

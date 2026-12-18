@@ -143,11 +143,15 @@ export type Actor = TriggerRow['actor']
 /** M1 routes use the same origin, error handling and proof as explicit sends. */
 export function imCaller(messages: () => ApiMessages) {
   return <K extends keyof ImResponses>(route: K, request: {
-    id?: string; query?: { scope: string; kind?: 'dm' | 'group' }; body?: object
+    id?: string; topic?: string; query?: Record<string, string | undefined>; body?: object
   } = {}): Promise<ImResponses[K]> => {
     const [method, pattern] = route.split(' ') as [string, string]
-    const path = pattern.replace(':channel', 'dingtalk').replace(':id', () => encodeURIComponent(request.id ?? ''))
-    const query = request.query ? '?' + new URLSearchParams(request.query) : ''
+    const path = pattern
+      .replace(':channel', 'dingtalk')
+      .replace(':id', () => encodeURIComponent(request.id ?? ''))
+      .replace(':topic', () => encodeURIComponent(request.topic ?? ''))
+    const entries = Object.entries(request.query ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== '')
+    const query = entries.length ? '?' + new URLSearchParams(entries) : ''
     return api(messages(), path + query, method, request.body)
   }
 }

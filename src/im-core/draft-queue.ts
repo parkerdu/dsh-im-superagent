@@ -136,7 +136,8 @@ export class DraftQueue {
       try {
         const scope = { account: row.profile, conversation: draft.conversation, participants: participant }
 
-        const result = await this.brain.submitInbound({ id: draft.id, scope, source, context, kind: this.store.conversation(row.profile, draft.conversation).kind,
+        const conversation = this.store.conversation(row.profile, draft.conversation)
+        const result = await this.brain.submitInbound({ id: draft.id, scope, conversationTitle: conversation.title, source, context, kind: conversation.kind,
           ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}) }, this.store.lifetime.signal)
         if (this.store.lifetime.signal.aborted) return
         const review = result.kind === 'reply' ? await this.review.reviewDraft(row.profile, draft, result.text) : undefined

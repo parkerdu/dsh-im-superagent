@@ -366,8 +366,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts` | Channel and memory routes, native picker and isolated model requests |
 | `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts` | Bounded draft agent and high-level result and memory contracts |
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
-| `src/brain/memory/ledger.ts`, `center.ts`, `snapshots.ts` | Durable workspace projections, scoped changes and rollback |
-| `src/brain/memory/rules-store.ts`, `correction-router.ts`, `steward.ts`, `injector.ts` | Rule checks, corrections, note maintenance and read-only context |
+| `src/brain/memory/ledger.ts`, `store.ts`, `center.ts` | M0 compatibility ledger, single-account durable store and memory facade |
+| `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Owner-only `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
+| `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Three-way corrections, redacted prompt composition, background organizer and lossless migration |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
 | `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
 | `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
@@ -412,7 +413,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/im/workbench.css`, `adaptive.css`, `polish.css` | Scoped IM and memory styles, native DingTalk polish, theme and responsive layout |
 | `src/client/channels/dingtalk/chat.tsx`, `chat-actions.tsx` | Timeline, history paging, release confirmation and emergency stop |
 | `src/client/channels/dingtalk/policy.ts`, `settings.tsx` | Channel settings, collaboration mode, filtering and persona |
-| `src/client/memory/center.tsx`, `activity.tsx` | Scoped rules, notes, injection preview, snapshots, job status and retries |
+| `src/client/memory/center.tsx`, `views.tsx`, `modals.tsx`, `memory.css` | Mac-native account memory workspace (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, history) |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |

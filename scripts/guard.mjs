@@ -159,6 +159,9 @@ function inspect(file, source, isTest) {
     /notes(?:[\\/]+|['"`]\s*,\s*['"`])rules\b/.test(source) &&
     /\b(?:write\w*|append\w*|rename\w*|unlink\w*|rm(?:Sync)?|mkdir\w*|copyFile\w*|createWriteStream|open(?:Sync)?)\s*\(/i.test(source))
     fail(file, 'Steward must not write notes/rules')
+  if (/^src\/brain\/memory\/steward\.[cm]?[jt]sx?$/.test(file) &&
+    /(?:SOUL\.md|soul-store|SoulStore)/i.test(source))
+    fail(file, 'Steward must not access SOUL.md')
 }
 
 const code = /\.[cm]?[jt]sx?$/

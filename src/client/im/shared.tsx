@@ -11,7 +11,7 @@ export const time = (at: number, t: T, date = false) => new Date(at).toLocaleStr
 export const countText = (count: number) => count > 99 ? '99+' : count
 export const reviewable = (draft: Draft) => ['pending_review', 'stale_pending', 'send_failed', 'blocked_for_review', 'ask_owner'].includes(draft.state)
 const gateReasons: Record<string, string> = {
-  rule_violation: '不符合当前工作规矩', policy_timeout: '审稿超时', policy_unavailable: '审稿服务不可用',
+  soul_never_violation: '触及灵魂红线', rule_violation: '触及灵魂红线', policy_timeout: '审稿超时', policy_unavailable: '审稿服务不可用',
   invalid_anchor: '无法核对原消息', invalid_text: '正文为空、过长或含非法字符', inline_image: '不支持内联图片',
   unsafe_link: '链接格式不安全', unverified_url: '原消息和上下文中没有可核验的链接来源',
 }

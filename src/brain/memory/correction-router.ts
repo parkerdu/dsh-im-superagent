@@ -1,20 +1,76 @@
-import type { RuleInput } from './rules-store.ts'
+import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './memory-ops.ts'
+import { redactPaths } from './prompt-composer.ts'
+import type { SoulProposal, SoulStore } from './soul-store.ts'
+import type { AccountMemoryStore } from './store.ts'
+import { normalizeTopicFile } from './topic-store.ts'
+
+export type CorrectionAction = 'once' | 'memory' | 'soul_proposal'
+
 export interface CorrectionRequest {
-  scope: string; draftId: string; feedback: string; baseRevision?: number
-  category?: RuleInput['category']; privateNames?: string[]
-}
-export type CorrectionRoute = 'case_only' | 'rule' | 'knowledge'
-export function classify(feedback: string): CorrectionRoute {
-  if (/以后|必须|每次|不要说|统一|一律|规矩|先查|今后|禁止|always|never|every time/i.test(feedback)) return 'rule'
-  if (/排查|阈值|日志|经验|灰度|限流|流程|知识|背景|troubleshoot/i.test(feedback)) return 'knowledge'
-  return 'case_only'
+  draftId: string
+  feedback: string
+  action?: CorrectionAction
+  topic?: string
+  topicDetail?: string
+  baseRevision?: number
 }
 
-export function abstract(req: CorrectionRequest) {
-  let text = req.feedback
-  for (const name of req.privateNames ?? []) if (name) text = text.replaceAll(name, '对方')
-  return text.replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+|@[\w\p{Script=Han}]+|\+?\d[\d -]{5,}\d/gu, '[已隐去]')
-    .replace(/(?:回复|联系|告诉|通知|发给|询问|致电|称呼|给)([\p{Script=Han}]{2,4}|[A-Za-z]+)(?=时|的|，|。|\s|$)/gu,
-      (phrase, name: string) => phrase.replace(name, '对方'))
-    .replace(/(?:[A-Za-z0-9_-]{16,}|[\p{Script=Han}][总董经理]{1,2}(?=[，。\s]))/gu, '[已隐去]')
+export interface CorrectionResult {
+  action: CorrectionAction
+  revision: number
+  entry?: MemoryEntry
+  soulProposal?: SoulProposal
+}
+
+/**
+ * Distill operator correction into a concise, high-signal single line.
+ * Preserves full business entity, person, and project names; only strips control noise and local paths.
+ */
+export function distillMemoryLine(feedback: string): string {
+  return redactPaths(feedback.replace(/\r?\n+/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Explicit three-way correction router: once (no write), memory (MEMORY.md + optional topic), or soul_proposal (diff). */
+export class CorrectionRouter {
+  constructor(
+    private readonly store: AccountMemoryStore,
+    private readonly soul: SoulStore,
+    private readonly now = Date.now,
+  ) {}
+
+  async route(req: CorrectionRequest): Promise<CorrectionResult> {
+    const action: CorrectionAction = req.action ?? 'once'
+    const clean = distillMemoryLine(req.feedback)
+    const current = this.store.readAccount()
+
+    if (action === 'once') {
+      return { action: 'once', revision: current.revision }
+    }
+
+    if (action === 'soul_proposal') {
+      const soulProposal = this.soul.proposeDiff(clean, `来自拟稿矫正 (${req.draftId || 'manual'})`)
+      return { action: 'soul_proposal', revision: current.revision, soulProposal }
+    }
+
+    const date = todayIso(this.now())
+    const topic = req.topic?.trim() ? normalizeTopicFile(req.topic) : undefined
+    const detail = req.topicDetail?.trim()
+    let created!: MemoryEntry
+    const { revision } = await this.store.commit('owner', req.baseRevision, '通过矫正记入长期记忆', draft => {
+      const existing = parseMemoryMd(draft.memoryMd)
+      const deduped = existing.filter(item => item.text.trim() !== clean)
+      const next = [{ date, text: clean, ...(topic ? { topic } : {}), source: 'correction' as const }, ...deduped]
+      draft.memoryMd = formatMemoryMd(next)
+      created = parseMemoryMd(draft.memoryMd)[0]!
+      created.source = 'correction'
+      if (topic && detail) {
+        const prev = (draft.topics[topic] ?? '').trimEnd()
+        const line = detail.startsWith('-') || detail.startsWith('#') ? detail : `- ${date} ${detail}`
+        draft.topics[topic] = prev ? `${prev}\n${line}\n` : `${line}\n`
+      }
+    })
+    return { action: 'memory', revision, entry: created }
+  }
 }

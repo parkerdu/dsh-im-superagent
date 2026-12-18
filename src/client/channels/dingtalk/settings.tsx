@@ -7,8 +7,6 @@ import { Skills } from '../../im/skills.tsx'
 import { usePanel } from '../../provider.tsx'
 import type { Policy } from './policy.ts'
 
-const scope = 'dingtalk:default'
-
 type SectionKey = 'general' | 'safety' | 'skills' | 'memory'
 const SECTIONS: readonly { key: SectionKey; label: string; icon: GlyphName }[] = [
   { key: 'general', label: '常规与协作', icon: 'gear' },
@@ -90,32 +88,26 @@ function SafetyPane({ policy, items }: { policy: Policy; items: Conversation[] }
   </div>
 }
 
-function MemoryPane({ onOpenMemory }: { onOpenMemory: () => void }) {
+function MemoryPane({ onOpenSoul, onOpenMemory }: { onOpenSoul: () => void; onOpenMemory: () => void }) {
   const { im } = usePanel()
-  const summary = usePoll(async () => {
-    const [rules, notes] = await Promise.all([
-      im('GET memory/rules', { query: { scope } }),
-      im('GET memory/notes', { query: { scope } }),
-    ])
-    return {
-      enabledRules: rules.rules.filter(r => r.enabled).length,
-      totalRules: rules.rules.length,
-      filledNotes: Object.values(notes.notes).filter(v => v.trim().length > 0).length,
-      revision: notes.revision,
-    }
-  }, [im])
+  const summary = usePoll(() => im('GET memory/account'), [im])
+  const data = summary.data
   return <div className="dt-mac-stack">
-    <p className="dt-mac-subhead">统一记忆与人设治理</p>
+    <p className="dt-mac-subhead">灵魂与长期记忆</p>
     <p className="dt-mac-hint">
-      工作规矩、称呼规范、群聊约束与背景记忆均在顶层「记忆」中心统一维护并支持版本快照回滚，拟稿与外发审稿将实时引用。
+      助手的灵魂（SOUL.md）、长期记忆（MEMORY.md）与详细笔记均在顶层「记忆」统一管理，全钉钉账号实时生效。
     </p>
-    {summary.data && <div className="dt-mac-metrics">
-      <div className="dt-mac-metric"><span>生效规矩</span><strong>{summary.data.enabledRules} / {summary.data.totalRules}</strong></div>
-      <div className="dt-mac-metric"><span>人设笔记</span><strong>{summary.data.filledNotes} 份</strong></div>
-      <div className="dt-mac-metric"><span>当前版本</span><strong>v{summary.data.revision}</strong></div>
+    {data && <div className="dt-mac-metrics">
+      <div className="dt-mac-metric"><span>长期记忆</span><strong>{data.entries.length} 条</strong></div>
+      <div className="dt-mac-metric"><span>详细笔记</span><strong>{data.topics.length} 份</strong></div>
+      <div className="dt-mac-metric">
+        <span>{data.proposals.length > 0 ? '待确认灵魂提议' : '当前版本'}</span>
+        <strong>{data.proposals.length > 0 ? `${data.proposals.length} 条` : `v${data.revision}`}</strong>
+      </div>
     </div>}
     <div className="dt-mac-btn-row">
-      <button type="button" className="dt-mac-btn" onClick={onOpenMemory}>前往记忆中心 →</button>
+      <button type="button" className="dt-mac-btn" onClick={onOpenSoul}>前往记忆 → 灵魂</button>
+      <button type="button" className="dt-mac-btn" onClick={onOpenMemory}>前往长期记忆 →</button>
     </div>
   </div>
 }
@@ -141,6 +133,7 @@ export function WorkbenchSettingsDrawer({ close, policy, items }: {
     return () => document.removeEventListener('keydown', onKey, true)
   }, [close])
 
+  const openSoul = () => { close(); navigate({ page: 'memory', query: { view: 'soul' } }) }
   const openMemory = () => { close(); navigate({ page: 'memory' }) }
 
   return <div className="dt-mac-backdrop" onClick={close}>
@@ -179,7 +172,7 @@ export function WorkbenchSettingsDrawer({ close, policy, items }: {
           {section === 'general' && <GeneralPane policy={policy} />}
           {section === 'safety' && <SafetyPane policy={policy} items={items} />}
           {section === 'skills' && <Skills />}
-          {section === 'memory' && <MemoryPane onOpenMemory={openMemory} />}
+          {section === 'memory' && <MemoryPane onOpenSoul={openSoul} onOpenMemory={openMemory} />}
         </div>
       </section>
     </div>
