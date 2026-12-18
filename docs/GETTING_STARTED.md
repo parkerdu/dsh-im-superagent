@@ -1,302 +1,222 @@
 # IM Superagent 完整入门安装与使用教程
 
-**IM Superagent（`dsh-im-superagent`）是一个全新的 Agent 钉钉工作台**——区别于市面上不可控、不可审计的黑盒“数字员工”，它让你像老板一样，清清楚楚地看着你的 AI 为你工作：**看得见**（拟稿依据、规矩与技能全透明）、**审得了**（待审核签字、409 安全门禁硬拦截、演练与红色急停）、**驯得动**（一句矫正三分流沉淀规矩、人设指令与本地 `SKILL.md` 扩展），并通过 **RSI（Recursive Self-Improvement）自进化**闭环让它越来越懂你。
+**IM Superagent（插件包名：`dsh-superagent`）是一个老板视角的 Agent 钉钉工作台**——告别不可控、不可审计的黑盒数字员工，让你在 1:1 Mac 原生钉钉体验里清清楚楚地看着 AI 为你工作：**看得见**（原生 Worker 工具调用轨迹全透明）、**审得住**（Worker 禁直连外发 + 409 安全门禁硬拦截）、**训得会**（一句矫正落盘单轨 `MEMORY.md`）、**越用越像你**（跨会话全局生效 + 本地 `SKILL.md` 渐进式披露）。
 
-本指南面向零基础用户，带你从零完成环境准备、构建安装、首次启动 `127.0.0.1:58199` 专用工作台，到熟练掌握 Agent 钉钉工作台、安全门禁、统一记忆中心与本地 `SKILL.md` 技能配置。
+本教程面向首次安装与使用的终端用户，带你从环境准备、DSH `0.3.0-rc.4` 插件安装、DeepSeek 官方账号登录与钉钉接入，到熟练掌握全部日常功能与排错。
 
-> **安全边界提示**：IM Superagent 严格坚持「**默认拒绝外发、所有真实发送必须可控可审计**」。在完成本机解锁并明确确认目标前，系统不会静默向外发送任何消息。
+> **安全边界提示**：IM Superagent 默认拒绝任何静默外发。Worker 只能生成拟稿并回传审核队列，真实发送必须由你在本机同源面板中确认。
 >
-> 🎬 **快速预览**：**[▶ 观看完整有声高清演示视频（103s · 8.1 MB · 100% 脱敏）](assets/im-superagent-demo.mp4)**（13 拍覆盖多源头工作台、三分流矫正与 RSI 自进化、409 安全门禁、统一记忆中心与本地 `SKILL.md` 渐进式披露）。
+> **视频速览**：[![IM Superagent 有声演示封面](assets/im-superagent-demo-poster.png)](assets/im-superagent-demo.mp4)
+> **[▶ 观看完整 106 秒高清有声演示视频（8.5 MB · 100% 脱敏）](assets/im-superagent-demo.mp4)**
 
 ---
 
-## 1. 产品简介与能力矩阵
+## 1. 核心能力总览
 
-`dsh-im-superagent` 以单个 DeepSeek Harness（DSH）插件包（包名与面板 ID 保持为 `dsh-superagent`）交付，将**个人 IM 协同工作台**与 **Superagent 原生工单编排底座**融为一体：
-
-| 能力模块 | 核心功能 | 安全与设计特性 |
+| 能力模块 | 你能获得什么 | 安全与体验亮点 |
 | --- | --- | --- |
-| **多源头 IM 工作台** | 首页即 **IM → 钉钉** 1:1 桌面布局；左侧 IM 源头轨支持多渠道扩展（当前激活钉钉，飞书个人 IM 诚实标注为 `规划中`） | 支持 4 条分割线自由拖拽调整与双击复位；浏览历史仅入展示缓存，不篡改未读与业务归档 |
-| **智能拟稿与三分流矫正** | 消息流内就地生成 Superagent 拟稿卡片，标注参考记忆版本与按需调用的技能微标；支持**编辑**、**矫正**与**补充线索** | 矫正反馈自动分流为「仅修正本条」「沉淀为长期工作规矩」或「写入背景记忆」 |
-| **多层外发安全防线** | 人工审批密钥解锁、**409 安全门禁拦截**、**安全演练模式（`drill`）**、单会话**一键放行**、顶部红色**急停（E-Stop）**与**回复目录**审计 | 大脑无外发凭据；发信需同源 Cookie + `X-IM-Panel-Proof` + 30 秒一次性授权 `grant`；未核验外链与违规内容自动 409 拦截 |
-| **顶层统一「记忆」中心** | 统一管理跨渠道（`shared`）、账号（`dingtalk:default`）与会话（`conv:<id>`）三级作用域的**工作规矩**、**背景记忆**与**版本快照** | **规矩与笔记硬隔离**：Steward 仅整理背景笔记与索引，严禁修改规矩目录；支持快照一键回滚与脱敏注入预览 |
-| **人设与本地 `SKILL.md`** | 在工作台设置抽屉配置账号人设提示词，并从本地引用标准 `SKILL.md` 技能文件 | **渐进式披露**：拟稿上下文仅注入 `<available-skills>` 名称与简介元数据，绝不内联正文；Worker 通过原生 skill 按需加载 |
-| **原生 6 页签编排底座** | 无缝衔接顶栏 **概览 / 来源 / 触发 / 评估 / 执行 / 设置** 原生 Superagent 控制台 | 兼顾个人 IM 协同与 GitHub / 飞书机器人事件源的自动化工单治理 |
+| **1:1 Mac 原生钉钉工作台** | 真实风格联系人头像、4 宫格群聊拼图、日程/文档/通知富消息卡片与 4 条可拖拽分割线 | 彻底告别冗余的「发送审核密钥」弹窗；浏览历史仅入展示缓存，不篡改未读与归档 |
+| **原生 SuperAgent 派单** | 收到私聊或群聊 `@我` 时自动调度原生 Worker 查实时信息（联网检索、读写工作区、按需调用技能） | 点击 **「查看运行轨迹」** 直达左侧 **「钉钉工作台」** 原生 Worker 会话，严禁 Worker 直连钉钉外发 |
+| **审后外发与多层门禁** | 每条草稿先审后发，支持确认发送、就地编辑、一句矫正、安全演练、单会话一键放行与红色急停 | 本机同源 30 秒一次性授权；草稿若触碰 `SOUL.md` 绝不越界红线，**409 安全门禁** 立即硬拦截 |
+| **Orca 同构单轨记忆** | 全钉钉账号统一管理 **灵魂（`SOUL.md`）**、**长期记忆（`MEMORY.md`）** 与 **详细笔记（`memory/<topic>.md`）** | 仅主人可编辑 `SOUL.md`；在会话 A 矫正记入 `MEMORY.md`，切到会话 B 立即全局生效，支持快照一键回滚 |
+| **精简 4 页签设置与本地技能** | `常规与协作 / 安全与门禁 / 本地技能 / 灵魂与记忆` 四页签 Mac 弹窗，从 Finder 一键引用本地 `SKILL.md` | 渐进式披露：上下文仅注入技能名称与简介元数据，Worker 按需只读加载正文，原文件完全留在本地 |
 
 ---
 
-## 2. 环境准备与依赖安装
+## 2. 环境准备与快速安装
 
-### 2.1 系统与运行环境要求
+### 2.1 运行环境要求
 
-请对照 `package.json` 确认本机满足以下版本要求（当前专用宿主面向 macOS）：
-
-- **操作系统**：macOS（内置 `python3`、`lsof`、`osascript`）
+- **操作系统**：macOS（支持原生 Finder 技能选择器）
 - **Node.js**：`^22.19.0 || >=24.0.0`
-- **pnpm**：`11.7.0`（可通过 `corepack enable && corepack prepare pnpm@11.7.0 --activate` 安装）
-- **Git**：支持 `git worktree`（建议 2.32+）
-- **DeepSeek Harness（DSH）**：专用宿主版本固定为 `@deepseek-ai/dsh@0.3.0-rc.4`（首次配置脚本与 `upgrade-host` 会自动安装/原子升级到隔离的 `runtime/runtime-host`，不会污染全局环境）
-- **钉钉 CLI（`dws`）**：仅运行真实钉钉宿主时需要；如果只做离线开发、单元测试或合成 E2E 验收，则无需 `dws` 账号。
+- **pnpm**：`11.7.0`（可通过 `corepack enable && corepack prepare pnpm@11.7.0 --activate` 启用）
+- **DSH**：`@deepseek-ai/dsh@0.3.0-rc.4`
+- **钉钉 CLI（`dws`）**：用于本机钉钉消息实时收发与历史读取
 
-### 2.2 检查基础环境
+先在终端检查基础环境与钉钉登录状态：
 
 ```sh
 node -v
 pnpm -v
-git --version
-python3 --version
-```
-
-### 2.3 验证钉钉 CLI（`dws`）登录状态
-
-在启用真实本机宿主前，请确认 `dws` 已安装并在 `PATH` 中，且已完成本机账号登录：
-
-```sh
-which dws
-dws auth status --readonly
+which dws && dws auth status --readonly
 dws profile list
 ```
 
-确认输出显示已登录且目标 profile 处于激活状态后，即可进入构建与首次启动流程。
+如果 `dws` 尚未登录，请先在本机终端执行 `dws auth login` 完成授权。
 
-> 如果你暂时没有配置 `dws`，也可以直接先运行离线验收链路体验与验证全部核心逻辑：
-> ```sh
-> pnpm install --frozen-lockfile
-> pnpm verify
-> pnpm smoke:pack
-> pnpm e2e
-> ```
+### 2.2 一句话让 Coding Agent 自动陪你装好（推荐）
 
----
+直接对你的 Coding Agent 说：
 
-## 3. 克隆构建与首次启动 `58199` 工作台
+> 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
 
-### 3.1 克隆仓库并完成安装构建
+Agent 会逐题确认你的偏好并给出完整计划，待你确认后自动完成依赖构建、独立 Profile 初始化与配置写入（详见 [SETUP.md](../SETUP.md)）。
 
-```sh
-git clone <仓库地址> dsh-im-superagent
-cd dsh-im-superagent
-pnpm install --frozen-lockfile
-pnpm build
-```
+### 2.3 手动安装与首次启动
 
-先核对当前工作树与默认端口配置（仅主工作树的 `main` 分支会绑定常驻端口 `58199`）：
+1. **安装 DSH `0.3.0-rc.4` 并构建插件**：
 
-```sh
-scripts/dsh-im-superagent env
-```
+   ```sh
+   npm install -g @deepseek-ai/dsh@0.3.0-rc.4
+   git clone <仓库地址> dsh-im-superagent
+   cd dsh-im-superagent
+   pnpm install --frozen-lockfile
+   pnpm build
+   ```
 
-主工作树 `main` 分支应返回类似如下 JSON：
+2. **创建独立的 DSH Web Profile 并挂载本插件**（仅首次安装执行；已有 Profile 请勿重复执行 `--from-default-profile`）：
 
-```json
-{
-  "branch": "main",
-  "isMainWorktree": true,
-  "port": 58199,
-  "dataDir": "~/.dsh/data/dsh-im-superagent"
-}
-```
+   ```sh
+   dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
+   dsh plugin --profile im-superagent add "link:$PWD"
+   mkdir -p ~/.dsh/data/im-superagent/{state,memory}
+   ```
 
-### 3.2 首次初始化专用 Profile（仅全新部署执行一次）
+3. **配置 `~/.dsh/profiles/im-superagent/cordis.patch.yml`**（将其中的 `<HOME>` 与 `<DWS_PATH>` 替换为你的实际路径，例如通过 `which dws` 获取，端口可设为任意空闲本地回环端口如 `58210`）：
 
-如果你此前已经初始化过 `~/.dsh/data/dsh-im-superagent`，请**跳过本步**直接沿用已有 profile、审批密钥与工作树链接。
+   ```yaml
+   - id: webserver
+     config:
+       host: 127.0.0.1
+       port: 58210
+   - id: dsh-superagent-github
+     disabled: true
+   - id: dsh-superagent-feishu
+     disabled: true
+   - id: dsh-superagent
+     config:
+       stateDir: <HOME>/.dsh/data/im-superagent/state
+       memoryDir: <HOME>/.dsh/data/im-superagent/memory
+       dingtalkEnabled: true
+       dingtalkModelJobs: true
+       dingtalkCli: <DWS_PATH>
+   ```
 
-全新环境请按 [本机运行规范](LOCAL_HOST.md#首次配置) 在主工作树根目录执行首次初始化（会自动安装专用 `@deepseek-ai/dsh@0.3.0-rc.4`、创建 `im-superagent` profile、生成 `0600` 权限的 32 字节审批密钥 `approval-secret` 并仅将 SHA-256 摘要写入配置、默认启用 DeepSeek 官方登录与 `dingtalkModelJobs: true` 并关闭 GitHub/飞书事件源）。
+4. **启动工作台并登录 DeepSeek 官方账号**：
 
-### 3.3 启动、健康检查与打开面板
+   ```sh
+   dsh --profile im-superagent
+   ```
 
-```sh
-# 1. 启动常驻专用宿主（监听 127.0.0.1:58199）
-scripts/dsh-im-superagent start
+   在浏览器打开终端输出的本地访问地址后：
+   - 点击首页登录入口，使用你的 **DeepSeek 官方账号** 登录（或在模型设置中添加 API Key）；
+   - 点击左侧栏 **Superagent** 图标，首屏即为 **IM → 钉钉工作台**。
 
-# 2. 检查进程 PID、回环监听、浏览器引导套接字与钉钉连接状态
-scripts/dsh-im-superagent status
+### 2.4 本地数据目录说明
 
-# 3. 通过本机安全引导打开浏览器并完成 DSH 会话认证
-scripts/dsh-im-superagent open
-```
+所有运行状态与记忆均保存在你本机私有目录中，升级或备份时建议成对保留：
 
-打开浏览器后，页面会停留在 `http://127.0.0.1:58199/`：
-
-1. 在 DSH 宿主**左侧栏**找到并点击 **Superagent** 图标；
-2. 面板默认首页即为 **IM → 钉钉** 工作台。
-
-### 3.4 为什么必须通过 `scripts/dsh-im-superagent open` 访问？
-
-- **防止本机未授权访问**：DSH Web 宿主在 `127.0.0.1:58199` 默认开启会话鉴权。新浏览器直接手输 URL 访问会触发 `401 Unauthorized`；
-- **私有引导通道**：`scripts/dsh-im-superagent open` 通过权限为 `0600` 的本机 Unix 域套接字向宿主换取一次性登录引导链接并拉起系统浏览器，认证完成后自动回到固定同源地址 `http://127.0.0.1:58199/`；
-- **无独立网页路径**：Superagent 是挂载在 DSH 主容器内的侧栏插件面板，没有单独的二级路由，所有操作均需在同一个 `127.0.0.1:58199` origin 下完成（确保 `HttpOnly` Cookie 与 `X-IM-Panel-Proof` 同源校验生效）。
-
-### 3.5 持久化数据目录与权限说明
-
-所有真实运行态数据都集中在 `~/.dsh/data/dsh-im-superagent/`，且严格校验权限（拒绝软链接重定向）：
-
-| 目录 / 文件 | 权限 | 用途说明 |
-| --- | --- | --- |
-| `~/.dsh/data/dsh-im-superagent/state/` | 私有目录 | 存放 `orchestrator.sqlite`（工单编排）与 `im-archive.sqlite`（IM 归档、草稿、放行策略与审计记录） |
-| `~/.dsh/data/dsh-im-superagent/memory/` | 私有目录 | 存放记忆账本 `.ledger.sqlite`、工作区 `memory-workspace/`（规矩、背景笔记、快照）及投影 Markdown |
-| `~/.dsh/data/dsh-im-superagent/runtime/` | `0700` | 专用 DSH 宿主安装（`runtime-host`）、独立 `dsh-home`、`host.json`、`deployed-commit` 及私有运行日志 `host-*.log`（`0600`） |
-| `~/.dsh/data/dsh-im-superagent/approval-secret` | `0600` | 64 位十六进制操作者审批密钥；`cordis.patch.yml` 中仅存其 SHA-256 摘要，解锁发信时在面板输入 |
+| 目录 | 用途 |
+| --- | --- |
+| `~/.dsh/data/im-superagent/state/` | 本地消息归档、待审草稿、放行白名单与审计数据库 |
+| `~/.dsh/data/im-superagent/memory/` | 账号级单轨记忆（`SOUL.md`、`MEMORY.md`、`memory/<topic>.md`）与历史版本快照 |
 
 ---
 
-## 4. 核心功能五步上手
+## 3. 五步上手核心功能
 
-### 4.1 第 1 步：熟悉多源头 IM 界面与 4 条拖拽分割线
+### 第 1 步：1:1 Mac 原生钉钉工作台与富消息卡片
 
-进入 **Superagent → IM** 后，界面从左到右分为五个协作区：
+进入 **Superagent → IM** 后，你可以像使用原生 Mac 钉钉客户端一样浏览全部私聊、群聊、`@我` 与待审核会话：
 
-1. **最左侧 IM 源头轨（`IM 源`）**：当前激活**钉钉**（显示全局待审核红点计数）；下方展示**飞书**渠道入口（诚实标注 `规划`，点击可见「个人 IM 尚未接入」与「Feishu Bot 工单来源」状态卡，并可一键切回钉钉）。
-2. **分组栏**：提供 `消息 / 置顶 / 未读 / @我 / 单聊 / 群聊 / 稍后处理 / 消息免打扰 / 特别关注`，以及底部的 `待审核`、`回复目录`、`工作台设置` 与账号状态入口（可点击左上角按钮折叠）。
-3. **会话列表**：支持 `全部 / 私聊 / 群聊` 快捷筛选、实时搜索联系人/消息与手动刷新目录；每条会话醒目标注 `待审核`、`拦截`、`求助`、`自动放行` 与 `有人@我` 状态标签。
-4. **主聊天区与输入区**：完整呈现双流实时入站与按需拉取的近期历史；底部提供状态胶囊（`待审 N ↓`、`正常协作 / 安全演练`、快捷打开回复目录）与可切换快捷键（`Enter` 或 `Cmd/Ctrl + Enter`）的手动发送框。
-5. **右侧抽屉**：按需展开**回复目录**或**工作台设置**。
+- **逼真头像与富卡片**：联系人头像、4 宫格群聊拼图与 `[日程]`、`[文档]`、`[工作通知]` 等钉钉富卡片原生渲染；
+- **4 条可拖拽分割线**：分组栏、会话列表、回复目录与输入区均支持自由拖拽比例，**双击分割线**一键恢复默认布局；
+- **待审核聚焦**：点击左侧分组栏 **待审核**，即可只看当前需要你拍板把关的会话。
 
-> **布局自定义技巧**：分组栏右侧、会话列表右侧、右侧抽屉左侧以及输入区上方共有 **4 条可拖拽分割线**（悬停高亮为蓝色）。按住鼠标左右/上下拖拽即可无级调整宽度或高度，**双击任意分割线**即可瞬间恢复默认比例（键盘聚焦后也可用方向键微调、`Home` 键复位）。
+![1:1 Mac 原生钉钉工作台与拟稿待审核卡片](assets/screenshots/01-workbench-draft-review.png)
 
-### 4.2 第 2 步：智能拟稿、三分流矫正与待审核队列
+### 第 2 步：原生 SuperAgent 派单与「查看运行轨迹」
 
-收到新的单聊消息或群聊 `@我` 时，Superagent 会在对应消息下方生成一张虚线高亮的 **✦ Superagent 拟稿卡片**：
+当同事发来消息需要查实时天气、翻阅本地日程或核对发布清单时：
 
-- **透明溯源微标**：卡片内清晰列出引用的原消息、**参考记忆文件与版本号**（点击直达记忆中心），以及 **✦ 拟稿 Worker 按需调用了技能** 微标（点击可查看本次注入的技能元数据）。
-- **四项就地操作**：
-  - **确认发送**：审核通过后签发 30 秒一次性 `grant` 并外发，发出后气泡带 `通过 AI 发送` / `编辑后发送` 标记；
-  - **编辑**：直接修改拟稿文本，可点击「暂存 vN」保存草稿版本或「还原原文」；
-  - **矫正（三分流）**：输入你的修改意见（例如「以后给对方发日程确认时附带会议室号，保持 2 行以内」），系统支持分流为：
-    - `once`（仅修正本条）
-    - `memory`（沉淀为长期记忆 `MEMORY.md`，跨会话实时生效）
-    - `soul_proposal`（提议更新 `SOUL.md`，必须由主人明确确认写入）
-    同时排队重拟新版本草稿；
-  - **补充线索**：当草稿处于 `求助主人（ask_owner）` 状态（如需要主人拍板或提供关键事实）时，点击「补充线索」即可提供仅本次生效的上下文并触发重拟。
-- **聚焦处理**：点击左侧分组栏的 **待审核**，即可过滤出所有存在未处理拟稿的会话，逐条快速审阅。
+1. 消息下方会亮起轻量的 **正在拟稿中** 卡片，由 SuperAgent 统一派单给隔离沙箱内的原生 Worker；
+2. 点击卡片上的 **「查看运行轨迹」**（拟稿完成后为 **「查看会话」**），即可直达 DSH 左侧工作区 **「钉钉工作台」** 下的专属 Worker 会话，完整查看联网搜索、文件读取与技能调用每一步结果；
+3. 看完后点击右上角悬浮的 **「← 返回钉钉会话」**，精准回到原会话与原草稿。
 
-### 4.3 第 3 步：掌握多层安全防线
+![钉钉工作台原生 Worker Session 运行轨迹页](assets/screenshots/02-worker-trace-session.png)
 
-IM Superagent 内置六道互补防线，确保高自动化与零误发兼得：
+### 第 3 步：一句「矫正」沉淀单轨长期记忆，跨会话全局生效
 
-1. **本机同源与一次性授权（Grant）**：涉及真实发信、开启自动放行或退出演练时，服务端自动校验同源回环请求与浏览器安全头（`Origin` + `Sec-Fetch-Site: same-origin`），并在审核发送前签发 30 秒一次性 `grant` 绑定目标与正文，无需额外人工输入密钥弹窗。
-2. **409 安全门禁硬拦截**：草稿生成后、审批前与最终投递前均会合并校验 `SOUL.md` 绝不越界红线（默认审稿超时 1500ms）及确定性规则检查（如禁裸长链接、禁内联图片、未核验 URL 等）。任何违规草稿会进入 `blocked_for_review` 红色状态，审批或发送接口返回 **HTTP `409`** 并展示具体拦截原因，拒绝放行。
-3. **安全演练模式（`drill`）**：点击输入框上方或设置中的 **安全演练（禁外发）**，立即清空全部自动放行权限，并全局锁定人工发送、审核发送与建群操作，顶部弹出黄色警示条；切回「正常协作」需通过同源浏览器校验。
-4. **单会话「一键放行」**：在单个会话顶部开启 **一键放行** 前，必须勾选「我理解消息发出后无法通过接口撤回」并确认。放行**仅对该会话开启之后的新拟稿生效**（绝不补发历史待审稿），且仍需通过全部安全门禁校验。
-5. **红色「急停（E-Stop）」**：只要存在任意已开启放行的会话，会话顶栏与设置抽屉会自动亮起红色 **急停** 按钮，一键即可收回全部会话的放行权限并弹出收回数量提示。
-6. **回复目录审计抽屉**：点击会话顶栏文件夹图标或左侧「回复目录」，可按「当前会话 / 全部会话」查看 **待审与拦截 / 求助主人 / 已处理**（含你在原钉钉客户端手动回复后自动标记的 `原生端已回复`）全量审计列表，点击任意条目直达原消息。
+对草稿满意时，直接点击 **确认发送**（本机同源自动签发 30 秒一次性授权，发出后气泡清晰标注 **通过 AI 发送**）；如果希望调整语气或补充长期约定：
 
-### 4.4 第 4 步：使用顶层「记忆」中心
+1. 点击拟稿卡片上的 **矫正**；
+2. 选择生效范围：
+   - **仅改这一次**：只针对当前草稿重新拟稿，不改记忆；
+   - **记入长期记忆（`MEMORY.md`）**：立即落盘到全账号通用的 `MEMORY.md` 并生成 v2 重拟稿；
+   - **提议更新灵魂（`SOUL.md`）**：生成变更预览，**必须由你再次点击「确认写入灵魂」才会生效**；
+3. 切到另一位同事的会话，刚才记入 `MEMORY.md` 的偏好会立刻在新拟稿中生效，彻底告别重复交代。
 
-点击顶部导航栏 **记忆**，进入账号级单轨记忆工作区（全钉钉账号跨会话生效，所有写操作均携带乐观锁 `baseRevision`）：
+### 第 4 步：使用极简 Mac 原生「记忆」中心
 
-- **灵魂（`SOUL.md`）**：定义「我是谁 / 工作方式 / 绝不越界」红线。**仅 Owner 可编辑，任何后台整理或自动提取严禁修改 `SOUL.md`**。
-- **长期记忆（`MEMORY.md`）**：一行一条带日期的偏好与约定（`- YYYY-MM-DD ...`），在会话 A 矫正记入后，会话 B 拟稿上下文自动注入生效。
-- **详细笔记（`memory/<topic>.md`）**：按主题维护联系人、项目、流程等资料（如 `people.md`），外部非受管文件保留原字节不被覆盖。
-- **历史版本与回滚**：每次保存、矫正或整理都会自动留存快照，点击任意历史版本即可一键原子回滚。
+点击顶部导航栏 **记忆**，即可管理全钉钉账号共享的三层记忆：
 
-### 4.5 第 5 步：配置工作台设置与本地 `SKILL.md` 技能
+- **灵魂（`SOUL.md`）**：编写「我是谁 / 工作方式 / 绝不越界」，仅主人可编辑，后台整理任务绝不会越权修改；
+- **长期记忆（`MEMORY.md`）**：一行一条带日期的偏好与事实，支持实时搜索、单条编辑/遗忘与一键去重整理；
+- **详细笔记（`memory/<topic>.md`）**：点击左侧 `+` 新建主题笔记（如 `people.md`、`projects.md`），记录联系人习惯与项目背景；
+- **历史版本**：点击左下角 **历史版本**，随时一键回滚到任意历史快照。
 
-切回 **IM** 页签，点击右上角齿轮图标打开 **工作台设置** 4 页签弹窗：
+![极简 Mac 原生 Orca 账户记忆中心](assets/screenshots/03-orca-memory-center.png)
 
-1. **常规与协作**：切换正常协作 / 安全演练模式、配置自动屏蔽企业机器人与系统服务号。
-2. **安全与门禁**：集中管理/收回「一键放行」白名单会话（含全部急停）与已屏蔽会话。
-3. **本地技能**：
-   - 点击 **从 Finder 选择本地 SKILL.md…**（调用 macOS 原生文件选择器）或 **手动输入路径**（支持 `~/...` 或绝对路径，指向 `SKILL.md` 或包含它的目录）；
-   - 系统**只保存本地引用路径与 Frontmatter 元数据，绝不复制或上传正文**；移除引用时原文件完整保留；若原文件被移动或格式无效，卡片会诚实标注 `● 文件缺失` 并支持「重新定位」。
-4. **灵魂与记忆**：查看 `SOUL.md`、长期记忆与详细笔记摘要，并一键跳转至顶层「记忆」中心编辑。
+### 第 5 步：精简 4 页签 Mac 设置与本地 `SKILL.md`
 
-#### 标准本地 `SKILL.md` Frontmatter 示例
+点击工作台右上角齿轮图标打开 **工作台设置** 弹窗，4 个页签井然有序：
 
-一个合法的本地技能文件大小不得超过 256 KB，开头必须包含 YAML Frontmatter（至少含 `name` 和 `description` 字段）：
+1. **常规与协作**：一键切换 **正常协作** 与 **安全演练（禁外发）**，或开启自动屏蔽企业机器人与系统服务号；
+2. **安全与门禁**：集中查看并收回已开启 **一键放行** 的会话（支持 **全部急停**），以及管理已屏蔽联系人；
+3. **本地技能**：点击 **从 Finder 选择本地 SKILL.md…** 或手动输入路径（如 `~/.dsh/skills/release-brief/SKILL.md`），随时开关生效状态，点击 **预览拟稿 Worker 技能注入** 可查看实际注入的元数据摘要；
+4. **灵魂与记忆**：一览当前长期记忆条数、详细笔记数量与版本，一键直达记忆中心。
+
+![精简 4 页签 Mac 钉钉设置页与本地 SKILL.md 开关管理](assets/screenshots/04-mac-settings-skills.png)
+
+#### 标准本地 `SKILL.md` 示例
+
+本地技能文件需小于 256 KB，顶部包含 `name` 与 `description` 两个 YAML Frontmatter 字段：
 
 ```markdown
 ---
-name: weekly-report-helper
-description: 周报与里程碑纪要整理：将零散群消息提炼为已完成项、风险清单与下周计划。
+name: release-brief
+description: 发版与评审回复规范：自动核对日程、会议室与灰度检查清单，输出简洁可执行的回复草稿。
 ---
 
-# 周报与里程碑纪要整理指引
+# 发版与评审回复指引
 
-1. 先按模块归类本周已完成交付物，并标注对应责任人。
-2. 明确列出阻塞项、风险等级与预期解决时间节点。
-3. 控制总长度在 150 字以内，便于在 IM 中快速阅读。
+1. 日程确认回复统一附上准确时间与会议室位置。
+2. 涉及灰度发版时，简要同步回滚预案与监控检查责任人。
+3. 整体控制在 2–3 行以内，方便同事在 IM 中一眼读完。
 ```
 
-#### 渐进式披露（Progressive Disclosure）原理
-
-点击 **预览拟稿 Worker 技能注入** 查看启用的本地技能名称与简介。DSH 将它们与 SuperAgent 团队技能放入同一份原生技能目录。Worker 调用 `skill` 时，宿主重新检查本地引用是否启用、文件是否可读，再只读加载并脱敏正文。草稿卡记录成功调用的技能，运行轨迹保留工具结果。拟稿 Worker 可以在专属工作目录中使用原生命令、文件和网络工具，不能直接发送 IM 消息或修改宿主记忆。
+**渐进式披露原理**：系统仅保存本地路径与 Frontmatter 元数据，**不复制、不上传技能正文**。拟稿上下文只注入 `<available-skills>` 名称与简介列表；仅当 Worker 判定当前问题需要某项技能时，才会通过原生 `skill` 工具按需只读加载正文，并在草稿卡片上透明标注已调用技能。
 
 ---
 
-## 5. 升级同步、多 Worktree 隔离开发与常见问题排错
+## 4. 安全外发防线一览
 
-### 5.1 常驻主工作树更新与自动重部署（`sync-main`）
+IM Superagent 内置多层互补门禁，让你既能放心提效、又绝不担心 AI 越权误发：
 
-当新代码合入远端 `origin/main` 后，在干净的主工作树 `main` 分支执行：
+1. **Worker 零外发权限**：拟稿 Worker 在隔离沙箱内工作，没有任何直连钉钉发送消息的工具或凭据；
+2. **同源 30 秒一次性授权**：点击「确认发送」时，面板自动通过本机同源安全头申请 30 秒单次 `grant`（严格绑定目标会话、引用消息与正文哈希），用完即失效；
+3. **409 安全门禁硬拦截**：草稿生成后与发信前均会核对 `SOUL.md` 绝不越界红线与确定性外发规则；任何越界承诺（如未经授权的报价折扣、未核验外链等）都会标红进入拦截状态并返回 **HTTP `409`**，拒绝放行；
+4. **安全演练模式**：随时一键切入 **安全演练（禁外发）**，立即收回全部自动放行权限并全局锁定一切人工与审核发送；
+5. **单会话一键放行 + 红色急停（E-Stop）**：仅为熟悉的高信任会话按需开启自动放行（仅对开启后的新稿生效，不补发历史草稿，且仍过安全门禁）；只要存在放行会话，顶栏即亮起红色 **急停** 按钮，一键全部收回。
 
-```sh
-# 先只读预检是否有更新或需要重部署（不改动 HEAD、不启停进程）
-scripts/dsh-im-superagent sync-main --dry-run
+---
 
-# 正式快进并完成安装、构建、同端口重启与健康检查
-scripts/dsh-im-superagent sync-main
-```
+## 5. 常见问题与排错
 
-`sync-main` 严格要求主工作树在 `main` 且工作区完全干净，只允许 `--ff-only` 快进，依次完成 `pnpm install --frozen-lockfile` → `pnpm build` → `upgrade-host` → `restart` → `status`，全部健康后才原子写入 `runtime/deployed-commit`。如需在当前提交强制重建并重启，可使用 `sync-main --force-deploy`。
-
-本地调试或手动变更构建后，也可以直接同端口安全重启：
-
-```sh
-pnpm verify && scripts/dsh-im-superagent restart
-```
-
-### 5.2 多需求 Worktree 隔离开发（绝不污染 `58199`）
-
-开展新需求开发或独立验收时，务必从最新 `origin/main` 检出独立分支与 worktree：
-
-```sh
-git fetch origin
-git worktree add -b feature/my-task ../im-my-task origin/main
-cd ../im-my-task
-scripts/dsh-im-superagent env
-```
-
-控制器会自动识别非 `main` 分支与 linked worktree：
-- **自动隔离端口**：按绝对路径哈希分配 `58200–58999` 范围内的独立端口（也可用 `--port` 或 `DSH_IM_SUPERAGENT_PORT` 指定）；
-- **自动隔离数据**：默认使用 `~/.dsh/data/dsh-im-superagent-worktrees/<hash>`（可用 `--data-dir` 或 `DSH_IM_SUPERAGENT_DATA_DIR` 覆盖）；
-- **强制防误触**：在非主工作树显式或隐式指定 `58199` 或 `~/.dsh/data/dsh-im-superagent` 会被立即拒绝。
-
-### 5.3 可选：本机模型探针与真实核心链路验证
-
-默认启动与重启保持 DeepSeek 官方账号登录与 `dingtalkModelJobs: true` 开启（可在页面直接点击「登录」DeepSeek 账号或添加 API Key）；若需启用 `~/.dsh/settings.yaml` 中的本机 `llm-pi-ai` provider，可按需开启并执行合成探针：
-
-```sh
-# 启用本机 llm-pi-ai 默认模型（宿主已停止时用 start --enable-local-llm）
-scripts/dsh-im-superagent restart --enable-local-llm
-
-# 运行固定合成探针，返回 {"modelProbe": "matched"} 即验证通过
-scripts/dsh-im-superagent probe-model
-
-# 验证完毕后关闭 llm-pi-ai 并回到官方 DeepSeek 模型配置
-scripts/dsh-im-superagent restart
-
-# 在完全隔离的临时端口与临时目录运行真拟稿 + 真矫正落记忆 + 二次真拟稿实测（0 次真实外发）
-pnpm verify:live-core
-```
-
-### 5.4 常见问题速查表
-
-| 现象 / 报错 | 常见原因 | 解决方案 |
+| 现象 / 报错 | 常见原因 | 解决方法 |
 | --- | --- | --- |
-| 打开 `http://127.0.0.1:58199/` 返回 `401 Unauthorized` | 新浏览器或清理 Cookie 后直接访问，未经过宿主认证引导 | 运行 `scripts/dsh-im-superagent open` 重新完成本机引导登录，并在同源地址操作 |
-| 点击发送、开启放行或退出演练返回 `403 approval_required` | 请求非本机同源浏览器发起，或缺少 `Origin` / `Sec-Fetch-Site: same-origin` 头 | 通过 `scripts/dsh-im-superagent open` 在 `http://127.0.0.1:58199/` 原生面板内操作 |
-| 审核发送或修改记忆返回 `409` | （1）草稿命中安全门禁（`blocked_for_review`）；（2）草稿或记忆 `baseRevision` 过期冲突 | 拦截稿请先查看卡片内「拦截原因」并编辑修正；版本冲突请点击刷新/放弃本地修改重新读取最新版本 |
-| 状态显示 `signed_out` / `cli_unavailable` | `dws` 未登录、token 失效或不在 `PATH` 中 | 执行 `which dws`、`dws auth status --readonly`、`dws profile list` 重新认证后点击「刷新状态」 |
-| 启动报 `The selected port is in use` | 目标端口已被其他进程占用 | 脚本不会强杀未知进程；用 `lsof -nP -iTCP:58199 -sTCP:LISTEN` 核查，非主工作树请改用 `--port <空闲端口> --data-dir <独立目录>` |
-| 首次启动或升级后担心数据损坏，如何备份与回滚？ | 升级跨版本前未配对备份状态库与记忆目录 | 先执行 `scripts/dsh-im-superagent stop`，**成对备份** `state/` 与 `memory/` 并保留原始目录权限；如需回滚代码，停机后恢复配对备份并切回目标版本再启动（详细升级与回退步骤见 [M1-A 接口与升级说明](IM_API.md#升级与回退)） |
+| 打开工作台提示未登录或 `401` | 浏览器尚未完成 DSH 本机引导登录，或清理了 Cookie | 通过终端启动后打印的本机引导链接重新打开浏览器，并在同一地址下操作 |
+| 发送时提示 `409` 拦截或版本冲突 | 1）草稿命中 `SOUL.md` 红线被 409 安全门禁拦截；2）草稿或记忆在别处更新导致版本过期 | 查看卡片内红色「拦截原因」并编辑/矫正修正；若是版本冲突，刷新读取最新版本后重试 |
+| 钉钉连接显示未登录或不可用 | `dws` 会话过期、未登录或未加入 `PATH` | 终端运行 `which dws` 与 `dws auth status --readonly`，重新执行 `dws auth login` 后在面板点击「刷新状态」 |
+| 启动提示端口已被占用 | `cordis.patch.yml` 中配置的本地回环端口正被其他程序使用 | 修改 `webserver.port` 为其他空闲回环端口后重新启动 `dsh --profile im-superagent` |
+| 本地技能卡片显示 `● 文件缺失` | 引用的本地 `SKILL.md` 被移动或重命名 | 点击卡片上的 **重新定位** 重新选择新路径，或点击 **移除引用**（原文件不会被删除） |
+| 升级前如何备份数据 | 跨版本升级前希望保留完整聊天归档与记忆历史 | 先停止 `dsh` 进程，成对备份 `~/.dsh/data/im-superagent/state/` 与 `memory/` 目录后再更新构建 |
 
 ---
 
 ## 下一步阅读
 
-- [本机真实宿主部署与只读核验规范](LOCAL_HOST.md)
-- [M1-A 工作台与记忆中心接口说明](IM_API.md)
-- [系统架构与迁移边界](../ARCHITECTURE.md)
-- [协作契约与工程门禁](../AGENTS.md)
-- [通用 GitHub / 飞书工单部署指南](../SETUP.md)
+- [README](../README.md)：产品全景概览与视频导览
+- [SETUP.md](../SETUP.md)：Agent 引导式安装协议
+- [000 Philosophy](000-philosophy.md) – [008 Cookbook](008-cookbook.md)：架构设计理念、权限模型与扩展指南
+- [AGENTS.md](../AGENTS.md)：仓库维护者开发规范与工程门禁

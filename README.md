@@ -2,103 +2,106 @@
 
 **全新的 Agent 钉钉工作台——告别不可控、不可审计的黑盒数字员工，让你像老板一样，清清楚楚地看着你的 AI 为你工作。**
 
-市面上的“数字员工”大多像一个难以监督、无法审计的黑盒伙伴；而 `dsh-im-superagent` 在单个 DeepSeek Harness（DSH）插件包内，将 **1:1 钉钉桌面协同工作台**、**统一长期记忆中心** 与 **Superagent 原生工单编排底座** 融为一体，真正做到：
+`IM Superagent`（插件包名与面板 ID：`dsh-superagent`）是一个面向 [DSH（DeepSeek Shell）](https://www.deepseek.com/) `0.3.0-rc.4` 的一体化插件。它把 **1:1 Mac 原生钉钉工作台**、**原生 SuperAgent Worker 派单**、**Orca 同构单轨账号记忆** 与 **SuperAgent 团队工单控制台** 融为一体，真正做到：
 
-- **看得见**：来信自动结合长期记忆与本地技能起草回复，参考了哪条规矩、调用了哪个技能，全透明呈现在会话流中；
-- **审得了**：发前像老板签字一样逐条把关，配合人工解锁、**409 安全门禁硬拦截**、安全演练、单会话一键放行、红色急停与回复目录审计；
-- **驯得动**：对草稿不满意只需一句「矫正」，即可按需一次改写、求助主人或直接沉淀为长期工作规矩，并可在设置抽屉精细定制人设指令与本地 `SKILL.md`；
-- **RSI 自进化**：通过 **RSI（Recursive Self-Improvement）** 闭环，每一次矫正反馈与 Steward 后台整理的背景经验都在安全隔离边界内驱动 AI 持续进化、越用越懂你。
+- **看得见**：来信自动派单给原生 Worker 查实时信息与本地文档；点击 **「查看运行轨迹」** 直达 **「钉钉工作台」** 会话，每一步工具调用与技能使用全透明可查；
+- **审得住**：Worker 严禁直连 IM 发信；所有拟稿均先进入审核流，配合本机同源 30 秒一次性授权、**409 安全门禁硬拦截**、安全演练与红色急停，默认拒绝一切静默外发；
+- **训得会**：觉得草稿不够贴合？一句 **「矫正」** 即可按需单次改写、记入全账号通用的 **`MEMORY.md`**，或发起仅主人可确认的 **`SOUL.md`** 灵魂更新；
+- **越用越像你**：在任意会话里沉淀的习惯与约定，切到其他同事或群聊立即全局生效，配合本地 `SKILL.md` 渐进式披露，把你的工作方法沉淀成稳定复用能力。
 
-安装包、Cordis 主入口与面板 ID 保持为 `dsh-superagent`。当前为研究原型，部署前请审查安全边界、权限与数据目录。
-
-> 📖 **新手请先阅读**：**[完整入门安装与使用教程](docs/GETTING_STARTED.md)**（涵盖环境准备、首次启动 `58199` 工作台、五步上手、本地 `SKILL.md` 配置与常见排错）
+> **研究原型说明**：本项目面向个人与小团队效率协作场景，当前处于研究原型阶段。在启用真实消息外发前，请先确认安全边界、账号登录状态与本地数据目录权限。
 
 ---
 
 ## 产品演示 Demo
 
-[![IM Superagent · Agent 钉钉工作台有声演示（点击播放 103s 高清视频）](docs/assets/im-superagent-demo-poster.png)](docs/assets/im-superagent-demo.mp4)
+[![IM Superagent · Agent 钉钉工作台有声演示（点击播放 106s 高清视频）](docs/assets/im-superagent-demo-poster.png)](docs/assets/im-superagent-demo.mp4)
 
-**[▶ 观看完整有声高清演示视频（103s · 8.1 MB · 100% 脱敏）](docs/assets/im-superagent-demo.mp4)**
+**[▶ 观看完整有声高清演示视频（106s · 8.5 MB · 100% 脱敏）](docs/assets/im-superagent-demo.mp4)**
 
-**演示章节导览（13 拍音画精确同步，含中文讲解与科技感 BGM）：**
-- `00:00 – 00:17` **老板视角主界面**：Agent 钉钉工作台定位、1:1 桌面布局、多源头切换（钉钉 / 飞书规划态）与分割线自由拖拽复位
-- `00:17 – 00:34` **看得见 · 驯得动**：透明智能拟稿卡片（记忆版本 + 技能微标）、三分流矫正沉淀长期规矩并实时重拟 v2（RSI 自进化）
-- `00:34 – 01:02` **审得了 · 守得住**：待审核签字留痕、409 安全门禁硬拦截、安全演练模式、单会话一键放行、红色急停（E-Stop）与回复目录审计
-- `01:02 – 01:32` **记忆核心与技能扩展**：顶层统一记忆中心（规矩硬隔离 / Steward 整理 / 快照回滚 / 零路径泄漏注入预览）、人设指令与本地 `SKILL.md` 渐进式披露
-- `01:32 – 01:43` **单插件闭环**：无缝融合原生 Superagent 概览 / 来源 / 触发 / 执行控制台
+**演示章节导览（12 拍 Audio-First 音画同步，含中文神经网络配音与科技感 BGM）：**
 
----
-
-## 核心特性
-
-- **多源头 IM 工作台（首页即 IM → 钉钉）**：1:1 桌面消息协同布局，支持双流实时入站、按需历史浏览、4 条拖拽分割线双击复位与右侧抽屉；左侧 IM 源头轨当前激活钉钉，飞书个人 IM 诚实标注为 `规划中`（与飞书机器人事件源解耦）。
-- **智能拟稿与三分流矫正**：在消息流中就地生成拟稿卡片，透明展示参考记忆版本与按需调用的技能微标；矫正反馈自动分流为「仅修正本条」「沉淀为长期规矩」或「写入背景记忆」，不确定场景主动求助主人。
-- **默认拒绝外发与多层门禁**：人工审批密钥解锁、同源 Cookie + `X-IM-Panel-Proof` + 30 秒一次性 `grant`、**409 安全门禁拦截**、**安全演练模式（`drill`）**、单会话**一键放行**、顶部红色**急停（E-Stop）**与**回复目录**审计。
-- **顶层统一「记忆」中心**：统一管理账号级 `SOUL.md`、`MEMORY.md`、主题笔记与版本快照；Steward 仅整理背景笔记与索引，严禁触碰规矩目录，支持快照一键回滚与脱敏注入预览。
-- **人设指令与本地 `SKILL.md` 渐进式披露**：工作台设置抽屉同步编辑账号人设提示词并引用本地 `SKILL.md`（仅存路径与 Frontmatter 元数据）；本地与团队技能共用 DSH 原生目录，Worker 通过 `skill` 按需只读加载正文。
-- **原生 6 页签编排底座**：无缝衔接顶栏 **概览 / 来源 / 触发 / 评估 / 执行 / 设置**，继续支持 GitHub 与飞书机器人事件源的工单治理（开发者接口详见 [M1-A 接口与升级说明](docs/IM_API.md)）。
+- `00:00 – 00:18` **老板视角与 1:1 Mac 原生体验**：对比黑盒数字员工的核心价值；还原真实头像、群聊拼图与富日程卡片，告别冗余发送审核密钥弹窗
+- `00:18 – 00:45` **原生派单与运行轨迹透明**：SuperAgent 调度原生 Worker 联网查天气、核对本地评审日程；点击 **「查看运行轨迹」** 直达 **「钉钉工作台」** 会话再一键返回待审稿
+- `00:45 – 01:10` **一句矫正与跨会话全局生效**：勾选记入长期记忆 `MEMORY.md` 并重拟 v2、同源单次授权发送（标注「通过 AI 发送」），切至另一位同事会话验证新习惯立即生效
+- `01:10 – 01:37` **极简记忆中心、安全红线与本地技能**：Orca 同构记忆中心（`SOUL.md` / `MEMORY.md` / `people.md`）、409 安全门禁硬拦截、精简 4 页签 Mac 设置与本地 `SKILL.md` 渐进式披露
+- `01:37 – 01:46` **开箱即用**：DSH `0.3.0-rc.4` + DeepSeek 官方账号登录快速上手
 
 ---
 
-## 快速命令速查
+## 核心体验一览
 
-需要 Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`。
+### 1. 1:1 Mac 原生钉钉工作台
+真实风格联系人头像、4 宫格群聊拼图与钉钉富消息卡片（日程、文档、通知）自然呈现；收到新消息时就地展示 **Superagent 拟稿卡片**，附带引用来源、参考记忆版本、按需调用技能微标与 **查看会话 / 确认发送 / 编辑 / 矫正** 操作，彻底移除繁琐的「发送审核密钥」弹窗。
 
-### 1. 离线开发与完整验收（无需 `dws` 账号）
+![1:1 Mac 原生钉钉工作台与 SuperAgent 拟稿待审核卡片](docs/assets/screenshots/01-workbench-draft-review.png)
 
-```sh
-pnpm install --frozen-lockfile
-pnpm verify
-pnpm smoke:pack
-pnpm e2e
-```
+### 2. 原生 SuperAgent 派单 · 「查看运行轨迹」直达 Worker 执行过程
+拟稿任务统一由 SuperAgent 派发给隔离沙箱内的原生 Worker，复用完整原生工作工具（联网搜索、文件读写、按需技能加载），同时 **严禁 Worker 直连 IM 发信**。所有拟稿过程均归集在左侧工作区 **「钉钉工作台」**，点击顶部 **「← 返回钉钉会话」** 一键回到原草稿位置。
 
-### 2. 本机常驻 `58199` 真实宿主（主工作树 `main`）
+![钉钉工作台原生 Worker Session 运行轨迹与返回钉钉会话入口](docs/assets/screenshots/02-worker-trace-session.png)
 
-需已登录的 `dws` 与专用 DSH `0.3.0-rc.4`。首次部署请按 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)** 或 **[本机运行规范](docs/LOCAL_HOST.md)** 完成专用 profile 初始化，已有旧版本配置请先运行 `scripts/dsh-im-superagent upgrade-host`（或合并到 `main` 后通过 `sync-main` 自动原子升级）并沿用原 `state`/`memory` 与审批密钥：
+### 3. Orca 同构账户级单轨记忆（跨会话全局生效）
+告别碎片化配置，全钉钉账号共享一套极简三层记忆：
+- **灵魂（`SOUL.md`）**：定义身份、沟通风格与绝不越界的底线，**仅主人本人可编辑**；
+- **长期记忆（`MEMORY.md`）**：一行一条带日期的偏好与约定，在会话 A 矫正写入后，会话 B 拟稿立即生效；
+- **详细笔记（`memory/<topic>.md`）**：按主题沉淀联系人（如 `people.md`）与项目背景，支持随时搜索与历史快照一键回滚。
 
-```sh
-scripts/dsh-im-superagent start
-scripts/dsh-im-superagent status
-scripts/dsh-im-superagent open
-```
+![极简 Mac 原生 Orca 账户记忆中心](docs/assets/screenshots/03-orca-memory-center.png)
 
-通过 `open` 完成 DSH 本机引导认证后，在 <http://127.0.0.1:58199/> 可直接登录 DeepSeek 账号（或添加 API Key），并从侧栏进入 **Superagent → IM → 钉钉**。专用宿主默认开启 `dingtalkModelJobs: true` 与官方 DeepSeek 模型链路，关闭 GitHub / 飞书事件源；所有真实外发仍严格遵守人工解锁、409 安全门禁与默认拒绝原则。
+### 4. 精简 4 页签 Mac 设置与本地 `SKILL.md` 渐进式披露
+点击齿轮即可在精简的 4 个页签（**常规与协作 / 安全与门禁 / 本地技能 / 灵魂与记忆**）完成全部配置：一键切换安全演练、管理单会话自动放行与急停，或直接从 Finder 引用本地 `SKILL.md`（仅保存路径与元数据，拟稿时按需只读加载正文）。
 
-变更后同端口安全重启并保留 `~/.dsh/data/dsh-im-superagent/{state,memory,runtime}`：
-
-```sh
-pnpm verify && scripts/dsh-im-superagent restart
-```
+![精简 4 页签 Mac 钉钉设置页与本地 SKILL.md 开关管理](docs/assets/screenshots/04-mac-settings-skills.png)
 
 ---
 
-## 多需求隔离协作与主线同步
+## 快速安装与启动
 
-每个需求先 `git fetch origin`，从最新 `origin/main` 检出独立分支与 worktree（示例分支和路径按需替换）：
+### 方式一：让你的 Coding Agent 陪你一步步装好（推荐）
+
+首次安装涉及 DSH Profile 初始化、DeepSeek 账号登录与钉钉 CLI（`dws`）认证，最省心的方式是直接对你的 Coding Agent 说：
+
+> 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
+
+它会每次只问一个简短问题，先给出完整安装计划，待你确认后再自动完成安装与配置（所有账号登录与私密操作均由你在本机终端或浏览器亲自完成）。详细引导协议见 [SETUP.md](SETUP.md)。
+
+### 方式二：手动 4 步快速启动
+
+前置要求：macOS、Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`、已登录的钉钉 CLI（`dws`）。
 
 ```sh
-git fetch origin
-git worktree add -b feature/example ../im-example origin/main
-(cd ../im-example && scripts/dsh-im-superagent env)
+# 1. 安装 DSH 0.3.0-rc.4 并构建本插件
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
+pnpm install --frozen-lockfile && pnpm build
+
+# 2. 创建独立 DSH Web Profile 并链接本插件（仅全新安装执行一次）
+dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
+dsh plugin --profile im-superagent add "link:$PWD"
+
+# 3. 确认钉钉 CLI（dws）已登录
+dws auth status --readonly
+
+# 4. 启动 DSH Web 工作台（在浏览器登录 DeepSeek 官方账号后，从左侧栏进入 Superagent）
+dsh --profile im-superagent
 ```
 
-- 非 `main` 或 linked worktree 默认使用独立端口（`58200–58999`）和独立数据目录（`~/.dsh/data/dsh-im-superagent-worktrees/<hash>`），禁止占用 `58199` 或复用主数据；可用 `--port`、`--data-dir` 覆盖。
-- 冻结提交经独立对抗验收通过后提 PR 合入 `main`。Orca 收到目标为 `main` 的 `github.pr_merged` 后，在干净主工作树执行 `scripts/dsh-im-superagent sync-main`（预检用 `sync-main --dry-run`），快进并重部署 `58199`，失败处置见 [本机运行规范](docs/LOCAL_HOST.md)。
-- 通用 GitHub / 飞书机器人事件源部署另见 [SETUP](SETUP.md)。
+> 完整的配置模板、本地 `SKILL.md` 编写示例、安全防线说明与常见问题排错，请阅读 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)**。
 
 ---
 
-## 验证门禁与设计文档
+## 文档导航
 
-`pnpm guard` 单独运行静态守卫；`pnpm verify` 顺序运行类型检查、守卫、`pnpm test:im` 和构建；`pnpm verify:full` 追加 `pnpm test:legacy`；`pnpm check` 运行类型检查、全量测试和构建；`pnpm smoke:pack` 解包核验发布归档；`pnpm e2e` 使用当前构建、临时回环 HTTP 服务、真实 SQLite 与隔离投递桥验收；`pnpm verify:live-core` 在独立临时目录与临时端口启动真实 DSH `0.3.0-rc.4` 宿主并执行真实 AI 拟稿、真实矫正落盘记忆与二次真拟稿端到端实测（0 次真实外发）。源码变更后请先重建。
+- **面向安装与使用用户**
+  - [SETUP.md](SETUP.md)：Agent 引导式交互安装协议
+  - [完整入门安装与使用教程](docs/GETTING_STARTED.md)：从环境准备、DeepSeek 登录、钉钉接入到五步上手与排错
+- **设计理念与进阶参考**
+  - [000 Philosophy](docs/000-philosophy.md) · [001 Domain model](docs/001-domain.md) · [002 Authorization](docs/002-authorization.md)
+  - [003 Execution](docs/003-execution.md) · [004 Prompts](docs/004-prompts.md) · [005 Panel](docs/005-panel.md)
+  - [006 Deployment](docs/006-deployment.md) · [007 Architecture](docs/007-architecture.md) · [008 Cookbook](docs/008-cookbook.md)
+- **参与仓库开发**
+  - 开发者协作规范、架构边界与本地验证命令见 [AGENTS.md](AGENTS.md)。
 
-- [入门安装与使用教程](docs/GETTING_STARTED.md) · [本机运行规范](docs/LOCAL_HOST.md) · [M1-A 接口与升级说明](docs/IM_API.md) · [通用来源部署](SETUP.md)
-- [协作契约](AGENTS.md) · [架构与迁移边界](ARCHITECTURE.md) · [已否决方案](IMPOSSIBLE.md)
-- [可靠性](docs/RELIABILITY.md) · [测试标准](docs/TESTING_STANDARD.md) · [质量基线](docs/QUALITY_SCORE.md) · [债本](docs/exec-plans/debt.md)
-- [000 Philosophy](docs/000-philosophy.md) · [001 Domain model](docs/001-domain.md) · [002 Authorization](docs/002-authorization.md)
-- [003 Execution](docs/003-execution.md) · [004 Prompts](docs/004-prompts.md) · [005 Panel](docs/005-panel.md)
-- [006 Deployment](docs/006-deployment.md) · [007 Architecture](docs/007-architecture.md) · [008 Cookbook](docs/008-cookbook.md)
+## License
 
-[MIT License](LICENSE)
+[MIT](LICENSE)
