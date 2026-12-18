@@ -101,20 +101,21 @@ it('requires an explicit release confirmation, revokes on stop and locks manual 
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
-it('shows the real 409 rejection and routes an inline correction to a rule before redrafting', async () => {
+it('shows the real 409 SOUL.md guard rejection and supports three-way correction with soul proposal confirmation', async () => {
   const f = await open()
-  await f.service.memories.rule('conv:' + dm.id, 0, { text: '不得超过 3 字' })
+  await f.service.memories.saveSoul('# 灵魂\n\n## 绝不越界\n- 不得超过 3 字\n', 0)
   await click(review('确认发送'))
   expect(f.draft().state).toBe('blocked_for_review')
   expect(text()).toContain('409 外发审稿拦截 · 待复核')
-  expect(all('.dt-gate-box [title=rule_violation]')[0]?.textContent).toBe('不符合当前工作规矩')
+  expect(all('.dt-gate-box [title=soul_never_violation]')[0]?.textContent).toBe('触及灵魂红线')
   await click(review('矫正'))
-  await type(field<HTMLTextAreaElement>(zh['ding.feedback']), '以后必须先确认')
+  await click(find('记入长期记忆 (MEMORY.md)', '.dt-correct-modes button'))
+  await type(field<HTMLTextAreaElement>(zh['ding.feedback']), '给陈明发排期先给结论')
   await click(review(zh['ding.submitCorrection']))
   await f.service.idle()
   await settle()
-  expect(text()).toContain('已写入工作规矩')
-  expect(f.service.memories.state('dingtalk:default').rules).toMatchObject([{ text: '以后必须先确认' }])
+  expect(text()).toContain('已记入长期记忆 (MEMORY.md)')
+  expect(f.service.memories.listEntries()).toMatchObject([{ text: '给陈明发排期先给结论' }])
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
@@ -125,7 +126,7 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   server.pickLocalSkill = async () => file
   await settings()
   expect(all('[data-testid=ding-settings-drawer] .im-settings-tabs button').map(e => e.textContent))
-    .toEqual(['常规与协作','安全与门禁','人设与指令','技能与 SKILL.md','外观与布局','连接与关于'])
+    .toEqual(['常规与协作', '安全与门禁', '技能与 SKILL.md', '外观与布局', '连接与关于'])
   await click('技能与 SKILL.md')
   await click('从 Finder 选择本地 SKILL.md…')
   await click(dialog('添加引用'))
@@ -144,25 +145,35 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   expect(existsSync(file)).toBe(true)
 })
 
-it('previews scoped rules, toggles a check, rolls back and saves a note with the returned revision', async () => {
+it('renders the Mac-native account memory center (灵魂 / 长期记忆 / people.md / 历史版本) with zero engineering jargon', async () => {
   const f = await open()
   const center = f.service.memories
-  const scope = 'dingtalk:default'
-  await center.rule(scope, 0, { text: '必须先确认' })
+  await center.saveSoul('# 灵魂\n\n## 我是谁\n林清远的协作分身\n\n## 工作方式\n- 结论先行\n\n## 绝不越界\n- 禁止口头承诺折扣\n', 0)
+  await center.writeTopic('people.md', '## 陈明\n- 看重演示节点\n', 1)
+  await center.remember({ text: '给陈明同步进展时标明是否影响周五节点', topic: 'people.md' }, 2)
   await click(tab('记忆'))
-  await click('预览注入')
-  const xml = all('[role=dialog] pre')[0]!.textContent!
-  expect(xml).toMatch(/<active-rules>.*<group-prompt>.*<memory-index>.*<scoped-notes>.*<available-skills>/s)
-  expect(xml).not.toContain(f.dir)
-  await click(dialog('关闭'))
-  await click(all('[data-testid=memory-center-rules] [role=switch]')[0]!)
-  expect(center.state(scope).rules[0]?.enabled).toBe(false)
-  await click('版本与回滚')
-  await click('一键回滚')
-  expect(center.state(scope)).toMatchObject({ revision: 3, rules: [{ enabled: true }] })
-  await click('背景记忆')
-  await click('style.md')
-  await type(field<HTMLTextAreaElement>('style.md'), '短句')
-  await click('保存并生成快照')
-  expect(center.state(scope)).toMatchObject({ revision: 4, notes: { 'style.md': '短句' } })
+  const bodyText = text()
+  expect(bodyText).toContain('灵魂')
+  expect(bodyText).toContain('长期记忆')
+  expect(bodyText).toContain('people.md')
+  expect(bodyText).not.toMatch(/Steward|作用域|XML|Token 估算|人设与原则|写者守卫/)
+
+  await click(all('[data-testid=btn-add-mem]')[0]!)
+  await type(all('[data-testid=mem-new-input]')[0] as HTMLInputElement, '周四前汇总本周阻塞项')
+  await click(all('[data-testid=submit-new-mem]')[0]!)
+  expect(center.listEntries()).toHaveLength(2)
+
+  await click(all('[data-testid=nav-soul]')[0]!)
+  expect(text()).toContain('SOUL.md · 全钉钉账号生效')
+  expect(text()).toContain('禁止口头承诺折扣')
+
+  await click(all('[data-testid="nav-note-people.md"]')[0]!)
+  expect(text()).toContain('memory/people.md')
+  expect(text()).toContain('在长期记忆中被引用（1）')
+
+  await click(all('[data-testid=btn-open-history]')[0]!)
+  const restores = all('[data-testid^=restore-]')
+  expect(restores.length).toBeGreaterThan(0)
+  await click(restores[0]!)
+  expect(center.readAccount().revision).toBe(5)
 })

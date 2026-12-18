@@ -1,0 +1,245 @@
+.mem-app {
+  --m-bg:light-dark(#FFFFFF,#181A1F);
+  --m-sidebar:light-dark(#F5F6F8,#13151A);
+  --m-hover:light-dark(rgba(31,35,41,0.045),rgba(255,255,255,0.055));
+  --m-input-bg:light-dark(#F5F6F8,#21242C);
+  --m-line:light-dark(#EBECEF,#262A33);
+  --m-line-soft:light-dark(#F1F2F5,#222630);
+  --m-border:light-dark(#DFE2E8,#323744);
+  --m-text:light-dark(#1F2329,#E8ECF2);
+  --m-text-2:light-dark(#646A73,#9AA3B2);
+  --m-muted:light-dark(#8F959E,#6E7787);
+  --m-accent:light-dark(#007FFF,#4DA3FF);
+  --m-accent-hover:light-dark(#006BE0,#318EF5);
+  --m-accent-pill:light-dark(#D6E8FF,rgba(77,163,255,0.18));
+  --m-accent-soft:light-dark(#EBF4FF,rgba(77,163,255,0.12));
+  --m-danger:light-dark(#D93025,#F87171);
+  --m-danger-line:light-dark(#F3B8B4,rgba(248,113,113,0.45));
+  --m-danger-soft:light-dark(#FEF2F2,rgba(248,113,113,0.12));
+  --m-chip-bg:light-dark(#F2F3F5,#242832);
+  --m-chip-hover:light-dark(#E6F0FF,rgba(77,163,255,0.18));
+  --m-shadow-btn:light-dark(0 1px 1.5px rgba(15,23,42,0.04),0 1px 2px rgba(0,0,0,0.28));
+  --m-shadow-modal:light-dark(0 16px 40px rgba(15,23,42,0.14),0 20px 48px rgba(0,0,0,0.52));
+  --m-backdrop:light-dark(rgba(15,23,42,0.20),rgba(0,0,0,0.46));
+  --m-ease:cubic-bezier(0.22,1,0.36,1);
+  --m-mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  flex:1;
+  min-width:0;
+  min-height:0;
+  display:flex;
+  overflow:hidden;
+  background:var(--m-bg);
+  color:var(--m-text);
+  font:13.5px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Text","Helvetica Neue",sans-serif;
+  position:relative;
+}
+:is([data-theme="dark"],[data-color-scheme="dark"],.dark) .mem-app { color-scheme:dark }
+:where(.mem-app *,.mem-app *::before,.mem-app *::after) { box-sizing:border-box }
+:where(.mem-app button,.mem-app input,.mem-app textarea,.mem-app select) { font:inherit; color:inherit }
+:where(.mem-app button) {
+  cursor:pointer; border:1px solid transparent; background:transparent; padding:0; margin:0; border-radius:7px;
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  transition:background-color 140ms var(--m-ease),border-color 140ms var(--m-ease),color 140ms var(--m-ease),opacity 140ms var(--m-ease);
+}
+:where(.mem-app button:disabled) { cursor:not-allowed; opacity:0.42 }
+:where(.mem-app button:focus-visible,.mem-app input:focus-visible,.mem-app textarea:focus-visible,.mem-app select:focus-visible) {
+  outline:2px solid var(--m-accent); outline-offset:-1px;
+}
+.mem-app .tnum { font-variant-numeric:tabular-nums }
+.mem-app .mono { font-family:var(--m-mono) }
+
+.mem-app .m-sidebar {
+  width:220px; flex:none; background:var(--m-sidebar); border-right:1px solid var(--m-line);
+  display:flex; flex-direction:column; min-height:0; padding:14px 10px 12px; overflow-y:auto;
+}
+.mem-app .m-acct-row { display:flex; align-items:center; gap:8px; padding:4px 8px 14px; min-width:0 }
+.mem-app .m-avatar {
+  width:24px; height:24px; border-radius:6px; background:var(--m-accent-pill); color:var(--m-accent);
+  font-size:11.5px; font-weight:650; display:grid; place-items:center; flex:none;
+}
+.mem-app .m-acct-name { font-size:13.5px; font-weight:600; color:var(--m-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.mem-app .m-acct-sub { margin-left:auto; font-size:11px; color:var(--m-muted); white-space:nowrap; flex:none }
+.mem-app .m-nav-group { display:flex; flex-direction:column; gap:2px }
+.mem-app .m-nav-item {
+  width:100%; height:34px; padding:0 10px; border-radius:8px; justify-content:flex-start; text-align:left;
+  font-size:13.5px; font-weight:450; color:var(--m-text); gap:9px; white-space:nowrap;
+}
+.mem-app .m-nav-item svg { color:var(--m-text-2); flex:none }
+.mem-app .m-nav-item:hover { background:var(--m-hover) }
+.mem-app .m-nav-item.active { background:var(--m-accent-pill); color:var(--m-accent); font-weight:550 }
+.mem-app .m-nav-item.active svg { color:var(--m-accent) }
+.mem-app .m-nav-label-txt { overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0 }
+.mem-app .m-nav-count { margin-left:auto; font-size:12px; font-weight:500; color:var(--m-muted); flex:none }
+.mem-app .m-nav-item.active .m-nav-count { color:var(--m-accent) }
+.mem-app .m-nav-sep { height:1px; background:var(--m-line); margin:14px 8px 12px; flex:none }
+.mem-app .m-sec-head { display:flex; align-items:center; justify-content:space-between; padding:0 4px 4px 8px; color:var(--m-muted) }
+.mem-app .m-sec-toggle { height:24px; padding:0 4px 0 0; font-size:11.5px; font-weight:550; color:var(--m-muted); gap:4px }
+.mem-app .m-sec-toggle:hover { color:var(--m-text-2) }
+.mem-app .m-icon-sm { width:24px; height:24px; border-radius:6px; color:var(--m-muted) }
+.mem-app .m-icon-sm:hover { background:var(--m-hover); color:var(--m-text) }
+.mem-app .m-nav-item.note { height:31px; padding:0 10px; font-size:13px; color:var(--m-text-2) }
+.mem-app .m-nav-item.note:hover { color:var(--m-text) }
+.mem-app .m-nav-item.note.active { color:var(--m-accent) }
+.mem-app .m-sidebar-spacer { flex:1; min-height:20px }
+.mem-app .m-history-btn {
+  width:100%; height:32px; padding:0 10px; border-radius:8px; justify-content:flex-start;
+  font-size:12.5px; font-weight:450; color:var(--m-muted); gap:8px;
+}
+.mem-app .m-history-btn:hover { background:var(--m-hover); color:var(--m-text-2) }
+
+.mem-app .m-canvas { flex:1; min-width:0; min-height:0; overflow-y:auto; background:var(--m-bg); padding:32px 44px 48px }
+.mem-app .m-doc { max-width:720px; width:100%; display:flex; flex-direction:column }
+.mem-app .m-doc-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:20px }
+.mem-app .m-doc-title-wrap { display:flex; flex-direction:column; gap:4px; min-width:0 }
+.mem-app .m-doc-title-row { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap }
+.mem-app .m-doc-title { margin:0; font-size:20px; font-weight:600; letter-spacing:-0.02em; line-height:1.3; color:var(--m-text) }
+.mem-app .m-file-meta { font-size:12px; color:var(--m-muted); font-weight:400 }
+.mem-app .m-doc-sub { margin:0; font-size:13px; color:var(--m-text-2); line-height:1.55 }
+.mem-app .m-doc-actions { display:flex; align-items:center; gap:8px; flex:none; padding-top:2px }
+
+.mem-app .m-btn {
+  height:30px; padding:0 12px; border-radius:7px; border:1px solid var(--m-border); background:var(--m-bg);
+  color:var(--m-text); font-size:12.5px; font-weight:500; white-space:nowrap; box-shadow:var(--m-shadow-btn);
+}
+.mem-app .m-btn:hover:not(:disabled) { background:var(--m-hover); border-color:var(--m-border) }
+.mem-app .m-btn.sm { height:26px; padding:0 10px; font-size:12px }
+.mem-app .m-btn.primary { background:var(--m-accent); border-color:var(--m-accent); color:#FFFFFF; box-shadow:none }
+.mem-app .m-btn.primary:hover:not(:disabled) { background:var(--m-accent-hover); border-color:var(--m-accent-hover); color:#FFFFFF }
+.mem-app .m-btn.ghost { border-color:transparent; background:transparent; color:var(--m-text-2); box-shadow:none }
+.mem-app .m-btn.ghost:hover:not(:disabled) { background:var(--m-hover); color:var(--m-text) }
+.mem-app .m-btn.ghost-danger { border-color:transparent; background:transparent; color:var(--m-muted); box-shadow:none }
+.mem-app .m-btn.ghost-danger:hover:not(:disabled) { background:var(--m-danger-soft); color:var(--m-danger) }
+
+.mem-app .soul-body { display:flex; flex-direction:column; gap:26px; padding-top:6px }
+.mem-app .soul-section { display:flex; flex-direction:column; gap:10px }
+.mem-app .soul-section + .soul-section { padding-top:24px; border-top:1px solid var(--m-line-soft) }
+.mem-app .soul-h { margin:0; font-size:13px; font-weight:600; color:var(--m-text-2); letter-spacing:0.01em }
+.mem-app .soul-prose { margin:0; font-size:14.5px; line-height:1.78; color:var(--m-text); white-space:pre-wrap }
+.mem-app .soul-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:10px }
+.mem-app .soul-list li { position:relative; padding-left:16px; font-size:14px; line-height:1.75; color:var(--m-text) }
+.mem-app .soul-list li::before { content:""; position:absolute; left:0; top:10px; width:5px; height:5px; border-radius:50%; background:var(--m-border) }
+.mem-app .soul-never { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:10px }
+.mem-app .soul-never li { padding:2px 0 2px 14px; border-left:2px solid var(--m-danger-line); font-size:14px; line-height:1.72; color:var(--m-text) }
+.mem-app .soul-proposal {
+  margin-bottom:18px; padding:14px 16px; border-radius:10px; border:1px solid var(--m-accent-pill);
+  background:var(--m-accent-soft); display:flex; flex-direction:column; gap:8px;
+}
+.mem-app .soul-proposal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; font-weight:600 }
+.mem-app .soul-proposal-rule { margin:0; font-size:13.5px; color:var(--m-text); line-height:1.6 }
+
+.mem-app .mem-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:14px }
+.mem-app .m-search {
+  flex:1; height:34px; border-radius:8px; background:var(--m-input-bg); border:1px solid transparent;
+  display:flex; align-items:center; gap:8px; padding:0 11px; color:var(--m-muted);
+  transition:background-color 140ms var(--m-ease),border-color 140ms var(--m-ease);
+}
+.mem-app .m-search:focus-within { background:var(--m-bg); border-color:var(--m-accent); color:var(--m-text) }
+.mem-app .m-search input { border:0; background:transparent; outline:none; width:100%; font-size:13px; color:var(--m-text) }
+.mem-app .m-search input::placeholder { color:var(--m-muted) }
+.mem-app .m-clear-btn { width:20px; height:20px; border-radius:50%; color:var(--m-muted); font-size:14px; flex:none }
+.mem-app .m-clear-btn:hover { background:var(--m-hover); color:var(--m-text) }
+
+.mem-app .mem-composer {
+  padding:12px 14px; margin-bottom:10px; border-radius:10px; border:1px solid var(--m-accent);
+  background:var(--m-bg); display:flex; flex-direction:column; gap:10px;
+}
+.mem-app .mem-composer input { border:0; outline:none; background:transparent; font-size:14px; line-height:1.5; color:var(--m-text); width:100% }
+.mem-app .mem-composer input::placeholder { color:var(--m-muted) }
+.mem-app .mem-composer-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--m-line-soft); flex-wrap:wrap }
+.mem-app .mem-topic-select { height:26px; padding:0 8px; border-radius:6px; border:1px solid var(--m-line); background:var(--m-input-bg); font-size:12px; color:var(--m-text-2) }
+
+.mem-app .mem-list { display:flex; flex-direction:column; border-top:1px solid var(--m-line-soft) }
+.mem-app .mem-row {
+  display:flex; align-items:flex-start; gap:16px; padding:13px 6px; border-bottom:1px solid var(--m-line-soft);
+  border-radius:6px; transition:background-color 140ms var(--m-ease);
+}
+.mem-app .mem-row:hover { background:var(--m-hover) }
+.mem-app .mem-row.is-new { background:var(--m-accent-soft) }
+.mem-app .mem-date { width:42px; flex:none; font-family:var(--m-mono); font-size:12px; color:var(--m-muted); padding-top:2px }
+.mem-app .mem-main {
+  flex:1; min-width:0; font-size:14px; line-height:1.62; color:var(--m-text); word-break:break-word;
+  display:flex; flex-wrap:wrap; align-items:center; column-gap:8px; row-gap:5px;
+}
+.mem-app .mem-main mark { background:#FEF08A; color:#1F2329; padding:0 2px; border-radius:3px }
+.mem-app .mem-ref {
+  display:inline-flex; align-items:center; gap:3px; height:20px; padding:0 7px; border-radius:999px;
+  background:var(--m-chip-bg); color:var(--m-text-2); font-size:11.5px; font-weight:450; flex:none;
+}
+.mem-app .mem-ref:hover { background:var(--m-chip-hover); color:var(--m-accent) }
+.mem-app .mem-actions { display:flex; align-items:center; gap:2px; flex:none; opacity:0; transition:opacity 120ms var(--m-ease) }
+.mem-app .mem-row:hover .mem-actions, .mem-app .mem-row:focus-within .mem-actions { opacity:1 }
+.mem-app .mem-edit-row { display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap }
+.mem-app .mem-edit-row input {
+  flex:1; min-width:180px; height:30px; padding:0 10px; border-radius:7px; border:1px solid var(--m-accent);
+  background:var(--m-bg); font-size:13.5px;
+}
+.mem-app .mem-empty { padding:44px 12px; text-align:center; color:var(--m-muted); font-size:13.5px }
+
+.mem-app .md-prose { display:flex; flex-direction:column; gap:14px; padding-top:6px }
+.mem-app .md-prose h3 { margin:14px 0 0; font-size:14px; font-weight:600; color:var(--m-text); padding-bottom:6px; border-bottom:1px solid var(--m-line-soft) }
+.mem-app .md-prose h3:first-child { margin-top:0 }
+.mem-app .md-prose ul { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:8px }
+.mem-app .md-prose li { position:relative; padding-left:16px; font-size:14px; line-height:1.72; color:var(--m-text) }
+.mem-app .md-prose li::before { content:""; position:absolute; left:0; top:10px; width:4px; height:4px; border-radius:50%; background:var(--m-muted) }
+.mem-app .md-prose p { margin:0; font-size:14px; line-height:1.75; color:var(--m-text) }
+.mem-app .md-textarea {
+  width:100%; min-height:360px; padding:16px 18px; border-radius:10px; border:1px solid var(--m-border);
+  background:var(--m-input-bg); font-family:var(--m-mono); font-size:13px; line-height:1.72; color:var(--m-text); resize:vertical;
+}
+.mem-app .md-textarea:focus { border-color:var(--m-accent); background:var(--m-bg) }
+.mem-app .backlinks { margin-top:34px; padding-top:18px; border-top:1px solid var(--m-line-soft); display:flex; flex-direction:column; gap:8px }
+.mem-app .backlinks-title { font-size:12px; font-weight:550; color:var(--m-muted) }
+.mem-app .backlink-item {
+  width:100%; padding:6px 8px; border-radius:7px; justify-content:flex-start; text-align:left; gap:10px; font-size:13px; color:var(--m-text-2);
+}
+.mem-app .backlink-item:hover { background:var(--m-hover); color:var(--m-text) }
+
+.mem-app .m-overlay {
+  position:absolute; inset:0; z-index:30; background:var(--m-backdrop);
+  display:flex; align-items:center; justify-content:center; padding:24px;
+}
+.mem-app .m-dialog {
+  width:100%; max-width:460px; max-height:560px; background:var(--m-bg); border-radius:14px;
+  box-shadow:var(--m-shadow-modal); border:1px solid var(--m-line); display:flex; flex-direction:column; overflow:hidden;
+}
+.mem-app .m-dialog-head { padding:16px 20px 14px; border-bottom:1px solid var(--m-line); display:flex; align-items:center; justify-content:space-between; gap:12px }
+.mem-app .m-dialog-head h3 { margin:0; font-size:15px; font-weight:600 }
+.mem-app .m-dialog-body { padding:8px 20px 18px; overflow-y:auto; display:flex; flex-direction:column }
+.mem-app .m-timeline-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--m-line-soft) }
+.mem-app .m-timeline-row:last-child { border-bottom:0 }
+.mem-app .m-tl-info { display:flex; flex-direction:column; gap:2px; min-width:0 }
+.mem-app .m-tl-title { font-size:13.5px; color:var(--m-text); font-weight:450; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.mem-app .m-tl-time { font-size:11.5px; color:var(--m-muted) }
+.mem-app .m-tl-now { font-size:12px; color:var(--m-accent); font-weight:500; padding:0 6px; flex:none }
+.mem-app .m-field { display:flex; flex-direction:column; gap:6px; padding-top:10px }
+.mem-app .m-field label { font-size:12.5px; font-weight:500; color:var(--m-text-2) }
+.mem-app .m-field input { height:36px; padding:0 11px; border-radius:8px; border:1px solid var(--m-border); background:var(--m-bg); font-size:13.5px }
+.mem-app .m-field input:focus { border-color:var(--m-accent) }
+.mem-app .m-field-hint { font-size:12px; color:var(--m-muted) }
+.mem-app .m-field-error { font-size:12px; color:var(--m-danger) }
+.mem-app .m-dialog-foot { display:flex; justify-content:flex-end; gap:8px; padding:12px 20px 16px; border-top:1px solid var(--m-line-soft) }
+
+.im-app .dt-correct-modes { display:flex; gap:6px; flex-wrap:wrap }
+.im-app .dt-mode-pill {
+  height:26px; padding:0 10px; border-radius:999px; border:1px solid var(--im-border);
+  background:var(--im-bg); color:var(--im-text-2); font-size:11.5px; font-weight:500;
+}
+.im-app .dt-mode-pill:hover { background:var(--im-hover); color:var(--im-text) }
+.im-app .dt-mode-pill.active { background:var(--im-accent-soft); border-color:var(--im-accent-border); color:var(--im-accent); font-weight:600 }
+.im-app .dt-soul-proposal {
+  background:var(--im-bg); border:1px solid var(--im-accent-border); border-radius:8px;
+  padding:9px 11px; display:flex; flex-direction:column; gap:6px; font-size:12px;
+}
+.im-app .dt-soul-proposal pre {
+  margin:0; padding:7px 9px; border-radius:6px; background:var(--im-subtle);
+  font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; word-break:break-word; max-height:140px; overflow-y:auto;
+}
+
+@media (max-width: 960px) {
+  .mem-app .m-sidebar { width:200px }
+  .mem-app .m-canvas { padding:26px 28px 40px }
+}
+@media (max-width: 720px) {
+  .mem-app .m-sidebar { width:176px }
+  .mem-app .m-canvas { padding:20px 18px 32px }
+}

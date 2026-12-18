@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { parse } from 'yaml'
 import { z } from 'zod'
-import { escapeXml, redactPaths } from './memory/injector.ts'
+import { escapeXml, redactPaths } from './memory/prompt-composer.ts'
 import type { Memory } from './memory/ledger.ts'
 
 export interface SkillRef {

@@ -1,162 +1,231 @@
-import { Activity } from './activity.tsx'
-import { useState } from 'react'
-import type { ImResponses } from '../../app/im-http.ts'
+import { useEffect, useState } from 'react'
 import { usePoll } from '../api.ts'
-import { Button, Modal } from '../controls.tsx'
-import { Toggle } from '../im/shared.tsx'
 import { useAction, usePanel } from '../provider.tsx'
+import { HistoryModal, NewTopicModal } from './modals.tsx'
+import { EntriesView, SoulView, TopicView } from './views.tsx'
 
-const categories = { 'proactive-dm': '主动私聊', 'dm-reply': '私聊回复', group: '群消息' }
-type Category = keyof typeof categories
-type Cards = ImResponses['GET memory/rules']
-type Notes = ImResponses['GET memory/notes']
-type History = ImResponses['GET memory/snapshots']
-type Editor = { id?: string; revision: number; category: Category; text: string; title: string; checks: string }
-type Reload = () => Promise<void>
+type ViewState = 'soul' | 'memory' | `topic:${string}`
 
-function Preview({ scope, close }: { scope: string; close: () => void }) {
-  const { im } = usePanel()
-  const { data, error } = usePoll(() => im('GET memory/preview-injection', { query: { scope } }), [im, scope])
-  return <Modal open title="分层上下文注入预览" closeLabel="关闭" onClose={close} footer={<Button variant="primary" onClick={close}>关闭</Button>}>
-    {error ? <p role="alert">预览失败</p> : !data ? '读取中…' : <>
-      <small>约 {data.approxTokens} tokens</small><pre className="dt-pre">{data.xml}</pre>
-    </>}
-  </Modal>
+function NavIcon({ kind }: { kind: 'soul' | 'memory' | 'note' | 'clock' | 'plus' }) {
+  if (kind === 'soul') return <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="5.2" r="2.6" stroke="currentColor" strokeWidth="1.35" />
+    <path d="M3.2 13.4c.7-2.4 2.5-3.6 4.8-3.6s4.1 1.2 4.8 3.6" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+  if (kind === 'memory') return <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M3 4.2h10M3 8h10M3 11.8h6.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+  if (kind === 'note') return <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M4.2 2.2h4.8l3.2 3.2v8.4a.8.8 0 01-.8.8H4.2a.8.8 0 01-.8-.8V3a.8.8 0 01.8-.8z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M8.8 2.2v3.3h3.4" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+  if (kind === 'clock') return <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 5v3.2l2.1 1.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+  return <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
 }
 
-function Rules({ data, reload }: { data: Cards; reload: Reload }) {
+export function MemoryCenterPage({ initialView }: { initialView?: string }) {
   const { im, notify } = usePanel()
-  const { scope, revision, rules } = data
-  const [edit, set] = useState<Editor>()
-  const mutate = useAction(async (action: () => Promise<unknown>) => {
-    try { await action(); set(undefined) }
-    finally { await reload() }
-  })
-  const save = () => mutate.run(async () => {
-    if (!edit) return
-    const body = { scope, baseRevision: edit.revision, category: edit.category, title: edit.title.trim() || undefined,
-      text: edit.text, checks: edit.checks.split(/[，,\n]/).map(item => item.trim()).filter(Boolean) }
-    const result = edit.id ? await im('PATCH memory/rules/:id', { id: edit.id, body }) : await im('POST memory/rules', { body })
-    notify(edit.id && result.rule.id !== edit.id ? '已创建新规矩，原规矩仍保留' : '已保存规矩')
-  })
-  const disabled = mutate.busy || !!edit
-  return <div data-testid="memory-center-rules">
-    {edit && <section className="dt-inline-box">
-      <label>分类<select value={edit.category} onChange={event => set({ ...edit, category: event.target.value as Category })}>
-        {Object.entries(categories).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      <input aria-label="规矩标题" placeholder="标题（可选）" value={edit.title} onChange={event => set({ ...edit, title: event.target.value })} />
-      <textarea rows={4} aria-label="规矩正文" placeholder="写下工作规矩" maxLength={4000} value={edit.text} onChange={event => set({ ...edit, text: event.target.value })} />
-      <input aria-label="确定性检查" placeholder="检查项用逗号分隔" value={edit.checks} onChange={event => set({ ...edit, checks: event.target.value })} />
-      {edit.revision !== revision && <p role="alert">版本已更新，请保留修改并重新读取规矩。</p>}
-      <div className="dt-draft-actions">
-        <button className="dt-btn primary" disabled={mutate.busy || edit.revision !== revision || !edit.text.trim()} onClick={save}>保存</button>
-        <button className="dt-btn" disabled={mutate.busy} onClick={() => set(undefined)}>取消</button>
-        {edit.id && <small>改写正文将生成新规矩并保留原规矩。</small>}
-      </div>
-    </section>}
-    {Object.entries(categories).map(([category, label]) => <section key={category}>
-      <h3 className="sa-head">{label}<button className="im-chip" disabled={disabled} onClick={() =>
-        set({ revision, category: category as Category, text: '', title: '', checks: '' })}>添加规矩</button></h3>
-      <div className="sa-rules-grid">{rules.filter(rule => rule.category === category).map(rule =>
-        <article className={'sa-rule' + (rule.enabled ? '' : ' off')} key={rule.id}>
-          <div className="sa-rule-top"><span className="sa-rule-id" title={rule.id}>{rule.id.slice(0, 8)}</span>
-            <span className="dt-gtag">{label}</span>
-            <Toggle checked={rule.enabled} disabled={disabled} label={rule.title} toggle={() =>
-              mutate.run(() => im('PATCH memory/rules/:id', { id: rule.id, body: { scope, baseRevision: revision, enabled: !rule.enabled } }))} />
-          </div>
-          <strong>{rule.title}</strong><div>{rule.text}</div>
-          <div className="dt-quick-chips">{rule.checks.map(check => <span className="sa-check-tag" key={check}>✓ {check}</span>)}</div>
-          <div className="dt-draft-actions"><button className="dt-btn" disabled={disabled} onClick={() =>
-            set({ ...rule, revision, checks: rule.checks.join(', ') })}>编辑</button>
-            <button className="dt-btn ghost" disabled={disabled} onClick={() =>
-              mutate.run(() => im('DELETE memory/rules/:id', { id: rule.id, body: { scope, baseRevision: revision } }))}>删除</button>
-          </div>
-        </article>)}</div>
-    </section>)}
-  </div>
-}
+  const resolved: ViewState = initialView === 'soul' ? 'soul'
+    : initialView?.startsWith('topic:') ? initialView as ViewState : 'memory'
+  const [view, setView] = useState<ViewState>(resolved)
+  const [notesOpen, setNotesOpen] = useState(true)
+  const [modal, setModal] = useState<'history' | 'new-note'>()
+  const [flashId, setFlashId] = useState<string>()
+  const [createdTopic, setCreatedTopic] = useState<string>()
 
-function Background({ data, reload }: { data: Notes; reload: Reload }) {
-  const { im, notify } = usePanel()
-  const { scope, revision, files, notes } = data
-  const [file, select] = useState<Notes['files'][number]>('MEMORY.md')
-  const [edit, set] = useState<{ value: string; revision: number }>()
-  const action = useAction(async (organize: boolean) => {
-    try {
-      if (organize) await im('POST memory/organize', { body: { scope, baseRevision: revision } })
-      else if (edit) await im('PUT memory/notes/:id', { id: file, body: { scope, baseRevision: edit.revision, content: edit.value } })
-      set(undefined)
-      notify(organize ? 'Steward 已整理背景记忆' : '已保存并生成快照')
-    } finally { await reload() }
-  })
-  return <div data-testid="memory-center-notes" className="sa-notes-layout">
-    <div className="sa-file-list">{files.map(name => <button key={name} disabled={!!edit || action.busy}
-      className={'sa-file-btn' + (name === file ? ' active' : '')} onClick={() => select(name)}>{name}</button>)}
-      <button className="im-chip primary" disabled={!!edit || action.busy} onClick={() => action.run(true)}>立即整理（Steward）</button>
+  useEffect(() => {
+    if (initialView === 'soul') setView('soul')
+    else if (initialView?.startsWith('topic:')) setView(initialView as ViewState)
+  }, [initialView])
+
+  const accountPoll = usePoll(() => im('GET memory/account'), [im], 5000)
+  const activeTopic = view.startsWith('topic:') ? view.slice(6) : undefined
+  const topicPoll = usePoll(
+    () => activeTopic ? im('GET memory/topics/:topic', { topic: activeTopic }) : Promise.resolve(undefined),
+    [im, activeTopic],
+    5000,
+  )
+  const historyPoll = usePoll(
+    () => modal === 'history' ? im('GET memory/snapshots') : Promise.resolve(undefined),
+    [im, modal],
+    5000,
+  )
+
+  useEffect(() => {
+    if (!modal) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setModal(undefined) }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [modal])
+
+  const reloadAll = async () => {
+    await Promise.all([accountPoll.reload(), activeTopic ? topicPoll.reload() : Promise.resolve(), modal === 'history' ? historyPoll.reload() : Promise.resolve()])
+  }
+
+  const mutate = useAction(async (work: () => Promise<void>) => {
+    await work()
+  }, { reload: reloadAll })
+
+  const data = accountPoll.data
+  const accountName = data?.account?.name?.trim() || ''
+  const avatarChar = accountName ? Array.from(accountName)[0]! : '记'
+
+  const saveSoul = async (raw: string) => {
+    await mutate.run(async () => {
+      await im('PUT memory/soul', { body: { raw, baseRevision: data?.revision } })
+      notify('已保存灵魂')
+    })
+  }
+
+  const confirmProposal = async (proposalId: string) => {
+    await mutate.run(async () => {
+      await im('POST memory/soul/confirm', { body: { proposalId, baseRevision: data?.revision } })
+      notify('已更新灵魂')
+    })
+  }
+
+  const addEntry = async (text: string, topic?: string) => {
+    await mutate.run(async () => {
+      const result = await im('POST memory/entries', { body: { text, ...(topic ? { topic } : {}), baseRevision: data?.revision } })
+      setFlashId(result.entry.id)
+      notify('已记住')
+    })
+  }
+
+  const editEntry = async (id: string, text: string) => {
+    await mutate.run(async () => {
+      const result = await im('PATCH memory/entries/:id', { id, body: { text, baseRevision: data?.revision } })
+      setFlashId(result.entry.id)
+      notify('已保存')
+    })
+  }
+
+  const forgetEntry = async (id: string) => {
+    await mutate.run(async () => {
+      await im('DELETE memory/entries/:id', { id, body: { baseRevision: data?.revision } })
+      notify('已遗忘该记忆')
+    })
+  }
+
+  const organize = async () => {
+    await mutate.run(async () => {
+      const result = await im('POST memory/organize', { body: { baseRevision: data?.revision } })
+      const removed = result.stats.deduplicatedEntries
+      notify(removed > 0 ? `已整理 ${removed} 条重复记忆` : '已完成记忆整理')
+    })
+  }
+
+  const createTopic = async (file: string) => {
+    await mutate.run(async () => {
+      const heading = file.replace(/\.md$/, '')
+      await im('PUT memory/topics/:topic', { topic: file, body: { content: `## ${heading}\n- \n`, baseRevision: data?.revision } })
+      setModal(undefined)
+      setNotesOpen(true)
+      setCreatedTopic(file)
+      setView(`topic:${file}`)
+      notify(`已创建 ${file}`)
+    })
+  }
+
+  const saveTopic = async (file: string, content: string) => {
+    await mutate.run(async () => {
+      await im('PUT memory/topics/:topic', { topic: file, body: { content, baseRevision: data?.revision } })
+      setCreatedTopic(undefined)
+      notify('已保存')
+    })
+  }
+
+  const deleteTopic = async (file: string) => {
+    await mutate.run(async () => {
+      await im('DELETE memory/topics/:topic', { topic: file, body: { baseRevision: data?.revision } })
+      setView('memory')
+      notify(`已删除 ${file}`)
+    })
+  }
+
+  const restoreSnapshot = async (snapshotId: string) => {
+    await mutate.run(async () => {
+      await im('POST memory/rollback', { body: { snapshotId, baseRevision: data?.revision ?? 0 } })
+      setModal(undefined)
+      notify('已恢复到所选版本')
+    })
+  }
+
+  return <div className="im-app"><div className="im-stage">
+    <div className="mem-app" data-testid="memory-center">
+      <aside className="m-sidebar" aria-label="记忆目录">
+        <div className="m-acct-row" title={accountName ? `${accountName}的钉钉账号记忆，所有私聊与群聊通用` : '钉钉账号记忆，所有私聊与群聊通用'}>
+          <span className="m-avatar">{avatarChar}</span>
+          <span className="m-acct-name">账号记忆</span>
+          <span className="m-acct-sub">钉钉</span>
+        </div>
+
+        <div className="m-nav-group">
+          <button className={'m-nav-item' + (view === 'soul' ? ' active' : '')} type="button" data-testid="nav-soul" title="SOUL.md"
+            onClick={() => { setCreatedTopic(undefined); setView('soul') }}>
+            <NavIcon kind="soul" />
+            <span className="m-nav-label-txt">灵魂</span>
+          </button>
+          <button className={'m-nav-item' + (view === 'memory' ? ' active' : '')} type="button" data-testid="nav-memory" title="MEMORY.md"
+            onClick={() => { setCreatedTopic(undefined); setView('memory') }}>
+            <NavIcon kind="memory" />
+            <span className="m-nav-label-txt">长期记忆</span>
+            <span className="m-nav-count tnum" data-testid="nav-memory-count">{data?.entries.length ?? 0}</span>
+          </button>
+        </div>
+
+        <div className="m-nav-sep" />
+
+        <div className="m-sec-head">
+          <button className="m-sec-toggle" type="button" aria-expanded={notesOpen} onClick={() => setNotesOpen(v => !v)}>
+            <span>{notesOpen ? '▾' : '▸'}</span>
+            <span>详细笔记</span>
+          </button>
+          <button className="m-icon-sm" type="button" data-testid="btn-new-note" title="新建详细笔记" aria-label="新建详细笔记"
+            onClick={() => setModal('new-note')}>
+            <NavIcon kind="plus" />
+          </button>
+        </div>
+
+        {notesOpen && <div className="m-nav-group">
+          {(data?.topics ?? []).map(item => <button key={item.file} type="button"
+            className={'m-nav-item note' + (view === `topic:${item.file}` ? ' active' : '')}
+            data-testid={`nav-note-${item.file}`} title={`memory/${item.file}`}
+            onClick={() => { setCreatedTopic(undefined); setView(`topic:${item.file}`) }}>
+            <NavIcon kind="note" />
+            <span className="m-nav-label-txt mono">{item.file}</span>
+          </button>)}
+        </div>}
+
+        <div className="m-sidebar-spacer" />
+
+        <button className="m-history-btn" type="button" data-testid="btn-open-history" onClick={() => setModal('history')}>
+          <NavIcon kind="clock" />
+          <span>历史版本</span>
+        </button>
+      </aside>
+
+      <main className="m-canvas" aria-live="polite">
+        {accountPoll.error && <p role="alert" style={{ color: 'var(--m-danger)' }}>无法读取账号记忆，请检查服务连接。</p>}
+        {!data && !accountPoll.error && <div className="mem-empty">读取中…</div>}
+        {data && view === 'soul' && <SoulView account={data} busy={mutate.busy} onSave={saveSoul} onConfirmProposal={confirmProposal} />}
+        {data && view === 'memory' && <EntriesView account={data} busy={mutate.busy} flashId={flashId}
+          onAdd={addEntry} onEdit={editEntry} onForget={forgetEntry} onOrganize={organize}
+          onOpenTopic={file => { setNotesOpen(true); setView(`topic:${file}`) }} />}
+        {data && activeTopic && topicPoll.data && <TopicView file={activeTopic} content={topicPoll.data.content}
+          entries={data.entries} busy={mutate.busy} initialEditing={createdTopic === activeTopic}
+          onSave={saveTopic} onDelete={deleteTopic}
+          onJumpEntry={id => { setFlashId(id); setView('memory') }} />}
+      </main>
+
+      {modal === 'history' && <HistoryModal data={historyPoll.data} busy={mutate.busy}
+        onClose={() => setModal(undefined)} onRestore={restoreSnapshot} />}
+      {modal === 'new-note' && <NewTopicModal existing={(data?.topics ?? []).map(item => item.file)} busy={mutate.busy}
+        onClose={() => setModal(undefined)} onCreate={createTopic} />}
     </div>
-    <div><div className="sa-head"><strong>{file}</strong>
-      {edit && <button className="dt-btn" disabled={action.busy} onClick={() => set(undefined)}>放弃修改</button>}
-      <button className="dt-btn primary" disabled={action.busy || !edit || edit.revision !== revision} onClick={() => action.run(false)}>保存并生成快照</button>
-    </div>
-    {edit && edit.revision !== revision && <p role="alert">版本已更新，当前输入已保留。请复制后重新读取。</p>}
-    <textarea className="sa-md-editor" aria-label={file} value={edit?.value ?? notes[file] ?? ''} maxLength={48000} disabled={action.busy}
-      onChange={event => set({ value: event.target.value, revision: edit?.revision ?? revision })} /></div>
-  </div>
-}
-
-function Snapshots({ data, reload }: { data: History; reload: Reload }) {
-  const { im, notify } = usePanel()
-  const rollback = useAction(async (snapshotId: string) => {
-    try {
-      const result = await im('POST memory/rollback', { body: { scope: data.scope, baseRevision: data.revision, snapshotId } })
-      notify('已回滚，生成版本 v' + result.revision)
-    } finally { await reload() }
-  })
-  return <div data-testid="memory-center-history"><table className="sa-table">
-    <thead><tr><th>版本</th><th>时间</th><th>写入来源</th><th>变更摘要</th><th>操作</th></tr></thead>
-    <tbody>{data.items.map(item => <tr key={item.id}>
-      <td>v{item.revision}</td><td>{new Date(item.time).toLocaleString()}</td><td>{item.actor}</td><td>{item.summary}</td>
-      <td>{item.revision === data.revision ? <span className="dt-state-tag done">当前生效</span>
-        : <button className="dt-btn" disabled={rollback.busy} onClick={() => rollback.run(item.id)}>一键回滚</button>}</td>
-    </tr>)}</tbody>
-  </table>{!data.items.length && <p>当前作用域暂无快照</p>}</div>
-}
-
-function Workspace({ scope }: { scope: string }) {
-  const { im } = usePanel()
-  const [tab, set] = useState('工作规矩')
-  const [preview, show] = useState(false)
-  const { data, error, reload } = usePoll(async () => {
-    const query = { scope }
-    const [rules, notes, history] = await Promise.all([im('GET memory/rules', { query }), im('GET memory/notes', { query }),
-      im('GET memory/snapshots', { query })])
-    return { rules, notes, history }
-  }, [im, scope])
-  return <div className="sa-card">
-    <header className="sa-head">
-      <div className="dt-seg">{['工作规矩','背景记忆','版本与回滚'].map(name =>
-        <button className={tab === name ? 'active' : ''} key={name} onClick={() => set(name)}>{name}</button>)}</div>
-      <button className="im-chip primary" onClick={() => show(true)}>预览注入</button>
-    </header>
-    {error && <p role="alert">无法刷新当前记忆工作区，请检查服务连接。</p>}
-    {data && (tab === '工作规矩' ? <Rules data={data.rules} reload={reload} />
-      : tab === '背景记忆' ? <Background data={data.notes} reload={reload} /> : <Snapshots data={data.history} reload={reload} />)}
-    {preview && <Preview scope={scope} close={() => show(false)} />}
-  </div>
-}
-
-export function MemoryCenterPage({ conversation }: { conversation?: string }) {
-  const { call } = usePanel()
-  const [scope, set] = useState(conversation ? 'conv:' + conversation : 'dingtalk:default')
-  const { data } = usePoll(() => call('GET dingtalk/conversations'), [call])
-  return <div className="im-app"><div className="im-stage"><div className="sa-page"><div className="sa-inner">
-    <header className="sa-head"><div><h2>Superagent 统一长期记忆中心</h2><small>Steward 仅整理背景记忆，工作规矩由你管理。</small></div>
-      <select aria-label="记忆作用域" value={scope} onChange={event => set(event.target.value)}>
-        <option value="dingtalk:default">钉钉 · 个人账号</option><option value="shared">跨渠道共享 (shared)</option>
-        {data?.items.map(item => <option key={item.id} value={'conv:' + item.id}>{item.title}</option>)}
-      </select>
-    </header>
-    <Workspace key={JSON.stringify([data?.profile, scope])} scope={scope} />
-    {data?.profile && scope.startsWith('conv:') && <Activity key={JSON.stringify([data.profile, scope])} profile={data.profile} conversation={scope.slice(5)} />}
-  </div></div></div></div>
+  </div></div>
 }

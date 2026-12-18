@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Generate } from './memory-port.ts'
 import type { BrainPort, InboundMessageEvent, SourceResult } from './orchestrator-port.ts'
 import { MemoryCenter } from './memory/center.ts'
-import { redactPaths } from './memory/injector.ts'
+import { redactPaths } from './memory/prompt-composer.ts'
 
 const response = z.union([
   z.object({ kind: z.literal('reply').optional(), text: z.string(), citedUrls: z.array(z.string()).optional() }).strict(),
@@ -25,7 +25,8 @@ export function createBrain(path: string | undefined, generate: Generate, channe
       if (recent.size >= 256) recent.delete(recent.keys().next().value!)
       recent.set(event.id, event)
       const snapshot = memory.snapshot(event.scope, 9000)
-      const injection = await memory.previewInjection('conv:' + event.scope.conversation, event.kind, event.scope.account)
+      const recentText = [event.source.sender, event.source.text, ...event.context.slice(-6).map(item => item.text)].filter(Boolean).join('\n')
+      const injection = memory.composePrompt({ conversationTitle: event.conversationTitle, recentText })
       const { source, context, correctionFeedback, originalDraft } = event
       const input = { source, context, memory: snapshot, injection: injection.xml, correctionFeedback, originalDraft }
       const loaded: Record<string, string> = {}
@@ -41,8 +42,12 @@ export function createBrain(path: string | undefined, generate: Generate, channe
         }
         const result = response.parse(value)
         if (!('text' in result)) return result
-        const sources = [snapshot.memoryMd ? 'memory.md' : '', snapshot.peopleMd ? 'people.md' : '',
-          ...snapshot.notes.map(note => note.path), injection.activeRules ? 'rules' : '', injection.notes ? 'notes' : ''].filter(Boolean)
+        const sources = [...new Set([
+          ...injection.sources,
+          snapshot.memoryMd ? 'memory.md' : '',
+          snapshot.peopleMd ? 'people.md' : '',
+          ...snapshot.notes.map(note => note.path),
+        ].filter(Boolean))]
         return { kind: 'reply', text: redactPaths(result.text), citedUrls: result.citedUrls ?? [],
           memoryVersion: snapshot.version + injection.revision, sources, sourceIds: snapshot.sourceIds, invokedSkills: Object.keys(loaded) }
       }
@@ -58,7 +63,7 @@ export function createBrain(path: string | undefined, generate: Generate, channe
     async redraftWithCorrection(req, signal) {
       signal.throwIfAborted()
       const routing = await memory.submitCorrection(req)
-      return { routing: routing.route, result: await redraftWithClue(req.draftId, req.feedback, signal) }
+      return { routing, result: await redraftWithClue(req.draftId, req.feedback, signal) }
     },
   }
 }

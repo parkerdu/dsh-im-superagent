@@ -44,6 +44,13 @@ export interface MemoryInput extends MemoryContext {
 export class ProjectionBlocked extends Error {}
 
 /** Public operations only. The ledger, filesystem access and model driver never cross this boundary. */
-export type BrainMemoryPort = Pick<MemoryCenter, 'bindAccount' | 'exists' | 'close' | 'recover' | 'blockedCount' | 'apply' | 'version' |
-  'snapshot' | 'projections' | 'retryProjection' | 'root' | 'submitCorrection' | 'recordEditLearning' | 'previewInjection' |
-  'listRules' | 'listSnapshots' | 'rollback' | 'state' | 'rule' | 'deleteRule' | 'note' | 'steward' | 'organize' | 'skills' | 'channel'>
+export type BrainMemoryPort = Pick<MemoryCenter,
+  | 'bindAccount' | 'accountId' | 'exists' | 'close' | 'recover' | 'blockedCount' | 'apply' | 'version'
+  | 'snapshot' | 'projections' | 'retryProjection' | 'root'
+  | 'readAccount' | 'readSoul' | 'saveSoul' | 'proposeSoul' | 'confirmSoulProposal'
+  | 'hardGuards' | 'listHardGuards'
+  | 'listEntries' | 'remember' | 'replaceEntry' | 'forgetEntry'
+  | 'listTopics' | 'readTopic' | 'writeTopic' | 'deleteTopic'
+  | 'submitCorrection' | 'organize' | 'listSnapshots' | 'rollback'
+  | 'composePrompt' | 'previewInjection' | 'migrate' | 'rollbackMigration'
+  | 'steward' | 'skills' | 'channel'>

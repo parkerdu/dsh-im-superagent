@@ -26,7 +26,7 @@ import { DingTalkError, type DingTalk } from '../dingtalk/service.ts'
 import { imRoutes } from './im-http.ts'
 import type { LocalPicker } from './local-picker.ts'
 import { ProjectionBlocked } from '../brain/memory-port.ts'
-import { MemoryConflict } from '../brain/memory/rules-store.ts'
+import { MemoryConflict, SoulWriteForbidden } from '../brain/memory/store.ts'
 import { SkillError } from '../brain/skills-registry.ts'
 import { avatarPrefix } from '../dingtalk/avatar.ts'
 import { mediaPrefix } from '../im-core/media-proxy.ts'
@@ -78,7 +78,9 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
     if (size > maxBytes) throw new RouteError(400, `Request exceeds ${maxBytes} bytes`)
     chunks.push(bytes)
   }
-  if (!size && req.url?.split('?')[0]?.endsWith('/skills/pick-local')) return {}
+  if (!size && (req.method === 'DELETE'
+    || req.url?.split('?')[0]?.endsWith('/skills/pick-local')
+    || req.url?.split('?')[0]?.endsWith('/memory/organize'))) return {}
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
   catch { throw new RouteError(400, 'The request body is not JSON') }
 }
@@ -93,6 +95,7 @@ export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, 
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
   if (error instanceof ProjectionBlocked) return [409, { error: 'blocked' }]
+  if (error instanceof SoulWriteForbidden) return [403, { error: error.message }]
   if (error instanceof MemoryConflict) return [409, { error: error.message }]
   if (error instanceof SkillError) return [error.message === 'picker_unavailable' ? 503 : 400, { error: error.message }]
   if (error instanceof z.ZodError) {

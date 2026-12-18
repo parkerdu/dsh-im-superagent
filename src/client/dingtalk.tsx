@@ -151,7 +151,7 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
       {count > 0 && <span className={'ding-group-count dt-g-count' + (value === 'review' ? ' alert' : '')}>{countText(count)}</span>}
     </button>
   }
-  const memory = () => navigate({ page: 'memory', query: selected ? { conversation: selected.id } : undefined })
+  const memory = () => navigate({ page: 'memory' })
   const release = new Set(policy.settings?.releases.map(item => item.id))
   const blocked = new Set(policy.replies.filter(d => d.state === 'blocked_for_review').map(d => d.conversation))
   const ask = new Set(policy.replies.filter(d => d.state === 'ask_owner').map(d => d.conversation))

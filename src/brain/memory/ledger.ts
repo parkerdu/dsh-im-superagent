@@ -1,5 +1,3 @@
-import { snapshot, empty, scopeSchema, type Snapshot, type Workspace } from './snapshots.ts'
-import { MemoryConflict } from './rules-store.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
@@ -97,11 +95,6 @@ export class Memory {
         PRAGMA busy_timeout = 5000;
         PRAGMA synchronous = FULL;
         BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS history (
-          id TEXT PRIMARY KEY, scope TEXT, revision INTEGER, meta TEXT, state TEXT, UNIQUE(scope, revision)
-        );
-        CREATE TABLE IF NOT EXISTS workspace_blocked (scope TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS workspace_pending (scope TEXT PRIMARY KEY, value TEXT, blocked INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS skill_refs (id TEXT PRIMARY KEY, channel TEXT, value TEXT);
         CREATE TABLE IF NOT EXISTS entry (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS job (
@@ -122,10 +115,6 @@ export class Memory {
   }
   close() { this.ledger.close() }
 
-  blockedWorkspaces() {
-    return Number(this.ledger.prepare(`SELECT COUNT(*) AS n FROM
-      (SELECT scope FROM workspace_blocked UNION SELECT scope FROM workspace_pending WHERE blocked=1)`).get()?.n)
-  }
   references<T>(channel: string) {
     return this.ledger.prepare('SELECT value FROM skill_refs WHERE channel=? ORDER BY rowid').all(channel)
       .map(row => JSON.parse(String(row.value)) as T)
@@ -134,63 +123,6 @@ export class Memory {
     if (metadata) this.ledger.prepare(`INSERT INTO skill_refs VALUES(?,?,?)
       ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE channel=excluded.channel`).run(id, channel, JSON.stringify(metadata))
     else this.ledger.prepare('DELETE FROM skill_refs WHERE id=? AND channel=?').run(id, channel)
-  }
-
-  workspace(scope: string, id?: string): Workspace {
-    scopeSchema.parse(scope)
-    const row = id === undefined
-      ? this.ledger.prepare('SELECT state FROM history WHERE scope=? ORDER BY revision DESC LIMIT 1').get(scope)
-      : this.ledger.prepare('SELECT state FROM history WHERE scope=? AND id=?').get(scope, id)
-    if (!row && id !== undefined) throw new MemoryConflict('missing_snapshot')
-    return row ? JSON.parse(String(row.state)) as Workspace : empty()
-  }
-  history(scope: string) {
-    return this.ledger.prepare('SELECT meta FROM history WHERE scope=? ORDER BY revision DESC').all(scopeSchema.parse(scope))
-      .map(row => JSON.parse(String(row.meta)) as Snapshot)
-  }
-  async change(scope: string, base: number | undefined, actor: string, summary: string,
-    update: (copy: Workspace) => void | Promise<void>) {
-    return this.withLock(new AbortController().signal, async signal => {
-      await this.resume(scope, signal)
-      const previous = this.workspace(scope)
-      if (base !== undefined && previous.revision !== base) throw new MemoryConflict('stale_revision')
-      const next = structuredClone(previous)
-      await update(next)
-      const change = snapshot(scope, previous, next, actor, summary)
-      // Check every projection first. Foreign bytes must never be displaced by a partial write.
-      try { for (const path of Object.keys(change.files)) await this.destination(path) }
-      catch {
-        this.ledger.prepare('INSERT OR IGNORE INTO workspace_blocked VALUES(?)').run(scope)
-        throw new ProjectionBlocked('blocked')
-      }
-      signal.throwIfAborted()
-      this.ledger.prepare('INSERT INTO workspace_pending(scope,value) VALUES(?,?)').run(scope, JSON.stringify(change))
-      await this.resume(scope, signal)
-      return next
-    })
-  }
-  private async resume(scope: string, signal: AbortSignal) {
-    const row = this.ledger.prepare('SELECT value FROM workspace_pending WHERE scope=?').get(scope)
-    if (!row) return
-    const { files, meta, next } = JSON.parse(String(row.value)) as ReturnType<typeof snapshot>
-    try {
-      for (const [path, data] of Object.entries(files)) {
-        signal.throwIfAborted()
-        await this.writeProjection(await this.destination(path), marker + '\n' + data + '\n', signal)
-      }
-    } catch {
-      this.ledger.prepare('UPDATE workspace_pending SET blocked=1 WHERE scope=?').run(scope)
-      throw new ProjectionBlocked('blocked')
-    }
-    signal.throwIfAborted()
-    this.ledger.exec('BEGIN IMMEDIATE')
-    try {
-      this.ledger.prepare('INSERT INTO history VALUES(?,?,?,?,?)').run(meta.id, scope, next.revision,
-        JSON.stringify(meta), JSON.stringify(next))
-      this.ledger.prepare('DELETE FROM workspace_blocked WHERE scope=?').run(scope)
-      this.ledger.prepare('DELETE FROM workspace_pending WHERE scope=?').run(scope)
-      this.ledger.exec('COMMIT')
-    } catch (error) { this.ledger.exec('ROLLBACK'); throw error }
   }
 
   private entries(): Entry[] {
@@ -249,10 +181,6 @@ export class Memory {
   recover(signal: AbortSignal) {
     return this.withLock(signal, async scoped => {
       await this.recoverPending(scoped)
-      for (const row of this.ledger.prepare('SELECT scope FROM workspace_pending').all()) {
-        try { await this.resume(String(row.scope), scoped) }
-        catch (error) { if (!(error instanceof ProjectionBlocked)) throw error }
-      }
     })
   }
 
