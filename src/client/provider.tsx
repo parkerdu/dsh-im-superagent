@@ -5,6 +5,7 @@ import { imCaller, caller, usePoll, type ApiMessages, type Call, type SetupView,
 import type { Route } from './route.ts'
 import IM from './im/workbench.css?raw'
 import ADAPTIVE from './im/adaptive.css?raw'
+import POLISH from './im/polish.css?raw'
 import STYLES from './client.css?raw'
 import { errorText, setupText, valueLabel, type T } from './text.ts'
 
@@ -104,7 +105,7 @@ export function PanelProvider({ t, interval = 5000, openSession = noSession, nav
   const data = useMemo(() => ({ state, error, reload, setup: state?.setup, running: state?.load.running ?? 0, restarts }), [state, error,
     reload, restarts])
   return <Panel.Provider value={context}><PanelState.Provider value={data}>
-    <style>{STYLES}{IM}{ADAPTIVE}</style>
+    <style>{STYLES}{IM}{ADAPTIVE}{POLISH}</style>
     {children}
     {toast && <Toast key={toast.id} text={toast.text} onDone={() => setToast(undefined)} />}
   </PanelState.Provider></Panel.Provider>

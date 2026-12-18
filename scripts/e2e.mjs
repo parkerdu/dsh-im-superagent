@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -63,30 +62,28 @@ async function exercise(origin, service, bridge, db, memoryDir) {
   const input = { profile: account.profile, text: 'Synthetic reply', clientMsgId: 'synthetic-client' }
   const send = (status, body, headers) => request(base + 'send', status, body, headers)
   await send(403, input, { 'x-orchestrator-request': '' })
-  for (const headers of [{}, browser]) {
+  for (const headers of [{}, { origin, 'sec-fetch-site': 'cross-site' }]) {
     assert.equal((await send(403, input, headers)).value.dingtalkCode, 'approval_required')
   }
+  assert.equal((await send(403, input, browser)).value.dingtalkCode, 'approval_invalid')
   assert.equal(bridge.deliveries.length, 0)
-  console.log('PASS HTTP 403 without same-origin headers or unlock')
+  console.log('PASS HTTP 403 without same-origin headers or grant')
 
-  const unlocked = await request('dingtalk/panel/unlock', 200, { secret }, browser)
-  assert.ok(unlocked.cookie?.includes('HttpOnly; SameSite=Strict') && unlocked.value.proof, 'invalid unlock response')
-  const auth = { ...browser, cookie: unlocked.cookie.split(';')[0], 'x-dingtalk-panel-proof': unlocked.value.proof }
-  const issue = async () => (await request(base + 'approval', 200, input, auth)).value.grant
+  const issue = async () => (await request(base + 'approval', 200, input, browser)).value.grant
   const approved = { ...input, grant: await issue() }
-  assert.equal((await send(403, { ...approved, text: 'Altered' }, auth)).value.dingtalkCode, 'approval_invalid')
+  assert.equal((await send(403, { ...approved, text: 'Altered' }, browser)).value.dingtalkCode, 'approval_invalid')
   assert.equal(bridge.deliveries.length, 0)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM dt_send').get().n, 0)
-  assert.equal((await send(200, approved, auth)).value.state, 'sent')
-  assert.equal((await send(403, approved, auth)).value.dingtalkCode, 'approval_invalid')
-  assert.equal((await send(200, { ...input, grant: await issue() }, auth)).value.state, 'sent')
+  assert.equal((await send(200, approved, browser)).value.state, 'sent')
+  assert.equal((await send(403, approved, browser)).value.dingtalkCode, 'approval_invalid')
+  assert.equal((await send(200, { ...input, grant: await issue() }, browser)).value.state, 'sent')
   assert.equal(bridge.deliveries.length, 1)
   assert.equal(bridge.deliveries[0].text, input.text)
   assert.equal(bridge.deliveries[0].id, 'room')
   assert.ok(bridge.deliveries[0].key, 'missing idempotency key')
   assert.deepEqual(db.prepare('SELECT key, state FROM dt_send').all().map(row => [row.key, row.state]),
     [[bridge.deliveries[0].key, 'sent']])
-  console.log('PASS HTTP unlock, tamper 403, replay 403, one idempotent bridge delivery')
+  console.log('PASS HTTP same-origin grant, tamper 403, replay 403, one idempotent bridge delivery')
 
   const overview = async () => (await request('memory/overview?profile=synthetic&conversation=room', 200)).value
   const before = await overview()
@@ -113,7 +110,6 @@ async function exercise(origin, service, bridge, db, memoryDir) {
   console.log('PASS SQLite commits 1,2, blocked foreign projection, unchanged bytes and both quick_checks')
 }
 
-const secret = randomBytes(32).toString('hex')
 const root = mkdtempSync(join(tmpdir(), 'im-e2e-'))
 const server = createServer()
 let service, store, unregister
@@ -129,7 +125,7 @@ try {
   const generate = async (kind, data) => kind === 'draft' ? { text: 'Synthetic draft' }
     : { entries: [{ file: 'people', key: data.sourceId, text: 'saved-' + data.sourceId }] }
   service = new DingTalk(store.db, action => store.atomic(action), bridge, generate, memoryDir, Date.now,
-    1000, error => errors.push(error), undefined, true, createHash('sha256').update(secret).digest('hex'))
+    1000, error => errors.push(error), undefined, true)
   service.start()
   for (let i = 0; i < 200 && service.status().historyIncomplete !== false; i++) await wait(10)
   assert.equal(service.status().connectionState, 'connected')

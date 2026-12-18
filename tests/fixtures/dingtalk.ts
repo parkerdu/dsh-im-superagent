@@ -13,8 +13,8 @@ export const account: Account = { profile: 'corp:me', userId: 'me', selfOpenDing
 export const panelOrigin = 'http://127.0.0.1:58199'
 export const panelSecret = '27'.repeat(32)
 export const approvalDigest = sha256(panelSecret)
-export function testPanel(service: DingTalk): PanelProof {
-  return { ...service.unlockPanel(panelOrigin, panelSecret), origin: panelOrigin }
+export function testPanel(_service?: DingTalk): PanelProof {
+  return { origin: panelOrigin }
 }
 export const dm = { id: 'direct-1', kind: 'dm', title: 'Alice', peerId: 'D-alice' } as const
 export const group = { id: 'group-1', kind: 'group', title: 'Private group' } as const

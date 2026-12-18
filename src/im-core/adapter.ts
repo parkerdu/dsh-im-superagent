@@ -1,5 +1,6 @@
 import type { Account, ChatMessage, Conversation } from './types.ts'
 import type { AvatarProxy } from './avatar-proxy.ts'
+import type { MediaProxy } from './media-proxy.ts'
 export type Delivery = { state: 'delivered'; id: string } | { state: 'failed' | 'unknown'; id?: string }
 export type Target = Pick<Conversation, 'id' | 'kind' | 'peerId'>
 export interface HistoryTarget extends Target { title: string; threads: string[]; receipts?: string[] }
@@ -40,6 +41,7 @@ export interface ChannelAdapter {
   preview?(account: Account, target: Target & { title: string }, signal: AbortSignal): Promise<ChatMessage[]>
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<Details>
   avatars?: AvatarProxy
+  media?: MediaProxy
   createGroup?(account: Account, name: string, members: string[]): Promise<string>
   send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery>
 }

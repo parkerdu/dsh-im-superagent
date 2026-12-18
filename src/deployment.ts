@@ -18,7 +18,7 @@ export const Config = s.object({
   dingtalkCli: s.string().default('dws').description('DingTalk Workspace CLI command name or absolute path.'),
   dingtalkProfile: s.string().default('').description('Exact corpId:userId selector. Empty uses the current dws profile.'),
   dingtalkApprovalDigest: s.string().pattern(/^(?:[a-fA-F0-9]{64})?$/).default('')
-    .description('SHA-256 digest of the operator-held DingTalk approval secret. Empty disables sending.'),
+    .description('Deprecated no-op; panel approval uses same-origin host authentication.'),
   memoryDir: s.string().pattern(/^(?:$|\/)/).default('').description('Absolute DingTalk memory directory. Empty uses ~/.dsh/data/dsh-im-superagent/memory.'),
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)

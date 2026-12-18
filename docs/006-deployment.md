@@ -96,7 +96,7 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | `dingtalkEnabled`, `dingtalkCli` | no | Enable the personal DingTalk listener and review workspace. Enabled by default. The CLI is `dws` on PATH by default |
 | `dingtalkModelJobs` | no | Run queued DingTalk draft generation and memory extraction. Enabled by default. When false, incoming messages are archived and the model jobs stay queued |
 | `dingtalkProfile` | no | Exact `corpId:userId` from `dws profile list -f json`. When empty, the workbench uses the current profile |
-| `dingtalkApprovalDigest` | no | SHA-256 digest of the operator-held secret. Empty keeps sending locked |
+| `dingtalkApprovalDigest` | no | Deprecated no-op kept for backward-compatible configs; panel approval uses same-origin host authentication |
 | `memoryDir` | no | Absolute path for the versioned DingTalk memory and its ledger. Defaults to `~/.dsh/data/dsh-im-superagent/memory` |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
@@ -104,19 +104,9 @@ For a DingTalk-only deployment, sign in to `dws` and open **DingTalk** in the Su
 
 ### DingTalk sending approval
 
-Set up approval in a trusted operator terminal. Generate a random 32-byte secret as 64 hexadecimal characters and its SHA-256 digest:
+Approval and send routes rely on the dedicated loopback DSH host authentication plus strict same-origin browser verification: every management request requires `X-Orchestrator-Request: 1`, and approval, send, mode-resume, auto-release, and group-create routes require the exact loopback `Origin` and `Sec-Fetch-Site: same-origin`. Public panel HTML, ordinary cross-origin requests, and Session tools carry no signing authority.
 
-```sh
-node -e 'const c=require("node:crypto"),s=c.randomBytes(32).toString("hex"); console.log("Approval secret:",s); console.log("Approval digest:",c.createHash("sha256").update(s).digest("hex"))'
-```
-
-Keep the secret in the operator's password manager. Put only the digest in `dingtalkApprovalDigest` under `dsh-superagent.config` in the dedicated profile's `cordis.patch.yml` and restart the profile. With an empty digest, the archive, draft review, and learning remain available, and sending stays locked. To revoke access, remove or rotate the digest and restart. Keep the secret out of worker and host environment variables, the setup API, prompts, tool inputs, and chats.
-
-Open **DingTalk → DingTalk account → Unlock sending** in the dedicated loopback Web panel and enter the secret. A send click while locked can open the same dialog. After unlocking, review the intended reply and click Send again. A panel page reload loses its in-memory proof and requires unlocking again. Use the same host name and port throughout. The session lasts up to eight hours and a host restart invalidates it.
-
-The installed DSH WebServer exposes its loopback routes without a verifiable panel user identity. The operator-held secret is the bootstrap. The server checks its digest and creates an origin-bound session with an HttpOnly, SameSite=Strict cookie scoped to the DingTalk API and an independent proof held in the page's memory. The browser sends that proof in a request header. The HTTPS carrier also sets Secure on the cookie. Unlock, approval, and send requests require the exact loopback Origin and `Sec-Fetch-Site: same-origin`. Public panel HTML, ordinary API calls, and the source and Session tools carry no signing authority.
-
-The original, edited, and manual send buttons each request a 30-second, single-use grant just before sending. The grant binds the session, DingTalk profile, conversation, referenced message, SHA-256 of the normalized plain-text body, and send mode. Draft grants also bind the draft ID, revision, and stale confirmation state. Manual grants bind the durable client message ID. The service consumes a valid grant synchronously as it claims the durable send before the sole application call to the `dws` send adapter. A definite failure requires a new human click and grant. An unconfirmed delivery must first be checked in the original conversation. A catch-up failure leaves the last checkpoint in place and prompts for additional confirmation before sending a draft whose context may be incomplete.
+The original, edited, and manual send buttons each request a 30-second, single-use grant just before sending. The grant binds the origin session, DingTalk profile, conversation, referenced message, SHA-256 of the normalized plain-text body, and send mode. Draft grants also bind the draft ID, revision, and stale confirmation state. Manual grants bind the durable client message ID. The service consumes a valid grant synchronously as it claims the durable send before the sole application call to the `dws` send adapter. A definite failure requires a new human click and grant. An unconfirmed delivery must first be checked in the original conversation. A catch-up failure leaves the last checkpoint in place and prompts for additional confirmation before sending a draft whose context may be incomplete.
 
 Isolation at the OS boundary is required when agents or workers are untrusted. Under the same OS user with unrestricted shell and filesystem access (including `danger-full-access`), a process can potentially reach the browser or host, modify plugin files or host settings, or invoke the local `dws` and read its credentials directly. Run the DingTalk host, operator browser profile, and `dws` credentials under a separate OS identity or enforce an equivalent sandbox. Keep agents away from their files, processes and browser control, and restrict writes to the host configuration, execution settings and deployment code. Use a private loopback listener and trusted panel scripts. Application approval covers the plugin's send routes inside that boundary.
 

@@ -16,7 +16,7 @@ The tabs are **DingTalk**, **Overview**, **Source**, **Trigger**, **Eval**, **Ex
 
 | Tab | Shows |
 | --- | --- |
-| DingTalk | Conversation list, timeline, draft review, manual replies, account unlock and scoped memory. The dedicated archive-only host pauses model jobs |
+| DingTalk | Conversation list, timeline, draft review, manual replies, workbench settings and scoped memory. The dedicated archive-only host pauses model jobs |
 | Overview | Tickets needing action, system problems, activity counts for the last 24 hours, and Executor load. Each block links to its detailed page |
 | Source | Source state, setup problems and non-zero counts. Filtered Triggers and dropped messages cover the same 24-hour window as Overview |
 | Trigger | Threads filtered by Subscribed, Evaluating, New Triggers in 24 h, or All Threads. Each Thread shows its Triggers newest first, Decisions and Subscriptions |

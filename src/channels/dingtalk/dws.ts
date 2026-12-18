@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import { AvatarProxy } from './avatar.ts'
+import { downloadDwsMedia } from './media.ts'
+import { MediaProxy } from '../../im-core/media-proxy.ts'
 import type { Account, ChatMessage, Conversation } from '../../im-core/types.ts'
 import { incoming, record, str, exactId, list, parse, unwrap, timestamp } from './mapper.ts'
 import { recoverPeer } from './peer-recovery.ts'
@@ -19,6 +21,7 @@ export interface Connection {
   describe?(account: Account, target: Target, signal: AbortSignal): Promise<Details>
   historySkipped?: { conversation: string; reason: string }[]
   avatars?: AvatarProxy
+  media?: MediaProxy
   createGroup?(account: Account, name: string, members: string[]): Promise<string>
   send(account: Account, target: Target, text: string, key: string, replyTo?: string): Promise<Delivery>
 }
@@ -57,9 +60,11 @@ const profiles = z.object({ currentProfile: profileSchema.optional(), profiles: 
 export class Dws implements Connection {
   readonly historySkipped: { conversation: string; reason: string }[] = []
   readonly avatars: AvatarProxy
+  readonly media: MediaProxy
 
   constructor(private readonly cli: string, private readonly cwd: string, private readonly signal: AbortSignal, private readonly selected?: string) {
     this.avatars = new AvatarProxy(signal)
+    this.media = new MediaProxy(signal, (target, abort) => downloadDwsMedia(this.cli, target, abort))
   }
 
   private async run(args: string[], signal = this.signal, body?: string) {

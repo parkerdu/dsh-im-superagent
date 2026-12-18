@@ -296,8 +296,7 @@ const ticketOf = (id: string) =>
   [...server.tickets.open, ...server.person, ...server.tickets.ended].find(ticket => ticket.id === id) ?? server.ticketDetails[id]
 const SourceSave = z.object({ enabled: z.boolean(), config: z.unknown() })
 
-let dingTalkCookie: string | undefined
-const panelAuth = (proof?: string) => ({ origin: panelOrigin, cookie: dingTalkCookie, proof })
+const panelAuth = () => ({ origin: panelOrigin })
 const noDingTalk = () => refuse(404, 'DingTalk workspace unavailable')
 const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET dingtalk/status': { answer: () => server.dingtalk?.status() ?? { loggedIn: false, connectionState: 'disconnected', reason: 'disabled' } },
@@ -311,20 +310,14 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     server.dingtalk?.refreshHistory(params.id, body.profile, body.onlyIfEmpty) ?? noDingTalk() },
   'POST dingtalk/conversations/:id/mark': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.mark(params.id, body.profile, body.pinned, body.read) ?? noDingTalk() },
-  'POST dingtalk/panel/unlock': { body: true, answer: ({ body }) => {
-    if (!server.dingtalk) return noDingTalk()
-    const { cookie, proof } = server.dingtalk.unlockPanel(panelOrigin, body.secret)
-    dingTalkCookie = cookie
-    return { proof }
-  } },
-  'POST dingtalk/conversations/:id/approval': { body: true, answer: ({ params, body, proof }) =>
-    server.dingtalk?.approve(params.id, 'manual', body, panelAuth(proof)) ?? noDingTalk() },
-  'POST dingtalk/drafts/:id/approval': { body: true, answer: ({ params, body, proof }) =>
-    server.dingtalk?.approve(params.id, 'draft', body, panelAuth(proof)) ?? noDingTalk() },
-  'POST dingtalk/conversations/:id/send': { body: true, answer: ({ params, body, proof }) =>
-    server.dingtalk?.manual(params.id, body, panelAuth(proof), body.grant) ?? noDingTalk() },
-  'POST dingtalk/drafts/:id/send': { body: true, answer: ({ params, body, proof }) =>
-    server.dingtalk?.send(params.id, body, panelAuth(proof), body.grant) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/approval': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.approve(params.id, 'manual', body, panelAuth()) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/approval': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.approve(params.id, 'draft', body, panelAuth()) ?? noDingTalk() },
+  'POST dingtalk/conversations/:id/send': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.manual(params.id, body, panelAuth(), body.grant) ?? noDingTalk() },
+  'POST dingtalk/drafts/:id/send': { body: true, answer: ({ params, body }) =>
+    server.dingtalk?.send(params.id, body, panelAuth(), body.grant) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/correct': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.correct(params.id, body.profile, body.revision, body.correctionFeedback) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/dismiss': { body: true, answer: ({ params, body }) =>
@@ -481,7 +474,6 @@ export function usePanelServer(cleanup: () => void) {
   beforeEach(() => {
     sessionStorage.clear()
     server = initial()
-    dingTalkCookie = undefined
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
       if (server.down) return new Response(null, { status: 404 })
       const address = new URL(url, 'http://127.0.0.1:58199')
@@ -499,7 +491,7 @@ export function usePanelServer(cleanup: () => void) {
           // Disk-backed memory mutations can still be pending before the Reply exists.
           server.pending++
           try { return new Reply(await im[operation.key]({ params: { id: '', ...operation.params }, query: Object.fromEntries(address.searchParams),
-            panel: () => panelAuth(proof), body: async () => body }), 200) }
+            panel: () => panelAuth(), body: async () => body }), 200) }
           finally { server.pending-- }
         }
         if (!route) return new Reply({ error: 'Unknown operation' }, 404)

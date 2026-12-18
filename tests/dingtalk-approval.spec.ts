@@ -8,7 +8,7 @@ import { registerHttp, type HttpHost } from '../src/app/http.ts'
 import { PanelApproval } from '../src/dingtalk/approval.ts'
 import type { Generate, MemoryInput } from '../src/dingtalk/memory.ts'
 import { normalizeOutbound } from '../src/dingtalk/text.ts'
-import { account, dm, event, fixture, group, historical, panelSecret, reply } from './fixtures/dingtalk.ts'
+import { account, dm, event, fixture, group, historical, reply } from './fixtures/dingtalk.ts'
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const finish of cleanup.splice(0).reverse()) await finish() })
@@ -39,17 +39,11 @@ async function httpFixture(generate: Generate = async task => task === 'draft' ?
     return { status: response.status, body: await response.json() as Record<string, string>, cookie: response.headers.get('set-cookie') }
   }
   const post = (path: string, body: object, headers?: Record<string, string>) => request('POST', `dingtalk/${path}`, body, headers)
-  const unlock = async () => {
-    const response = await post('panel/unlock', { secret: panelSecret }, browser)
-    expect(response.status).toBe(200)
-    expect(response.cookie).toMatch(/Path=\/orchestrator\/api\/dingtalk\/; HttpOnly; SameSite=Strict; Max-Age=28800/)
-    return { ...browser, cookie: response.cookie!.split(';')[0]!, 'x-dingtalk-panel-proof': response.body.proof! }
-  }
   const drafts = f.service.messages(dm.id, account.profile).drafts
-  return { ...f, browser, request, post, unlock, original: drafts.find(draft => draft.replyTo === 'a')!, edited: f.draft(group.id) }
+  return { ...f, browser, request, post, original: drafts.find(draft => draft.replyTo === 'a')!, edited: f.draft(group.id) }
 }
 
-it('requires operator bootstrap and both session credentials on real HTTP approval and outbound routes', async () => {
+it('requires same-origin browser headers and single-use grants on real HTTP approval and outbound routes', async () => {
   const f = await httpFixture()
   const draft = `drafts/${f.original.id}`
   const manual = `conversations/${dm.id}`
@@ -58,24 +52,17 @@ it('requires operator bootstrap and both session credentials on real HTTP approv
   for (const [path, body] of [[draft, review], [manual, input]] as const) {
     for (const action of ['approval', 'send']) {
       expect(await f.post(`${path}/${action}`, body)).toMatchObject({ status: 403, body: { dingtalkCode: 'approval_required' } })
-      expect(await f.post(`${path}/${action}`, body, f.browser)).toMatchObject({ status: 403, body: { dingtalkCode: 'approval_required' } })
     }
   }
-  expect(await f.post('panel/unlock', { secret: '0'.repeat(64) }, f.browser)).toMatchObject({ status: 403, cookie: null })
-  expect(await f.post('panel/unlock', { secret: panelSecret })).toMatchObject({ status: 403, cookie: null })
-  const auth = await f.unlock()
-  const { cookie, 'x-dingtalk-panel-proof': proof } = auth
-  expect(await f.post(`${draft}/approval`, review, { ...f.browser, cookie })).toMatchObject({ status: 403 })
-  expect(await f.post(`${draft}/approval`, review, { ...f.browser, 'x-dingtalk-panel-proof': proof })).toMatchObject({ status: 403 })
-  expect(await f.post(`${draft}/approval`, review, { ...auth, 'sec-fetch-site': 'same-site' })).toMatchObject({ status: 403 })
-  expect(await f.post(`${draft}/approval`, review, { ...auth, origin: 'http://localhost:1234' })).toMatchObject({ status: 403 })
-  expect(await f.post(`${draft}/send`, review, auth)).toMatchObject({ status: 403, body: { dingtalkCode: 'approval_invalid' } })
+  expect(await f.post(`${draft}/approval`, review, { ...f.browser, 'sec-fetch-site': 'same-site' })).toMatchObject({ status: 403 })
+  expect(await f.post(`${draft}/approval`, review, { ...f.browser, origin: 'http://localhost:1234' })).toMatchObject({ status: 403 })
+  expect(await f.post(`${draft}/send`, review, f.browser)).toMatchObject({ status: 403, body: { dingtalkCode: 'approval_invalid' } })
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
 it.each([null, '', ' \t\u00a0'])('requires a peer or an archived reference on outbound HTTP routes (stored peer %j)', async peerId => {
   const f = await httpFixture()
-  const auth = await f.unlock()
+  const auth = f.browser
   using issue = vi.spyOn(PanelApproval.prototype, 'issue')
   const profile = account.profile
   const id = 'directory-direct'
@@ -158,9 +145,9 @@ it.each([null, '', ' \t\u00a0'])('requires a peer or an archived reference on ou
   ])
 })
 
-it('binds one short-lived approval to session, profile, target, reference, normalized text, mode, ID and revision', async () => {
+it('binds one short-lived approval to origin, profile, target, reference, normalized text, mode, ID and revision', async () => {
   const f = await httpFixture()
-  const auth = await f.unlock(), otherSession = await f.unlock()
+  const auth = f.browser
   const manual = `conversations/${dm.id}`, original = `drafts/${f.original.id}`, edited = `drafts/${f.edited.id}`
   const base = { profile: account.profile }
   const manualInput = { ...base, text: '[AI draft]Plain manual', clientMsgId: 'mock-client-1', replyToMsgId: 'a' }
@@ -174,7 +161,7 @@ it('binds one short-lived approval to session, profile, target, reference, norma
     expect((await f.post(`${manual}/send`, { ...manualInput, ...tampered, grant: manualGrant }, auth)).status).toBeGreaterThanOrEqual(400)
   }
   expect((await f.post(`conversations/${group.id}/send`, { ...manualInput, replyToMsgId: 'b', grant: manualGrant }, auth)).status).toBe(403)
-  expect((await f.post(`${manual}/send`, { ...manualInput, grant: manualGrant }, otherSession)).status).toBe(403)
+  expect((await f.post(`${manual}/send`, { ...manualInput, grant: manualGrant }, { ...auth, origin: 'http://127.0.0.1:9' })).status).toBe(403)
   const review = { ...base, revision: f.original.revision }
   const draftGrant = await request(original, review)
   expect((await f.post(`${original}/send`, { ...review, revision: review.revision + 1, grant: draftGrant }, auth)).status).toBe(409)
@@ -200,7 +187,7 @@ it('binds one short-lived approval to session, profile, target, reference, norma
 
 it('requires a fresh click for a definite failure and a fresh confirmation if more context arrives after a grant', async () => {
   const f = await httpFixture()
-  const auth = await f.unlock()
+  const auth = f.browser
   const path = `drafts/${f.original.id}`
   const input = { profile: account.profile, revision: f.original.revision }
   const { body } = await f.post(`${path}/approval`, input, auth)
@@ -223,7 +210,7 @@ it('requires a fresh click for a definite failure and a fresh confirmation if mo
 
 it('displays and approves a stored draft from before normalization without forwarding its internal label', async () => {
   const f = await httpFixture()
-  const auth = await f.unlock()
+  const auth = f.browser
   f.store.db.prepare("UPDATE dt_draft SET value=json_set(value, '$.text', ?, '$.originalText', ?) WHERE id=?")
     .run('AI draft: Legacy review', 'AI draft: Legacy review', f.original.id)
   expect(f.service.messages(dm.id, account.profile).drafts.find(draft => draft.id === f.original.id)?.text).toBe('Legacy review')

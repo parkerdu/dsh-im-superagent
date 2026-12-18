@@ -7,17 +7,19 @@ import { WorkbenchSettingsDrawer } from './channels/dingtalk/settings.tsx'
 import { ImAvatar } from './ding-avatar.tsx'
 import { type ComposeEntry, emptyCompose } from './im/composer.tsx'
 import type { DraftEntry } from './im/draft-card.tsx'
-import { Glyph } from './im/glyph.tsx'
+import { Glyph, type GlyphName } from './im/glyph.tsx'
 import { usePanes } from './im/panes.tsx'
 import { ReplyDirectory } from './im/reply-directory.tsx'
 import { DINGTALK_POLL, countText, failureKey, modalOpen, time, useOutsidePointer } from './im/shared.tsx'
-import { UnlockPanel } from './im/unlock.tsx'
 import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
-import { readableMarkers } from './text.ts'
+import { formatChatPreview } from './text.ts'
 
 const filters = ['all', 'pinned', 'unread', 'mention', 'dm', 'group', 'review'] as const
 type Filter = typeof filters[number]
+const filterIcons: Record<Filter, GlyphName> = {
+  all: 'chat', pinned: 'pin', unread: 'unread', mention: 'at', dm: 'user', group: 'users', review: 'review',
+}
 const matchesGroup = {
   all: () => true, pinned: (item: Conversation) => item.pinned, unread: (item: Conversation) => item.unreadCount > 0,
   mention: (item: Conversation) => item.hasMentionMe, dm: (item: Conversation) => item.kind === 'dm',
@@ -32,8 +34,7 @@ const shortDate = (at: number) => {
 
 export function DingTalkPage({ active, pending }: { active: boolean; pending: number }) {
   const { call, t, navigate } = usePanel()
-  const [unlock, setUnlock] = useState(false)
-  const policy = usePolicy(() => setUnlock(true))
+  const policy = usePolicy()
   const panes = usePanes()
   const [panel, setPanel] = useState<Panel>()
   const [collapsed, setCollapsed] = useState(false)
@@ -108,8 +109,10 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
   const marked = (id: string) => marks[JSON.stringify([profile, id])] ?? []
   const visible = shown.filter(matchesGroup[filter]).filter(c => (kind === 'all' || kind === c.kind)
     && (!extra || (extra === '消息免打扰' ? c.muted : marked(c.id).includes(extra))))
-  const extraGroup = (label: string) => <button key={label} className={'dt-g-item' + (label === extra ? ' active' : '')}
-    onClick={() => { setFilter('all'); setKind('all'); setExtra(label) }}>{label}</button>
+  const extraGroup = (label: string, icon: GlyphName) => <button key={label} className={'dt-g-item' + (label === extra ? ' active' : '')}
+    onClick={() => { setFilter('all'); setKind('all'); setExtra(label) }}>
+    <Glyph name={icon} size={15} /><span>{label}</span>
+  </button>
   const connection = policy.error ? 'disconnected' : status?.connectionState ?? 'disconnected'
   const memoryErrors = (jobs?.failed ?? 0) + (jobs?.blocked ?? 0)
   const memoryStatus = memoryErrors ? t('ding.memoryFailed', { count: memoryErrors })
@@ -143,7 +146,9 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
     const active = !extra && value === filter
     return <button className={'ding-group-button dt-g-item' + (active ? ' active' : '')} key={value}
       aria-label={label} title={label} aria-pressed={active} onClick={() => { setExtra(''); setKind('all'); setFilter(value) }}>
-      {label}{count > 0 && <span className={'ding-group-count dt-g-count' + (value === 'review' ? ' alert' : '')}>{countText(count)}</span>}
+      <Glyph name={filterIcons[value]} size={15} />
+      <span className="dt-g-label">{label}</span>
+      {count > 0 && <span className={'ding-group-count dt-g-count' + (value === 'review' ? ' alert' : '')}>{countText(count)}</span>}
     </button>
   }
   const memory = () => navigate({ page: 'memory', query: selected ? { conversation: selected.id } : undefined })
@@ -169,22 +174,26 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
           </div>
           <div className="ding-group-scroll dt-groups-scroll">
             {filters.filter(f => f !== 'review').map(group)}
-            {extraGroup('稍后处理')}
-            <button className="dt-g-item" disabled title="当前目录不提供通知分类">通知</button>
-            {extraGroup('消息免打扰')}
-            {extraGroup('特别关注')}
+            {extraGroup('稍后处理', 'clock')}
+            <button className="dt-g-item" disabled title="当前目录不提供通知分类"><Glyph name="bell" size={15} /><span>通知</span></button>
+            {extraGroup('消息免打扰', 'bellOff')}
+            {extraGroup('特别关注', 'star')}
             <button className="dt-g-item" aria-expanded={custom} onClick={() => setCustom(!custom)}>{custom ? '▾' : '▸'} 我创建的</button>
             {custom && <small className="im-muted">当前目录未提供自建分组</small>}
             <hr className="ding-group-divider dt-divider" />
             {group('review')}
-            <button className={'dt-g-item' + (panel === 'directory' ? ' active' : '')} onClick={() => toggle('directory')}>回复目录</button>
-            <button className={'dt-g-item' + (panel === 'settings' ? ' active' : '')} onClick={openSettings}>工作台设置</button>
+            <button className={'dt-g-item' + (panel === 'directory' ? ' active' : '')} onClick={() => toggle('directory')}>
+              <Glyph name="folder" size={15} /><span>回复目录</span>
+            </button>
+            <button className={'dt-g-item' + (panel === 'settings' ? ' active' : '')} onClick={openSettings}>
+              <Glyph name="gear" size={15} /><span>工作台设置</span>
+            </button>
             {memoryErrors > 0 && <button className="ding-group-button dt-g-item" aria-label={t('ding.memoryLibrary')} onClick={memory}>
-              记忆异常<span className="ding-group-count dt-g-count alert">{memoryErrors}</span></button>}
+              <Glyph name="info" size={15} /><span>记忆异常</span><span className="ding-group-count dt-g-count alert">{memoryErrors}</span></button>}
           </div>
           <button className="ding-account dt-account-anchor" aria-label={t('ding.account')} aria-expanded={showAccount}
             onClick={() => { setShowMore(false); setShowAccount(!showAccount) }}>
-            <span className="dt-conv-av"><ImAvatar name={account?.name ?? ''} avatarUrl={account?.avatarUrl} />
+            <span className="dt-conv-av"><ImAvatar name={account?.name ?? ''} avatarUrl={account?.avatarUrl} size="sm" />
               <span className={'im-av-dot' + (!connected ? ' warn' : '')} /></span>
             <span className="dt-conv-copy"><strong className="dt-preview">{account?.name ?? t('ding.account')}</strong><small>{policy.label}</small></span>
           </button>
@@ -196,7 +205,6 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
         <span>{account?.org} · {account?.profile}</span><span>{t(`ding.connection.${connection}`)}</span>
         {status?.lastEventAt && <span>{t('ding.lastEvent', { time: time(status.lastEventAt, t, true) })}</span>}
         <button className="dt-btn" onClick={() => { setShowAccount(false); void refresh() }}>{t('ding.refreshStatus')}</button>
-        <button className="dt-btn" onClick={() => { setShowAccount(false); setUnlock(true) }}>{t('ding.unlock')}</button>
         <button className="dt-btn" onClick={() => navigate(settingsRoute('deployment'))}>{t('ding.settings')}</button>
       </aside>}
       <aside id="pane-list" style={{ width: panes.list }} className="ding-conversations dt-list" aria-label={t('ding.conversations')}>
@@ -223,8 +231,9 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
         <div className="dt-list-scroll">
           {!visible.length && <p className="ding-empty">{list.error ? t(failureKey(list.error)) : t('ding.noConversations')}</p>}
           {visible.map(item => <button className={'ding-conversation dt-conv' + (selected?.id === item.id ? ' selected' : '')}
+            data-pinned={item.pinned || undefined}
             key={item.id} aria-current={selected?.id === item.id} onClick={() => choose(item)}>
-            <span className="dt-conv-av"><ImAvatar name={item.title} group={item.kind === 'group'} avatarUrl={item.avatarUrl} memberAvatars={item.memberAvatars} />
+            <span className="dt-conv-av"><ImAvatar name={item.title} group={item.kind === 'group'} avatarUrl={item.avatarUrl} memberAvatars={item.memberAvatars} size="lg" />
               {item.unreadCount > 0 && <span className="dt-unread" aria-label={t('ding.unread', { count: item.unreadCount })}>{countText(item.unreadCount)}</span>}
             </span>
             <span className="dt-conv-copy">
@@ -237,7 +246,7 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
                   : item.pendingDraftCount > 0 && <span className="dt-tag review">{t('ding.reviewCount', { count: item.pendingDraftCount })}</span>}
                 {release.has(item.id) && <span className="dt-tag auto">自动放行</span>}
                 {item.hasMentionMe && <span className="ding-mention dt-mention-txt">{t('ding.mentioned')}</span>}
-                <span className="ding-preview dt-preview">{readableMarkers(t, item.preview)}</span>
+                <span className="ding-preview dt-preview">{formatChatPreview(t, item.preview)}</span>
                 {item.muted && <Glyph name="bellOff" size={12} />}
               </span>
             </span>
@@ -249,22 +258,23 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
         marks={marked(selected.id)} setMarks={value => setMarks(current => ({ ...current, [chatKey]: value }))}
         panel={panel} toggle={toggle} pendingCount={pending} anchor={anchor} onAnchor={message => setAnchor({ message })} clearAnchor={() => setAnchor(undefined)}
         entries={entries} setEntry={setEntry} composer={composers[chatKey] ?? emptyCompose} setComposer={updateComposer}
-        unlock={() => setUnlock(true)} showMore={showMore} setShowMore={open => { setShowAccount(false); setShowMore(open) }}
+        showMore={showMore} setShowMore={open => { setShowAccount(false); setShowMore(open) }}
         onBack={() => setBack(true)} onRefresh={list.reload} refreshStatus={refresh} />
         : <section className="ding-no-chat"><Glyph name="ding" size={36} /><p>{t('ding.select')}</p>
           {policy.error && <button className="dt-btn" onClick={() => navigate(settingsRoute('deployment'))}>工作台连接不可用，检查部署设置</button>}
           {status?.reason && <p>{t(`ding.reason.${status.reason}`)}</p>}
           {!!policy.settings?.releases.length && <button className="dt-estop-pill" onClick={policy.stop}>急停</button>}
         </section>}
-      {panel && <>{panes.handle('right')}
-        <aside id="pane-right" data-testid={panel === 'settings' ? 'ding-settings-drawer' : 'ding-reply-directory'}
-          className="dt-right" style={{ width: panes.right }}>
-          {panel === 'settings' ? <WorkbenchSettingsDrawer policy={policy} items={items} close={close} unlock={() => setUnlock(true)} />
-            : <ReplyDirectory current={selected?.id} items={items} replies={policy.replies} jump={choose} close={close} />}
+      {panel === 'directory' && <>{panes.handle('right')}
+        <aside id="pane-right" data-testid="ding-reply-directory" className="dt-right" style={{ width: panes.right }}>
+          <ReplyDirectory current={selected?.id} items={items} replies={policy.replies} jump={choose} close={close} />
         </aside>
       </>}
     </div>
-    {unlock && active && <UnlockPanel close={() => setUnlock(false)} />}
+    {panel === 'settings' && <WorkbenchSettingsDrawer policy={policy} items={items} close={close}
+      collapsed={collapsed} onToggleCollapsed={() => setCollapsed(c => !c)}
+      onResetLayout={() => { panes.resize('groups', 148); panes.resize('list', 272); panes.resize('right', 340); panes.resize('composer', 156) }}
+      onRefreshStatus={() => void refresh()} />}
     <footer className="ding-status dt-status" aria-live="polite">
       <span><span className={'im-dot' + (!connected ? ' warn' : '')} /> {t(`ding.connection.${connection}`)} · {account?.name} · {policy.label}</span>
       <span className="dt-status-hint">拖拽分割线调整大小，双击恢复默认</span>

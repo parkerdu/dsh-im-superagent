@@ -34,12 +34,36 @@ function label(t: T, reason: Reason): string {
 export const setupText = (t: T, problem: Pick<SetupProblem, 'code' | 'values'>): string => t(`setup.${problem.code}`, problem.values)
 export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'values'>): string =>
   health.code ? t(`healthCode.${health.code}` as const, health.values) : health.detail
-/** Replaces Feishu and GitHub content placeholders (images, cards, media, forwards, unresolved mentions) with localized labels. */
+/** Replaces Feishu, GitHub, and DingTalk content placeholders (images, cards, media, forwards, unresolved mentions) with localized labels. */
 export function readableMarkers(t: T, text: string): string {
-  return text.replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[image\]/g, t('imageMarker'))
-    .replace(/\[Chat card: [^\]]*\]/g, t('cardMarker'))
+  const en = t('lang') === 'en'
+  return text
+    .replace(/!?\[(?:图片消息|图片|image|img|photo|picture)\]\([^)]*\)|!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[(?:image|图片消息)\]/gi, t('imageMarker'))
+    .replace(/\[(?:文件消息|文件)\](?:\([^)]*\))?/g, en ? '[File]' : '[文件]')
+    .replace(/\[(?:语音消息|语音)\](?:\([^)]*\))?/g, en ? '[Voice]' : '[语音]')
+    .replace(/\[(?:视频消息|视频)\](?:\([^)]*\))?/g, en ? '[Video]' : '[视频]')
+    .replace(/\[(?:互动卡片|卡片消息|Chat card: [^\]]*)\](?:\([^)]*\))?/g, t('cardMarker'))
+    .replace(/\[(?:名片消息|个人名片)\](?:\([^)]*\))?/g, en ? '[Contact]' : '[名片]')
     .replace(/\[Media: [^\]]*\]/g, t('mediaMarker')).replace(/\[Merged forward\]/g, t('forwardMarker'))
     .replace(/@_user_\d+/g, t('unknownMention'))
+}
+/** Formats a single-line DingTalk conversation preview or quote excerpt without raw markdown or mediaId source. */
+export function formatChatPreview(t: T, text: string): string {
+  if (!text) return ''
+  const en = t('lang') === 'en'
+  return readableMarkers(t, text)
+    .replace(/\[([^\]\n]+)\]\((?:https?|dingtalk):\/\/[^)\s]+\)/gi, (_m, label: string) => {
+      const clean = label.replace(/\\([\\.:_*\-[\]()])/g, '$1').replace(/&amp;/g, '&').trim()
+      return /^https?:\/\//i.test(clean) ? (en ? '[Link]' : '[链接]') : clean
+    })
+    .replace(/\\([\\.:_*\-[\]()])/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 const timeLocale = (lang: string) => lang === 'en' ? 'en' : 'zh-CN'
 export function when(value: string | undefined, lang: string): string {

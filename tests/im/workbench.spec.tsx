@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { act } from 'react'
 import { afterEach, expect, it } from 'vitest'
 import { zh } from '../../src/client/locales.ts'
-import { dm, fixture, group, panelSecret } from '../fixtures/dingtalk.ts'
+import { dm, fixture, group } from '../fixtures/dingtalk.ts'
 import { all, click, field, find, mount, settle, tab, text, type, usePanel } from '../fixtures/panel.tsx'
 import { server } from '../fixtures/panel-server.ts'
 
@@ -26,12 +26,6 @@ async function open(two = false) {
 const settings = () => click(find('工作台设置', '.ding-chat-head button'))
 const dialog = (name: string) => find(name, '[role=dialog] .dt-modal-footer button') as HTMLButtonElement
 const review = (name: string) => find(name, '.ding-draft-actions button') as HTMLButtonElement
-async function unlock() {
-  await click(find(zh['ding.account'], '.ding-groups button'))
-  await click(zh['ding.unlock'])
-  await type(field<HTMLInputElement>(zh['ding.approvalSecret']), panelSecret)
-  await click(dialog(zh['ding.unlock']))
-}
 
 it('migrates a stored DingTalk route and preserves both unsent inputs across IM switches and directory jumps', async () => {
   const key = 'dsh-superagent/route'
@@ -63,7 +57,7 @@ it('migrates a stored DingTalk route and preserves both unsent inputs across IM 
 
 it('clamps four independent drag states on the correct axes and resets each on double click', async () => {
   await open()
-  await settings()
+  await click(find('回复目录', '.ding-chat-head button'))
   for (const [name, min, initial, max, sign] of [
     ['groups',110,148,240,1], ['list',210,272,420,1], ['right',280,340,480,-1], ['composer',116,156,300,-1],
   ] as const) {
@@ -85,7 +79,6 @@ it('clamps four independent drag states on the correct axes and resets each on d
 
 it('requires an explicit release confirmation, revokes on stop and locks manual and reviewed sends in drill', async () => {
   const f = await open()
-  await unlock()
   await click('一键放行')
   expect(dialog('确认开启').disabled).toBe(true)
   expect(f.service.releases.list()).toEqual([])
@@ -98,16 +91,18 @@ it('requires an explicit release confirmation, revokes on stop and locks manual 
   await settings()
   await click('安全演练（禁外发）')
   expect(f.service.releases.mode()).toBe('drill')
+  await click(find('关闭', '.dt-mac-header button'))
   expect(review('确认发送').disabled).toBe(true)
   expect(all('.ding-composer button[type=submit]:disabled')).toHaveLength(1)
+  await settings()
   await click('正常协作')
+  await click(find('关闭', '.dt-mac-header button'))
   expect(review('确认发送').disabled).toBe(false)
   expect(f.dws.send).not.toHaveBeenCalled()
 })
 
 it('shows the real 409 rejection and routes an inline correction to a rule before redrafting', async () => {
   const f = await open()
-  await unlock()
   await f.service.memories.rule('conv:' + dm.id, 0, { text: '不得超过 3 字' })
   await click(review('确认发送'))
   expect(f.draft().state).toBe('blocked_for_review')
@@ -129,8 +124,9 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   writeFileSync(file, '---\nname: lookup\ndescription: check facts\n---\nprivate instructions')
   server.pickLocalSkill = async () => file
   await settings()
-  expect(all('[data-testid=ding-settings-drawer] .im-settings-tabs button').map(e => e.textContent)).toEqual(['常规','人设与指令','技能'])
-  await click('技能')
+  expect(all('[data-testid=ding-settings-drawer] .im-settings-tabs button').map(e => e.textContent))
+    .toEqual(['常规与协作','安全与门禁','人设与指令','技能与 SKILL.md','外观与布局','连接与关于'])
+  await click('技能与 SKILL.md')
   await click('从 Finder 选择本地 SKILL.md…')
   await click(dialog('添加引用'))
   expect(f.service.memories.skills.list()).toMatchObject([{ name: 'lookup', enabled: true }])

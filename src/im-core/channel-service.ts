@@ -42,8 +42,8 @@ export class ChannelService {
     this.refreshDirectory = this.previews.refreshDirectory.bind(this.previews)
     this.refreshHistory = this.previews.refreshHistory.bind(this.previews)
     this.avatar = this.previews.avatar.bind(this.previews)
+    this.media = this.previews.media.bind(this.previews)
     this.checkPanel = this.review.checkPanel.bind(this.review)
-    this.unlockPanel = this.review.unlockPanel.bind(this.review)
     this.approve = this.review.approve.bind(this.review)
     this.manual = this.review.manual.bind(this.review)
     this.correct = this.review.correct.bind(this.review)
@@ -66,8 +66,8 @@ export class ChannelService {
   readonly refreshDirectory
   readonly refreshHistory
   readonly avatar
+  readonly media
   readonly checkPanel
-  readonly unlockPanel
   readonly approve
   approveDraft(...args: Parameters<ReviewService['approveDraft']>) { return this.review.approveDraft(...args) }
   send(...args: Parameters<ReviewService['deliverDraft']>) { return this.review.deliverDraft(...args) }

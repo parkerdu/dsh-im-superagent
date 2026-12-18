@@ -51,6 +51,8 @@ export interface ChatMessage {
   mentioned: boolean
   displayOnly?: true
   replyTo?: string
+  replyQuote?: { sender: string; text: string }
+  media?: Record<string, string>
   threadId?: string
   clientMsgId?: string
   draftId?: string

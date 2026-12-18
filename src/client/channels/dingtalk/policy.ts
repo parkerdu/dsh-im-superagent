@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react'
-import { ApiError, usePoll } from '../../api.ts'
+import { usePoll } from '../../api.ts'
 import { usePanel } from '../../provider.tsx'
 import { DINGTALK_POLL, failureKey } from '../../im/shared.tsx'
 
-export function usePolicy(unlock: () => void) {
+export function usePolicy() {
   const { im, t, notify } = usePanel()
   const poll = usePoll(async () => {
     const [status, settings, replies] = await Promise.all([
@@ -22,10 +22,8 @@ export function usePolicy(unlock: () => void) {
     lock.current = true
     setBusy(true)
     try { await action() }
-    catch (error) {
-      if (error instanceof ApiError && error.details.dingtalkCode === 'approval_required') unlock()
-      else notify(t(failureKey(error)))
-    } finally {
+    catch (error) { notify(t(failureKey(error))) }
+    finally {
       await poll.reload()
       lock.current = false
       setBusy(false)
