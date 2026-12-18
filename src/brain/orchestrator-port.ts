@@ -19,6 +19,7 @@ export interface InboundMessageEvent {
   originalDraft?: string
   revision?: number
   at?: number
+  workerSessionId?: string
   onSessionBound?: (sessionId: string) => void
 }
 

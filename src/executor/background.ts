@@ -27,7 +27,24 @@ const DRAIN_LIMIT_MS = 10_000
 const COLLECT_WAIT_MS = 10 * 60_000
 
 const registry = (ctx: Context): Jobs | undefined => ctx.get('jobs') as Jobs | undefined
-const subagentsOf = (ctx: Context): Subagents | undefined => ctx.get('subagents') as Subagents | undefined
+// rc.4 exposes a tree API. Interrupt members without permanently closing the reusable root.
+interface SubagentTree {
+  waitForTreeWork(root: Agent): Promise<boolean>
+  listDescendants(id: string): Promise<readonly { id: string }[]>
+  interrupt(id: string, authority: { kind: 'ancestor'; agent: Agent }): void
+}
+function subagentsOf(ctx: Context): Subagents | undefined {
+  const service = ctx.get('subagents') as Subagents | SubagentTree | undefined
+  if (!service || !('waitForTreeWork' in service)) return service
+  return {
+    waitForChildren: root => service.waitForTreeWork(root),
+    listChildren: id => service.listDescendants(id),
+    async drainChildren(agent, ids) {
+      for (const id of ids) service.interrupt(id, { kind: 'ancestor', agent })
+      await service.waitForTreeWork(agent)
+    },
+  }
+}
 const running = (status: string) => status === 'running' || status === 'stopping'
 /** The jobs the Session owns that run, but those in `except`, such as the ones left to a person. */
 const owned = (jobs: Jobs, sessionId: string, except?: ReadonlySet<string>) =>

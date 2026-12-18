@@ -156,7 +156,7 @@ export class DraftQueue {
         const conversation = this.store.conversation(row.profile, draft.conversation)
         const result = await this.brain.submitInbound({
           id: draft.id, scope, conversationTitle: conversation.title, source, context, kind: conversation.kind,
-          revision: draft.revision, at: draft.at, onSessionBound,
+          revision: draft.revision, at: draft.at, workerSessionId: draft.workerSessionId, onSessionBound,
           ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}),
         }, this.store.lifetime.signal)
         if (this.store.lifetime.signal.aborted) return

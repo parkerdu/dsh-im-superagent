@@ -1,11 +1,11 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DraftModelError, parseModelJson } from '../app/draft-model-route.ts'
 import type { DraftRunRequest, DraftRunResult, DraftConversationKind } from '../brain/draft-runner-port.ts'
 import type { ExecutorHost } from './assignments.ts'
-import { until } from './background.ts'
+import { stopBackground, until, untilQuiet } from './background.ts'
 
 export const DRAFT_SESSION_PREFIX = 'im-draft-'
 
@@ -37,17 +37,25 @@ export function lastAssistantText(agent: Agent, from = 0): string {
 /** Collect one structured answer from a native worker turn. No results or tool access survive cancellation. */
 export async function draftTurn(host: ExecutorHost, req: DraftRunRequest, id: string, signal: AbortSignal): Promise<DraftRunResult> {
   signal.throwIfAborted()
-  const sessionId = draftSessionId(req.draftId)
+  const base = draftSessionId(req.draftId)
+  const bound = req.workerSessionId === base + '-worker' ? req.workerSessionId : base
   const workspace = join(host.machine.stateDir, 'im-workspaces', req.channel.replace(/[^a-zA-Z0-9_-]/g, '') || 'dingtalk')
   await mkdir(workspace, { recursive: true, mode: 0o700 })
   const title = formatDraftSessionTitle(req.conversationKind, req.conversationTitle, req.at)
-  const agent = await host.sessions.ensure(sessionId, workspace, title, 'worker')
+  const agent = await host.sessions.ensure(bound, workspace, title, 'worker')
+  const sessionId = agent.id
+  // Keep the workspace header for sidebar grouping, but give each agent its own writable root.
+  const directory = join(await realpath(workspace), sessionId)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  if (await realpath(directory) !== directory) throw new Error('Unsafe worker directory')
+  const cwd = host.context.get('workingDirectory') as { set(agent: Agent, path: string, signal: AbortSignal): Promise<string> }
+  await cwd.set(agent, directory, signal)
   await host.context.sessionPersistence.flush()
   signal.throwIfAborted()
   req.onSessionBound?.(sessionId)
   await until(agent.whenIdle(), signal)
   signal.throwIfAborted()
-  const clear = host.sessions.bindDraft(agent, req)
+  const clear = host.sessions.bindDraft(agent, req, directory)
   const from = agent.session.snapshotEvents().length
   let failure: unknown, requestError: unknown
   const off = host.context.on('agent/error', event => { if (event.agent === agent) failure = event.error })
@@ -63,7 +71,10 @@ export async function draftTurn(host: ExecutorHost, req: DraftRunRequest, id: st
       signal.throwIfAborted()
       if (host.paused() || host.closing()) throw new Error('Dispatch paused')
     })
-    await until(agent.whenIdle(), signal)
+    do {
+      await until(agent.whenIdle(), signal)
+      signal.throwIfAborted()
+    } while (!await untilQuiet(host.context, agent, signal))
     signal.throwIfAborted()
     if (failure) throw failure
     const output = lastAssistantText(agent, from)
@@ -83,5 +94,6 @@ export async function draftTurn(host: ExecutorHost, req: DraftRunRequest, id: st
     off()
     offRequest()
     clear()
+    if (signal.aborted || failure) await stopBackground(host.context, agent.id, 'Draft ended')
   }
 }

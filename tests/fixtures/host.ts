@@ -152,7 +152,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
     [scoped]: `global\0credential.helper\n\0global\0credential.https://github.com.helper\n${credentialHelper(AGENT)}\0`,
   }
   /** A prepare command (`sh -c`) waits for this while it is set. */
-  const hooks: { prepare?: Promise<void>; draft?: Promise<string> } = {}
+  const hooks: { prepare?: Promise<void>; draft?: Promise<string>; inherited?: string[] } = {}
   const subprocess = { spawn: vi.fn((spec: { argv: readonly string[] }) => {
     const argv = [...spec.argv]
     while (argv[0] === 'env' || /^[A-Z_]+=/.test(argv[0] ?? '')) argv.shift()
@@ -169,13 +169,18 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
   let http!: HttpHandler
   const resolveDefault = async (id: string) => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }
   const controller = {
-    create: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    create: vi.fn(async ({ sessionId, agentPreset }: { sessionId: string; agentPreset?: string }) => {
       if (agents.has(sessionId)) return
       const agentCtx = new Context()
       const sessionTools = new Map<string, RegisteredTool>()
       tools.set(sessionId, sessionTools)
       const register = (tool: RegisteredTool) => { sessionTools.set(tool.name, tool); return () => sessionTools.delete(tool.name) }
-      agentCtx.reflect.provide('tools', { register, get: () => undefined, restrict: vi.fn(() => () => {}), guard: vi.fn(() => () => {}) })
+      const inherited = hooks.inherited ?? ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'job_output', 'job_list',
+        'job_kill', 'web_search', 'web_fetch', 'skill', 'todo_write', 'subagent', 'list_agents', 'send_message', 'wait_agent']
+      // The DSH route check makes inherited web tools visible to the exact agent only.
+      const get = (name: string, viewer?: object) => inherited.includes(name) &&
+        (!name.startsWith('web_') || viewer === agents.get(sessionId)) ? { name } : undefined
+      agentCtx.reflect.provide('tools', { register, get, restrict: vi.fn(() => () => {}), guard: vi.fn(() => () => {}) })
       agentCtx.reflect.provide('skills', { register: vi.fn(() => () => {}), registerProvider: vi.fn(() => () => {}) })
       agentCtx.reflect.provide('systemPrompt', { section: () => () => {} })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
@@ -222,7 +227,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
         }
       })
       const events: unknown[] = []
-      const session = { id: sessionId, snapshotEvents: () => [...events], requestHeader: () => undefined, append: vi.fn() }
+      const session = { id: sessionId, header: { agentPreset }, snapshotEvents: () => [...events], requestHeader: () => undefined, append: vi.fn() }
       let status = 'idle'
       const idle: (() => void)[] = []
       // A cancel drops the inbox unless kept, and the turn it stops ends a moment later, which DSH says.
@@ -262,7 +267,8 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
       yield { type: 'text-delta', text: request.system?.startsWith('Draft') ? '{"text":"Mock review text"}' : '{"entries":[]}', index: 0 }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }) }, sessionController: controller, modelController,
-    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string, title?: string) => ({ id: cwd, path: cwd, title: title ?? cwd, setTitle: vi.fn(async () => {}) }) }, permissionPresets: { set: () => {}, catalog: () => ({ options: [{ value: 'read-only', name: 'Read only' }], defaultOptions: [], defaultPreset: 'read-only' }) }, subprocess, webServer,
+    workingDirectory: { set: vi.fn(async (_agent, path) => path) },
+    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string, title?: string) => ({ id: cwd, path: cwd, title: title ?? cwd, setTitle: vi.fn(async () => {}) }) }, permissionPresets: { set: () => {}, current: () => 'workspace-write', catalog: () => ({ options: [{ value: 'read-only', name: 'Read only' }], defaultOptions: [], defaultPreset: 'read-only' }) }, subprocess, webServer,
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)

@@ -16,11 +16,13 @@ Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_m
 
 1. **IM** 的 `DraftQueue.drainDrafts` 通过 BrainPort 递交入站消息、上下文和矫正。它只保存返回的会话标识和高层结果，审核、409 拦截、一次性授权、演练与急停均留在 IM。
 2. **SuperAgent** 的 `createBrain.submitInbound` 读取账号快照，交给 `DshExecutor.runDraft`。工单与拟稿共用 `Effects.enqueue('launch') → launchQueued → WorkerSlots.reserve`。拟稿 effect 只持久化不透明请求键，重启后失效的键不会重新投递聊天内容。
-3. **DSH Worker** 由 `draftTurn → Sessions.ensure` 以 `dsh-superagent-worker` 创建或复用。`workspaceRegistry` 维护「钉钉工作台」，标题为「私聊 / 群聊 · 会话名 · HH:mm」。持久化后先回填 `workerSessionId`，再经 `Sessions.prompt → AgentDelivery.send → agent.followup` 交付。草稿卡直达运行轨迹，可返回原会话。重拟沿用同一 Session，只回收本轮最终 JSON 和成功的技能调用。超时、停机和取消会中止本轮。
+3. **DSH Worker** 由 `draftTurn → Sessions.ensure` 以 `dsh-superagent-worker` 创建或复用。`workspaceRegistry` 维护「钉钉工作台」，标题为「私聊 / 群聊 · 会话名 · HH:mm」。持久化后先回填 `workerSessionId`，再经 `Sessions.prompt → AgentDelivery.send → agent.followup` 交付。草稿卡直达运行轨迹，可返回原会话。重拟优先恢复已绑定的 Session。旧拟稿预设缺失或不匹配时保留原历史，改绑同一草稿的 `-worker` 会话。只回收本轮最终 JSON 和成功的技能调用。超时、停机和取消会中止本轮。
 
 `Sessions.decorate` 通过 `systemPrompt.section` 和 `promptFor` 绑定版本化团队配置。`composeDraftPrompt` 采用沟通、范围、交付偏好，加入脱敏的 SOUL、MEMORY 和匹配主题摘录。消息和反馈由原生 inbox 提供。团队技能通过 `bindSkills` 注册，启用的本地 SKILL.md 由同一作用域的 `skills.registerProvider` 按需读取，统一使用 DSH 的 `skill` 工具。
 
-**Worker 不直连 IM。** 拟稿会话使用 read-only 权限，工具白名单和执行守卫同时生效。仅允许启用的技能、模型路由可用的 `web_search`，以及通过原生 `web_fetch` 查询 Open-Meteo 当日预报。匿名抓取只接受固定 HTTPS 端点、经纬度和指定字段。无搜索凭据时天气仍可查。禁止 Shell、任意文件访问、委派、渠道工具和凭据，回合结束后拒绝工具调用。
+**Worker 不直连 IM。** 拟稿和普通工单共用 `worker-tools.ts` 的原生工作工具清单，保留 Shell、文件、搜索、后台任务、技能、待办与委派。根据父作用域和模型路由就绪后的 Agent 视图筛选可用工具。工作区登记保持不变，DSH 的 workingDirectory 服务将每个拟稿会话的 `workspace-write` 写入范围设在专属子目录。等待本轮后台任务和子代理结束后回收结果。
+
+拟稿不注册渠道或 `orchestrator_*` 工具。拟稿及其子代理的执行守卫拒绝直接调用 IM、访问本机接口、操作宿主记忆及凭据、升级沙箱权限和回合外执行。原生 web_fetch 限公开 HTTPS 地址，公开查询不得包含私聊正文、联系人身份或私有记忆。参数检查用于拦截直接调用，无法替代系统级网络隔离。
 
 ## M1 分层
 

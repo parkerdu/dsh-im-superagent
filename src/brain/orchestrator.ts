@@ -139,6 +139,7 @@ export function createBrain(
       if (runner) {
         const run = await runner.runDraft({
           draftId: event.id,
+          workerSessionId: event.workerSessionId,
           revision: event.revision ?? 1,
           channel,
           conversationTitle: event.conversationTitle ?? '',
@@ -149,6 +150,7 @@ export function createBrain(
           skills: memory.skills.enabled(),
           onSessionBound: sessionId => {
             boundSessionId = sessionId
+            if (recent.get(event.id) === event) recent.set(event.id, { ...event, workerSessionId: sessionId })
             event.onSessionBound?.(sessionId)
           },
         }, signal)

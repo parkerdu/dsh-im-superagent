@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { draftToolDenial, inheritedWorkTools } from './worker-tools.ts'
+import type { Machine } from '../deployment.ts'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { key, liveTicket, type Ticket } from '../core/index.ts'
@@ -23,23 +24,15 @@ import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
-// The native HTTP provider follows same-origin redirects only. Do not give untrusted messages arbitrary URL access.
-export function forecastUrl(input: unknown): boolean {
-  if (typeof input !== 'string') return false
-  const url = URL.parse(input)
-  if (!url || url.origin !== 'https://api.open-meteo.com' || url.pathname !== '/v1/forecast'
-    || url.username || url.password || url.hash) return false
-  const p = url.searchParams
-  const coord = (key: string, limit: number) => /^-?\d{1,3}(?:\.\d{1,6})?$/.test(p.get(key) ?? '') && Math.abs(Number(p.get(key))) <= limit
-  return p.size === 6 && coord('latitude', 90) && coord('longitude', 180) && p.get('timezone') === 'auto'
-    && p.get('current') === 'temperature_2m,weather_code' && p.get('daily') === 'temperature_2m_max,temperature_2m_min'
-    && p.get('forecast_days') === '1'
+function missingPreset({ code, message }: { code: string; message: string }): boolean {
+  return code === 'agent-preset/not-found' || (code === 'gateway/internal' && /unknown agent preset:|agent preset .*not found/i.test(message))
 }
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
+  readonly machine: Machine
   readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
@@ -58,7 +51,7 @@ export interface SessionsHost {
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
  * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
  */
-interface SessionBinding { draft?: boolean; active?: DraftRunRequest; disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
+interface SessionBinding { draft?: boolean; activateTools?: () => void; active?: DraftRunRequest & { directory: string }; disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -68,14 +61,6 @@ declare module '@deepseek-ai/cordis' {
     'agent-preset/selected'(sessionId: string, agentPreset: string): void
   }
 }
-/**
- * The DSH tools an Executor Session works with: files, search, the shell and its jobs, the web, skills, its todo list and
- * subagents. It gets no other tool the profile has, whenever it was registered: none that asks or shows a person something,
- * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
- * messages other Sessions, or edits documents.
- */
-const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
-  'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
 const NO_WAIT = 'Reports, follow_up notices, new candidates and a background job\'s end with its output arrive by themselves as messages; '
   + 'end the turn instead of waiting for them.'
@@ -159,6 +144,14 @@ export class Sessions {
     const workbench = draft ? await ctx.workspaceRegistry.create(cwd, workspaceTitle) : undefined
     if (workbench && workbench.title !== workspaceTitle) await workbench.setTitle('钉钉工作台')
     let result = await ctx.sessionController.resolveAgent(id as SessionId)
+    // DSH pins the preset once a session has run. Preserve old history and recover under a stable sibling ID.
+    if (draft) {
+      const obsolete = 'error' in result
+        ? missingPreset(result.error)
+        : result.agent.session.header.agentPreset !== WORKER_PRESET
+      if (obsolete && !id.endsWith('-worker')) return this.ensure(id + '-worker', cwd, title, role)
+      if (obsolete && !('error' in result)) throw new Error('Unexpected draft worker preset')
+    }
     if ('error' in result && result.error.code === 'session/not-found') {
       const workspace = workbench ?? await ctx.workspaceRegistry.create(cwd)
       // A Session keeps the preset it was created with, one of the bundle's own (cordis.patch.yml).
@@ -171,14 +164,15 @@ export class Sessions {
     if (draft) await applyDraftModelRoute(ctx, result.agent, settings.executor.model ?? settings.eval.model)
     else await initializeRoleModel(ctx, result.agent, role === 'orchestrator' ? settings.eval.model : settings.executor.model)
     await this.decorate(result.agent)
-    ctx.permissionPresets.set(result.agent.session, draft ? 'read-only' : 'danger-full-access')
+    ctx.permissionPresets.set(result.agent.session, draft ? 'workspace-write' : 'danger-full-access')
     await ctx.sessionController.rename({ sessionId: id as SessionId, title })
     return result.agent
   }
   /** Bind enabled local skills in the same injected scope as versioned team skills, only for this turn. */
-  bindDraft(agent: Agent, request: DraftRunRequest): () => void {
+  bindDraft(agent: Agent, request: DraftRunRequest, directory: string): () => void {
     const binding = this.bindings.get(agent)
     if (!binding?.draft || !binding.scope || binding.active) throw new Error('Draft worker unavailable')
+    binding.activateTools?.()
     const provider = 'dsh-superagent-local'
     const dispose = request.skills.length ? binding.scope.skills.registerProvider(() => ({
       name: provider,
@@ -191,7 +185,7 @@ export class Sessions {
         return skill && { ...candidate, content: skill.load() }
       },
     })) : undefined
-    binding.active = request
+    binding.active = { ...request, directory }
     return () => { binding.active = undefined; dispose?.() }
   }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
@@ -280,17 +274,16 @@ export class Sessions {
     const binding: SessionBinding = { draft, disposers: [] }
     if (draft) {
       // Restrict inherited tools and guard local ones too (including preset-local delegation).
-      const allow = ['skill', 'web_search', 'web_fetch']
-      binding.disposers.push(agent.ctx.tools.guard(({ name, arguments: args }) => {
-        const req = binding.active
-        if (!req || !allow.includes(name)) return 'Tool denied for review-only worker'
-        if (name === 'web_fetch' && !forecastUrl((args as { url?: unknown })?.url)) return 'Only public forecasts are allowed'
-        if (name === 'skill') {
-          const skill = (args as { name?: string })?.name
-          if (!req.skills.some(item => item.name === skill) &&
-            !Object.keys(host.prompts.current().config.skills).some(key => SKILL_PREFIX + key === skill)) return 'Skill not enabled'
-        }
-      }), agent.ctx.tools.restrict({ allow }))
+      const tools = agent.ctx.tools
+      let release = tools.restrict({ allow: [] })
+      // DSH exposes inherited web tools only to the exact agent after its route check finishes.
+      binding.activateTools = () => {
+        release()
+        try {
+          release = tools.restrict({ allow: inheritedWorkTools(agent) })
+        } catch (error) { release = tools.restrict({ allow: [] }); throw error }
+      }
+      binding.disposers.push(this.guardDraft(agent, binding), () => release())
     }
     this.bindings.set(agent, binding)
     this.retryHealth.restore(agent.id, agent.session.snapshotEvents())
@@ -345,12 +338,17 @@ export class Sessions {
    */
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
-    const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
+    const allow = inheritedWorkTools(agent)
     return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
       const current = store.tickets.get(ticketId)
       return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
     })]
+  }
+  private guardDraft(agent: Agent, owner: SessionBinding): () => void {
+    return agent.ctx.tools.guard(({ name, arguments: args }) => {
+      if (!owner.active || this.ctx.permissionPresets.current(agent.session) !== 'workspace-write') return 'Inactive or unconfined draft worker'
+      return draftToolDenial(name, args, this.host.machine, owner.active.directory)
+    })
   }
   /**
    * A subagent of an Executor Session, or of one of its subagents, which runs under DSH's `standard` preset with the worker's
@@ -361,7 +359,15 @@ export class Sessions {
     let parent = agent.session.header.parentSession
     // Up the subagents' parents to the worker, which are loaded while their subagents run.
     for (let depth = 0; parent !== undefined && ticketOfSession(parent) === undefined && depth < 8; depth++) {
-      parent = this.ctx.agents.get(parent)?.session.header.parentSession
+      const ancestor = this.ctx.agents.get(parent)
+      if (parent.startsWith(DRAFT_SESSION_PREFIX)) {
+        const owner = ancestor && this.bindings.get(ancestor)
+        this.ctx.permissionPresets.set(agent.session, 'workspace-write')
+        const guard = owner ? this.guardDraft(agent, owner) : agent.ctx.tools.guard(() => 'Inactive draft worker')
+        this.bindings.set(agent, { disposers: [guard, agent.ctx.tools.restrict({ allow: inheritedWorkTools(agent) })], subagent: true })
+        return
+      }
+      parent = ancestor?.session.header.parentSession
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
     if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return

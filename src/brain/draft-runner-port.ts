@@ -12,6 +12,7 @@ export interface DraftRunRequest {
   promptInput: Record<string, unknown>
   memory: string
   skills: { id: string; name: string; description: string; load: () => string }[]
+  workerSessionId?: string
   onSessionBound?: (sessionId: string) => void
 }
 
