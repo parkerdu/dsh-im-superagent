@@ -69,12 +69,12 @@ function boundary(file, spec, typeOnly, names) {
   const raw = spec.split(/[?#]/)[0]
   const target = (raw.startsWith('.') || raw.startsWith('/') ? relative(root, resolve(root, dirname(file), raw))
     : raw.replace(/^@\//, 'src/')).replace(/\.[cm]?[jt]sx?$/, '')
-  if (file.startsWith('src/brain/') && /^src\/(im-core|channels|dingtalk|client)(\/|$)/.test(target))
+  if (file.startsWith('src/brain/') && (/^src\/(im-core|channels|dingtalk|client)(\/|$)/.test(target) || /^@deepseek-ai\/dsh-/.test(target)))
     return 'brain must not import IM or UI'
   const channel = file.match(/^src\/channels\/(?:[^/]+\/)?/)?.[0]
   if (channel || file.startsWith('src/im-core/')) {
     const host = /^@deepseek-ai\/dsh-(agent|session|llm|tools|executor)(?:[-/]|$)/.test(target)
-    const internal = /^src\/(?:executor(?:\/|$)|dingtalk\/memory|app\/(?:sessions|store)|brain\/(?:executor|worker|memory\/ledger))/.test(target)
+    const internal = /^src\/(?:executor(?:\/|$)|dingtalk\/memory|app\/(?:sessions|store|draft-session-runner)|brain\/(?:executor|worker|memory\/ledger))/.test(target)
     const brain = /^src\/brain(?:\/|$)/.test(target)
     const port = /\/(?:[\w-]+-)?ports?(?:\/|$)/.test(target)
     const outsideChannel = channel && target.startsWith('src/') && !target.startsWith(channel) && !/^src\/im-core(?:\/|$)/.test(target)

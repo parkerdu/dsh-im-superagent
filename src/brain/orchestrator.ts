@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { DraftSessionRunner } from './draft-runner-port.ts'
 import type { Generate } from './memory-port.ts'
 import type { BrainPort, InboundMessageEvent, SourceResult } from './orchestrator-port.ts'
 import { MemoryCenter } from './memory/center.ts'
@@ -20,11 +21,11 @@ const request = z.object({ read_skill: z.string().uuid() }).strict()
 const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,48}$/
 const SAFE_TYPE = /^[A-Za-z][A-Za-z0-9_]{0,40}$/
 const AUTH_CODES = new Set(['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID',
-  'AUTH', 'NO_CREDENTIAL_STORE', 'HTTP_401', 'HTTP_403'])
+  'AUTH', 'NO_CREDENTIAL_STORE', 'HTTP_401', 'HTTP_403', 'AUTH_FAILED', 'AUTH_REQUIRED', 'INVALID_API_KEY', 'UNAUTHORIZED', 'FORBIDDEN'])
 const FORMAT_CODES = new Set(['INVALID_JSON', 'MALFORMED_RESPONSE', 'INVALID_RESPONSE', 'EMPTY_RESPONSE', 'INCOMPLETE_RESPONSE'])
-const QUOTA_CODES = new Set(['RATE_LIMIT', 'QUOTA', 'ACCOUNT_QUOTA', 'HTTP_429'])
-const MODEL_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'INVALID_CONFIG', 'UNSUPPORTED_REASONING_EFFORT'])
-const TRANSPORT_CODES = new Set(['TRANSPORT', 'SERVER', 'STREAM_CLOSED', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504'])
+const QUOTA_CODES = new Set(['RATE_LIMIT', 'RATE_LIMITED', 'QUOTA', 'QUOTA_EXCEEDED', 'ACCOUNT_QUOTA', 'HTTP_429'])
+const MODEL_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'INVALID_CONFIG', 'UNSUPPORTED_REASONING_EFFORT', 'MODEL_NOT_FOUND'])
+const TRANSPORT_CODES = new Set(['TRANSPORT', 'SERVER', 'STREAM_CLOSED', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504', 'NETWORK_ERROR'])
 
 function readCode(error: unknown): string {
   if (!error || typeof error !== 'object') return ''
@@ -48,15 +49,18 @@ function safeDiagnostic(category: string, error: unknown): Error {
     : `IM draft generation failed (category=${category}, type=${type})`)
 }
 
-function classifyDraftFailure(error: unknown): { userMessage: string; retryable: boolean; diagnostic: Error } {
+/** Classify drafting failures into sanitized Chinese user messages and safe diagnostic errors without leaking chat text. */
+export function classifyDraftFailure(error: unknown): { userMessage: string; retryable: boolean; diagnostic: Error } {
   const code = readCode(error)
   const name = error instanceof Error ? error.name : ''
   const causeMessage = error instanceof Error && error.cause instanceof Error ? error.cause.message : ''
   const message = `${error instanceof Error ? error.message : ''} ${causeMessage}`
   const fail = (category: string, userMessage: string, retryable = true) => ({
-    userMessage, retryable, diagnostic: safeDiagnostic(category, error),
+    userMessage,
+    retryable,
+    diagnostic: safeDiagnostic(category, error),
   })
-  if (code === 'NO_ROUTABLE_MODEL') {
+  if (code === 'NO_ROUTABLE_MODEL' || name === 'ModelRouteError') {
     return fail('no_routable_model', '尚未登录可用模型账号或配置 API Key，请先在左下角登录 DeepSeek 账号')
   }
   if (AUTH_CODES.has(code) || /missing.*credential|api.?key|unauthoriz|sign.?in|not logged in|invalid.?token|\bauth\b/i.test(message)) {
@@ -86,16 +90,51 @@ function classifyDraftFailure(error: unknown): { userMessage: string; retryable:
   return fail('unknown', '拟稿调用失败，请稍后重试')
 }
 
-export function createBrain(path: string | undefined, generate: Generate, channel: string, enabled: boolean,
-  report: (error: unknown) => void = () => {}): BrainPort & { memory: MemoryCenter } {
+export function createBrain(
+  path: string | undefined,
+  generate: Generate,
+  channel: string,
+  enabled: boolean,
+  report: (error: unknown) => void = () => {},
+  runner?: DraftSessionRunner,
+): BrainPort & { memory: MemoryCenter } {
   const memory = new MemoryCenter(path, generate, channel)
   const recent = new Map<string, InboundMessageEvent>()
   let activeWorkers = 0
+
+  function toReplyResult(
+    parsed: z.infer<typeof response>,
+    snapshot: ReturnType<MemoryCenter['snapshot']>,
+    injection: ReturnType<MemoryCenter['composePrompt']>,
+    invokedSkills: string[],
+    workerSessionId?: string,
+  ): SourceResult {
+    const withSession = workerSessionId ? { workerSessionId } : {}
+    if (!('text' in parsed)) return { ...parsed, ...withSession }
+    const sources = [...new Set([
+      ...injection.sources,
+      snapshot.memoryMd ? 'memory.md' : '',
+      snapshot.peopleMd ? 'people.md' : '',
+      ...snapshot.notes.map(note => note.path),
+    ].filter(Boolean))]
+    return {
+      kind: 'reply',
+      text: redactPaths(parsed.text),
+      citedUrls: parsed.citedUrls ?? [],
+      memoryVersion: snapshot.version + injection.revision,
+      sources,
+      sourceIds: snapshot.sourceIds,
+      invokedSkills,
+      ...withSession,
+    }
+  }
+
   async function submitInbound(event: InboundMessageEvent, signal: AbortSignal): Promise<SourceResult> {
     if (!enabled) return { kind: 'failed', userMessage: '未启用自动拟稿', retryable: false }
     if (signal.aborted) return { kind: 'failed', userMessage: '拟稿已取消', retryable: true }
     if (!event.source) return { kind: 'failed', userMessage: '缺少原始消息上下文，无法拟稿', retryable: false }
     activeWorkers++
+    let boundSessionId: string | undefined
     try {
       recent.delete(event.id)
       if (recent.size >= 256) recent.delete(recent.keys().next().value!)
@@ -105,6 +144,49 @@ export function createBrain(path: string | undefined, generate: Generate, channe
       const injection = memory.composePrompt({ conversationTitle: event.conversationTitle, recentText })
       const { source, context, correctionFeedback, originalDraft } = event
       const input = { source, context, memory: snapshot, injection: injection.xml, correctionFeedback, originalDraft }
+
+      if (runner) {
+        const readMemory = (part: 'soul' | 'memory' | 'topic', topic?: string): string => {
+          if (part === 'soul') return redactPaths(memory.readSoul().raw)
+          if (part === 'memory') {
+            const entries = memory.listEntries().map(item => `- ${item.date} ${item.text}`).join('\n')
+            return redactPaths(entries || snapshot.memoryMd || '(空)')
+          }
+          if (!topic) return memory.listTopics().map(item => item.name).join(', ') || '(暂无主题笔记)'
+          try {
+            return redactPaths(memory.readTopic(topic).content)
+          } catch {
+            const names = memory.listTopics().map(item => item.name).join(', ')
+            return `未找到主题 ${topic}。可用主题：${names || '无'}`
+          }
+        }
+        const readSkill = (skillId: string): string => {
+          const parsedId = z.string().uuid().parse(skillId)
+          if (!injection.availableSkills.includes('id="' + parsedId + '"')) {
+            throw new Error('Skill is not enabled or unavailable for this draft')
+          }
+          return redactPaths(memory.skills.readSkill(parsedId))
+        }
+        const run = await runner.runDraft({
+          draftId: event.id,
+          revision: event.revision ?? 1,
+          channel,
+          conversationTitle: event.conversationTitle ?? '',
+          conversationKind: event.kind ?? 'dm',
+          at: event.at ?? Date.now(),
+          promptInput: input,
+          availableSkills: injection.availableSkills,
+          readMemory,
+          readSkill,
+          onSessionBound: sessionId => {
+            boundSessionId = sessionId
+            event.onSessionBound?.(sessionId)
+          },
+        }, signal)
+        const parsed = response.parse(run.raw)
+        return toReplyResult(parsed, snapshot, injection, run.invokedSkills, run.workerSessionId)
+      }
+
       const loaded: Record<string, string> = {}
       for (let i = 0; i <= 2; i++) {
         signal.throwIfAborted()
@@ -119,31 +201,28 @@ export function createBrain(path: string | undefined, generate: Generate, channe
           loaded[id] = memory.skills.readSkill(id)
           continue
         }
-        const result = response.parse(value)
-        if (!('text' in result)) return result
-        const sources = [...new Set([
-          ...injection.sources,
-          snapshot.memoryMd ? 'memory.md' : '',
-          snapshot.peopleMd ? 'people.md' : '',
-          ...snapshot.notes.map(note => note.path),
-        ].filter(Boolean))]
-        return { kind: 'reply', text: redactPaths(result.text), citedUrls: result.citedUrls ?? [],
-          memoryVersion: snapshot.version + injection.revision, sources, sourceIds: snapshot.sourceIds, invokedSkills: Object.keys(loaded) }
+        const parsed = response.parse(value)
+        return toReplyResult(parsed, snapshot, injection, Object.keys(loaded))
       }
       report(new Error('IM draft generation failed (category=skill_loop, type=Error)'))
       return { kind: 'failed', userMessage: '模型调用技能异常，请重试', retryable: true }
     } catch (error) {
-      if (signal.aborted) return { kind: 'failed', userMessage: '拟稿已取消', retryable: true }
+      const withSession = boundSessionId ? { workerSessionId: boundSessionId } : {}
+      if (signal.aborted) return { kind: 'failed', userMessage: '拟稿已取消', retryable: true, ...withSession }
       const failure = classifyDraftFailure(error)
       report(failure.diagnostic)
-      return { kind: 'failed', userMessage: failure.userMessage, retryable: failure.retryable }
-    } finally { activeWorkers-- }
+      return { kind: 'failed', userMessage: failure.userMessage, retryable: failure.retryable, ...withSession }
+    } finally {
+      activeWorkers--
+    }
   }
+
   async function redraftWithClue(id: string, clue: string, signal: AbortSignal) {
     const event = recent.get(id)
     return event ? submitInbound({ ...event, correctionFeedback: clue }, signal)
       : { kind: 'failed' as const, userMessage: '未找到原拟稿上下文，请重试', retryable: true }
   }
+
   return {
     memory, submitInbound, redraftWithClue, health: () => ({ ready: enabled, activeWorkers }),
     async redraftWithCorrection(req, signal) {

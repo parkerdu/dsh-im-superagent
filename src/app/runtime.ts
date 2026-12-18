@@ -43,6 +43,7 @@ import { Dws } from '../channels/dingtalk/dws.ts'
 import { openArchive } from '../im-core/archive-store.ts'
 import { DingTalk } from '../dingtalk/service.ts'
 import { draftModel } from './draft-model.ts'
+import { DshDraftSessionRunner } from './draft-session-runner.ts'
 import { feishuSettings } from '../sources/feishu.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
@@ -64,6 +65,7 @@ const now = (): string => new Date().toISOString()
 export class Runtime extends Service implements SourceHost {
   readonly store: Store
   readonly dingtalk: DingTalk
+  private readonly draftRunner: DshDraftSessionRunner
   private readonly archive: ReturnType<typeof openArchive>
   readonly setup: Setup
   readonly prompts: Prompts
@@ -109,9 +111,12 @@ export class Runtime extends Service implements SourceHost {
         catch { /* The workbench remains available while the CLI is missing. */ }
       }
       archive = this.archive = openArchive(machine.stateDir)
+      const draftRunner = this.draftRunner = new DshDraftSessionRunner({
+        context: ctx, stateDir: machine.stateDir, settings: () => store.settings(),
+      })
       this.dingtalk = new DingTalk(archive.db, archive.atomic, dws, draftModel(ctx, () => store.settings()),
         machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
-        undefined, !!machine.dingtalk && machine.dingtalk.modelJobs !== false)
+        undefined, !!machine.dingtalk && machine.dingtalk.modelJobs !== false, undefined, draftRunner)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -228,6 +233,7 @@ export class Runtime extends Service implements SourceHost {
       return
     }
     this.sessions.install()
+    this.draftRunner.install()
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
@@ -261,6 +267,7 @@ export class Runtime extends Service implements SourceHost {
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
       this.executor.dispose()
+      this.draftRunner.dispose()
       this.sessions.dispose()
       for (const dispose of this.disposers.reverse()) dispose()
       await this.ctx.sessionPersistence.flush()

@@ -191,3 +191,34 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+    # The agent preset of every IM Draft Worker Session (DRAFTER_PRESET in src/app/draft-session-runner.ts).
+    # Read-only, zero shell, zero filesystem, zero subagent, zero web, zero external skill loader: only time context
+    # and compaction. Each drafter Session clears inherited tools via tools.restrict({ allow: [] }) and registers only
+    # im_read_memory, im_read_skill, and im_submit_draft.
+    - id: dsh-superagent-drafter-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-superagent-drafter
+        name: dsh-superagent 拟稿助手
+        description: dsh-superagent 的 IM 拟稿 Worker Session 专用，不供手动选择。纯只读无 Shell、无文件写、无外发能力。
+        order: 92
+        plugins:
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024

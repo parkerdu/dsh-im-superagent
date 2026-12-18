@@ -81,6 +81,8 @@ export interface Draft {
   autoReleased?: boolean
   retryAt?: number
   jobId?: string
+  workerSessionId?: string
+  draftError?: string
 }
 export interface MemoryView extends MemorySnapshot {
   projections: ProjectionIssue[]

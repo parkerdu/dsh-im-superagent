@@ -51,8 +51,8 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 it('registers a localized main panel, sidebar entry and Plugin Manager row page, and no settings section', () => {
   const { entries, dictionaries, main, nav } = fixture([])
-  expect(entries.map(entry => entry.options.name)).toEqual(['main', 'sidebar.panellist', 'plugins.row.config'])
-  expect(entries[2]!.options).toMatchObject({ key: 'dsh-superagent#dsh-superagent', locale: 'dshSuperagent' })
+  expect(entries.map(entry => entry.options.name)).toEqual(['main', 'sidebar.panellist', 'shell.overlay', 'plugins.row.config'])
+  expect(entries[3]!.options).toMatchObject({ key: 'dsh-superagent#dsh-superagent', locale: 'dshSuperagent' })
   expect(Object.keys(dictionaries)).toEqual(['dshSuperagent'])
   expect(main.options).toMatchObject({ key: 'dsh-superagent', locale: 'dshSuperagent' })
   expect(nav.options).toMatchObject({ id: 'dsh-superagent', order: 10, locale: 'dshSuperagent' })
@@ -76,6 +76,39 @@ it('reports a Session missing from the catalog in the interface language', async
   expect(ctx.uiWorkspace.openSession).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain(zh.sessionNotListed)
   view.dispose()
+})
+
+it('shows the return-to-DingTalk overlay only while viewing an im-draft-* Session and returns to the panel on click', async () => {
+  let activePanelId: string | null = null
+  let byId: Record<string, { id: string; retainedBy: { mainView: number } }> = {
+    'orchestrator-main': { id: 'orchestrator-main', retainedBy: { mainView: 1 } },
+  }
+  const selectPanel = vi.fn((next: string | null) => { activePanelId = next })
+  const entries: Entry[] = []
+  const ctx = {
+    slots: { inject: (_name: string, register: () => void) => register(), register: (options: Entry['options'], component: Entry['component']) => { entries.push({ options, component }); return () => {} } },
+    locale: { register: () => () => {}, bind: () => t },
+    effect: (effect: () => unknown) => { effect() },
+    sessions: { list: { getSnapshot: () => ({ phase: 'ready', byId }), subscribe: () => () => {} }, refresh: vi.fn(async () => {}) },
+    uiWorkspace: { openSession: vi.fn() },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId }), subscribe: () => () => {} }, selectPanel },
+    get: (name: string) => name === 'layout' ? ctx.layout : undefined,
+  }
+  apply(ctx as never)
+  const overlay = entries.find(item => item.options.name === 'shell.overlay')!
+
+  const nonDraft = await render(overlay, { t })
+  expect(nonDraft.container.querySelector('[data-testid=return-dingtalk-session]')).toBeNull()
+  nonDraft.dispose()
+
+  byId = { 'im-draft-abc123': { id: 'im-draft-abc123', retainedBy: { mainView: 1 } } }
+  const activeDraft = await render(overlay, { t })
+  const button = activeDraft.container.querySelector('[data-testid=return-dingtalk-session]') as HTMLButtonElement
+  expect(button).not.toBeNull()
+  expect(button.textContent).toContain(zh['ding.returnDingtalk'])
+  await act(async () => { button.click() })
+  expect(selectPanel).toHaveBeenCalledWith('dsh-superagent')
+  activeDraft.dispose()
 })
 
 it('polls one request at a time, keeps the data while new dependencies load, and polls less while hidden', async () => {

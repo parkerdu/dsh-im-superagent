@@ -210,6 +210,17 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
         ctx.emit('agent/status', { agent, status: 'running' } as never)
         turn++
         take(true)
+        if (sessionId.startsWith('im-draft-')) {
+          queueMicrotask(async () => {
+            try {
+              const submit = tools.get(sessionId)?.get('im_submit_draft')
+              if (submit) await submit.execute({ kind: 'reply', text: 'Mock review text' }, { signal: new AbortController().signal })
+            } finally {
+              agent.status = 'idle'
+              ctx.emit('agent/status', { agent, status: 'idle' } as never)
+            }
+          })
+        }
       })
       const session = { id: sessionId, snapshotEvents: () => [], requestHeader: () => undefined, append: vi.fn() }
       let status = 'idle'
@@ -251,7 +262,7 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
       yield { type: 'text-delta', text: request.system?.startsWith('Draft') ? '{"text":"Mock review text"}' : '{"entries":[]}', index: 0 }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }) }, sessionController: controller, modelController,
-    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer,
+    sessionPersistence: persistence, workspaceRegistry: { create: async (cwd: string, title?: string) => ({ id: cwd, path: cwd, title: title ?? cwd, setTitle: vi.fn(async () => {}) }) }, permissionPresets: { set: () => {}, catalog: () => ({ options: [{ value: 'read-only', name: 'Read only' }], defaultOptions: [], defaultPreset: 'read-only' }) }, subprocess, webServer,
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)

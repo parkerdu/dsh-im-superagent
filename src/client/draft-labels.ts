@@ -1,12 +1,12 @@
 export const draftLabels = {
-  'ding.state.generating': ['正在拟稿', 'Drafting'],
+  'ding.state.generating': ['正在拟稿中', 'Drafting'],
   'ding.state.pending_review': ['待审核 · 未发送', 'Awaiting review · Unsent'],
   'ding.state.stale_pending': ['上下文已更新', 'Context updated'],
   'ding.state.sending': ['发送中…', 'Sending…'],
   'ding.state.send_failed': ['发送失败', 'Send failed'],
   'ding.state.delivery_unknown': ['投递待确认', 'Delivery unconfirmed'],
   'ding.state.sent': ['已发送', 'Sent'],
-  'ding.state.regenerating': ['正在保存矫正并重拟', 'Saving correction and redrafting'],
+  'ding.state.regenerating': ['正在拟稿中', 'Redrafting'],
   'ding.state.generation_failed': ['拟稿失败', 'Drafting failed'],
   'ding.state.dismissed': ['已关闭', 'Dismissed'],
   'ding.state.replied_externally': ['你已在钉钉回复（草稿未发出）', 'Replied elsewhere'],
@@ -14,4 +14,7 @@ export const draftLabels = {
   'ding.state.ask_owner': ['求助主人', 'More context needed'],
   'ding.state.deferred': ['稍后重试', 'Deferred'],
   'ding.state.no_reply': ['无需回复', 'No reply needed'],
+  'ding.viewTrace': ['查看运行轨迹', 'View trace'],
+  'ding.viewSession': ['查看会话', 'View session'],
+  'ding.returnDingtalk': ['返回钉钉会话', 'Back to DingTalk'],
 } as const

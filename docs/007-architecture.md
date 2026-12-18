@@ -363,8 +363,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
-| `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts` | Channel and memory routes, native picker and isolated model requests |
-| `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts` | Bounded draft agent and high-level result and memory contracts |
+| `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts`, `draft-model-route.ts`, `draft-session-runner.ts` | Channel and memory routes, native picker, routable-provider model selection, isolated memory extraction and DSH Session-backed IM draft worker |
+| `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts`, `draft-runner-port.ts` | Bounded draft agent and high-level result, memory and draft-session runner contracts |
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
 | `src/brain/memory/ledger.ts`, `store.ts`, `center.ts` | M0 compatibility ledger, single-account durable store and memory facade |
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Owner-only `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
@@ -408,7 +408,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/dingtalk.tsx` | DingTalk groups, directory, selection and per-conversation unsent inputs |
 | `src/client/im/im-registry.ts`, `im-workbench.tsx` | IM channel rail, active workbench and Feishu source status |
 | `src/client/im/panes.tsx`, `glyph.tsx`, `shared.tsx` | Bounded drag and reset, icons and shared IM controls |
-| `src/client/im/composer.tsx`, `draft-card.tsx` | Manual and reviewed sends, editing, correction and single-use approval |
+| `src/client/im/composer.tsx`, `draft-card.tsx`, `return-anchor.ts` | Manual and reviewed sends, minimal drafting card with trace link, editing, correction, single-use approval and Session return anchor |
 | `src/client/im/reply-directory.tsx`, `skills.tsx`, `message-render.tsx` | Reply anchors, local skill references, disclosure preview, rich cards, quotes and media lightbox |
 | `src/client/im/workbench.css`, `adaptive.css`, `polish.css` | Scoped IM and memory styles, native DingTalk polish, theme and responsive layout |
 | `src/client/channels/dingtalk/chat.tsx`, `chat-actions.tsx` | Timeline, history paging, release confirmation and emergency stop |
@@ -493,6 +493,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/panel-dingtalk.spec.tsx` | IM home, review and manual send actions, polling, and the settings drawer |
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
+| `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, 4-layer read-only tool sandbox, `routableProviders` routing and minimal drafting card UI |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |

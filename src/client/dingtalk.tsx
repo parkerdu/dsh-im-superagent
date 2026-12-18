@@ -10,6 +10,7 @@ import type { DraftEntry } from './im/draft-card.tsx'
 import { Glyph, type GlyphName } from './im/glyph.tsx'
 import { usePanes } from './im/panes.tsx'
 import { ReplyDirectory } from './im/reply-directory.tsx'
+import { consumeConversationTraceReturn, peekConversationTraceReturn } from './im/return-anchor.ts'
 import { DINGTALK_POLL, countText, failureKey, modalOpen, time, useOutsidePointer } from './im/shared.tsx'
 import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
@@ -93,10 +94,21 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
   const profile = account?.profile
   const items = list.data?.all.profile === profile ? list.data?.all.items ?? [] : []
   const shown = list.data?.shown.profile === profile ? list.data?.shown.items ?? [] : []
-  // Preview the first desktop conversation without marking it read or fetching DWS history.
+  // Restore exact conversation when returning from a DSH draft Session, else preview the first desktop conversation.
   useEffect(() => {
-    if (active && width > 763 && profile && items[0] && selection?.profile !== profile)
-      setSelection({ profile, item: items[0], preview: true })
+    if (!active || !profile || !items.length) return
+    const pendingReturn = peekConversationTraceReturn(profile)
+    if (pendingReturn) {
+      const target = items.find(item => item.id === pendingReturn.conversationId)
+      if (target) {
+        consumeConversationTraceReturn(profile)
+        setBack(false)
+        setSelection({ profile, item: target })
+        return
+      }
+    }
+    if (width > 763 && selection?.profile !== profile)
+      setSelection({ profile, item: items[0]!, preview: true })
   }, [active, width, profile, items, selection])
   const selected = selection?.profile === profile && selection ? items.find(item => item.id === selection.item.id) ?? selection.item : undefined
   const connected = status?.connectionState === 'connected' && !policy.error

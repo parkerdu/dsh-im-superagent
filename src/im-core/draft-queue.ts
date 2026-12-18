@@ -140,32 +140,67 @@ export class DraftQueue {
       const participant = this.store.participants(row.profile, draft.conversation)
       const cutoff = this.store.one<{ seq: number }>('SELECT COALESCE(MAX(seq),0) AS seq FROM dt_message WHERE profile=? AND conversation=?', row.profile, draft.conversation)?.seq ?? row.cutoff
       const correction = draft.ownerClue ?? (row.correction ? (JSON.parse(row.correction) as MemoryInput).correctionFeedback : undefined)
+      let boundSessionId = draft.workerSessionId
+      const onSessionBound = (sessionId: string) => {
+        boundSessionId = sessionId
+        if (this.store.lifetime.signal.aborted) return
+        const current = this.store.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
+        if (!current) return
+        const latest = this.store.draftValue(current)
+        if (latest.revision !== draft.revision || latest.state !== draft.state) return
+        if (latest.workerSessionId === sessionId) return
+        this.store.put({ ...latest, workerSessionId: sessionId })
+      }
       try {
         const scope = { account: row.profile, conversation: draft.conversation, participants: participant }
-
         const conversation = this.store.conversation(row.profile, draft.conversation)
-        const result = await this.brain.submitInbound({ id: draft.id, scope, conversationTitle: conversation.title, source, context, kind: conversation.kind,
-          ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}) }, this.store.lifetime.signal)
+        const result = await this.brain.submitInbound({
+          id: draft.id, scope, conversationTitle: conversation.title, source, context, kind: conversation.kind,
+          revision: draft.revision, at: draft.at, onSessionBound,
+          ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}),
+        }, this.store.lifetime.signal)
         if (this.store.lifetime.signal.aborted) return
         const review = result.kind === 'reply' ? await this.review.reviewDraft(row.profile, draft, result.text) : undefined
         if (this.store.lifetime.signal.aborted) return
         const completed = this.store.atomic(() => {
           const current = this.store.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
-          if (!current || this.store.draftValue(current).revision !== draft.revision || this.store.draftValue(current).state !== draft.state) return
+          if (!current) return
+          const latest = this.store.draftValue(current)
+          if (latest.revision !== draft.revision || latest.state !== draft.state) return
+          const workerSessionId = result.workerSessionId ?? boundSessionId ?? latest.workerSessionId
 
           if (result.kind !== 'reply') {
             const state = result.kind === 'failed' ? 'generation_failed' : result.kind === 'defer' ? 'deferred' : result.kind
             const text = result.kind === 'ask_owner' ? result.question : result.kind === 'failed' ? result.userMessage : result.reason
-            this.store.put({ ...draft, state, text, retryAt: result.kind === 'defer' ? this.store.now() + result.retryAfterMs : undefined })
+            this.store.put({
+              ...latest,
+              state,
+              text,
+              workerSessionId,
+              draftError: result.kind === 'failed' ? result.userMessage : undefined,
+              retryAt: result.kind === 'defer' ? this.store.now() + result.retryAfterMs : undefined,
+            })
             return
           }
           const text = textSchema.parse(result.text)
           const staleNewMsgCount = this.store.newer(row.profile, draft.conversation, cutoff, source?.at)
           const check = review && !review.ok ? review : this.review.inspect(row.profile, draft, text)
-          const updated: Draft = { ...draft, ownerClue: undefined, at: this.store.now(), gateIssues: check.issues, invokedSkills: result.invokedSkills,
-            state: !check.ok ? 'blocked_for_review' : staleNewMsgCount ? 'stale_pending' : 'pending_review', staleNewMsgCount,
-            revision: draft.state === 'regenerating' ? draft.revision + 1 : draft.revision, text, originalText: text, submittedText: undefined,
-            memory: { version: result.memoryVersion, sources: result.sources, sourceIds: result.sourceIds ?? [] } }
+          const updated: Draft = {
+            ...latest,
+            ownerClue: undefined,
+            draftError: undefined,
+            workerSessionId,
+            at: this.store.now(),
+            gateIssues: check.issues,
+            invokedSkills: result.invokedSkills,
+            state: !check.ok ? 'blocked_for_review' : staleNewMsgCount ? 'stale_pending' : 'pending_review',
+            staleNewMsgCount,
+            revision: draft.state === 'regenerating' ? draft.revision + 1 : draft.revision,
+            text,
+            originalText: text,
+            submittedText: undefined,
+            memory: { version: result.memoryVersion, sources: result.sources, sourceIds: result.sourceIds ?? [] },
+          }
           this.store.put(updated)
           this.store.run('UPDATE dt_draft SET cutoff=? WHERE id=?', cutoff, draft.id)
           return updated
@@ -175,8 +210,16 @@ export class DraftQueue {
         if (this.store.lifetime.signal.aborted) return
         this.store.report(new Error('IM draft queue failed'))
         const current = this.store.one<DraftRow>('SELECT value,cutoff FROM dt_draft WHERE id=?', draft.id)
-        if (current && this.store.draftValue(current).revision === draft.revision && this.store.draftValue(current).state === draft.state) {
-          this.store.put({ ...draft, state: 'generation_failed', text: draft.text || '拟稿处理失败，请重试' })
+        if (!current) continue
+        const latest = this.store.draftValue(current)
+        if (latest.revision === draft.revision && latest.state === draft.state) {
+          this.store.put({
+            ...latest,
+            state: 'generation_failed',
+            text: latest.text || '拟稿处理失败，请重试',
+            draftError: '拟稿处理失败，请重试',
+            workerSessionId: boundSessionId ?? latest.workerSessionId,
+          })
         }
       }
     }

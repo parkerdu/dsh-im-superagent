@@ -8,6 +8,7 @@ import { DraftCard, type DraftEntry } from '../../im/draft-card.tsx'
 import { Glyph } from '../../im/glyph.tsx'
 import type { Panes } from '../../im/panes.tsx'
 import { DINGTALK_POLL, failureKey, reviewable, time } from '../../im/shared.tsx'
+import { consumeDraftTraceReturn } from '../../im/return-anchor.ts'
 import { isFramelessMessage, MessageBody, QuoteBar } from '../../im/message-render.tsx'
 import { usePanel } from '../../provider.tsx'
 import type { Panel, Policy } from './policy.ts'
@@ -111,6 +112,11 @@ export function Chat({ account, selected, policy, panes, panel, toggle, pendingC
   const messages = [...new Map([...older, ...page?.messages ?? []].map(message => [message.id, message])).values()]
   const byId = new Map(messages.map(message => [message.id, message]))
 
+  useEffect(() => {
+    if (!active || !page) return
+    const targetDraft = consumeDraftTraceReturn(profile, id)
+    if (targetDraft) jump(targetDraft, 'draft')
+  }, [active, page, profile, id])
   useEffect(() => {
     if (!active || !anchor || !page || loading) return
     if (byId.has(anchor.message)) { jump(anchor.message, 'message'); clearAnchor() }

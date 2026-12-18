@@ -292,21 +292,42 @@ try {
   assert.equal(draft1.draft.state, 'pending_review', `Expected pending_review, got ${draft1.draft.state}: ${draft1.draft.text}`)
   assert.ok(draft1.draft.text.trim().length >= 4, `Draft text unexpectedly short: ${JSON.stringify(draft1.draft.text)}`)
   assert.notEqual(draft1.draft.text.trim(), 'Synthetic draft')
-  console.log(`      PASS Proof 1: draftId=${draft1.draft.id} rev=${draft1.draft.revision} state=generating->${draft1.draft.state} latency=${draft1.elapsedMs}ms memoryVersion=${draft1.draft.memory?.version ?? 0}`)
+  assert.match(draft1.draft.workerSessionId ?? '', /^im-draft-/, `Draft #1 missing real DSH workerSessionId: ${JSON.stringify(draft1.draft)}`)
+  assert.ok(existsSync(join(stateDir, 'im-workspaces', 'dingtalk')), 'Expected state/im-workspaces/dingtalk workspace directory')
+  console.log(`      PASS Proof 1: draftId=${draft1.draft.id} workerSessionId=${draft1.draft.workerSessionId} rev=${draft1.draft.revision} state=generating->${draft1.draft.state} latency=${draft1.elapsedMs}ms memoryVersion=${draft1.draft.memory?.version ?? 0}`)
   console.log(`      Draft #1 text: ${JSON.stringify(draft1.draft.text)}`)
 
   // Proof 2A: Real correction -> real disk MEMORY.md persistence
   console.log(`[4/6] Proof 2A: Submitting real correction (action="memory") and verifying disk MEMORY.md write`)
-  const entriesBefore = await api(origin, cookie, 'memory/entries')
+  const memIdleDeadline = Date.now() + 30_000
+  while (Date.now() < memIdleDeadline) {
+    const jobsRes = await api(origin, cookie, 'memory/jobs')
+    if (jobsRes.status === 200 && jobsRes.value.queued === 0 && jobsRes.value.running === 0) break
+    await wait(250)
+  }
+  let entriesBefore = await api(origin, cookie, 'memory/entries')
   assert.equal(entriesBefore.status, 200, `GET memory/entries failed: ${JSON.stringify(entriesBefore.value)}`)
   const filesBefore = walkFiles(memoryDir)
-  const corrRes = await api(origin, cookie, `im/dingtalk/drafts/${encodeURIComponent(draft1.draft.id)}/correct`, 'POST', {
+  let corrRes = await api(origin, cookie, `im/dingtalk/drafts/${encodeURIComponent(draft1.draft.id)}/correct`, 'POST', {
     profile: syntheticProfile,
     revision: draft1.draft.revision,
     correctionFeedback: correctionText,
     action: 'memory',
     baseRevision: entriesBefore.value.revision,
   })
+  // If a concurrent background observation wrote people.md and triggered first-time legacy migration inside submitCorrection,
+  // re-read the migrated account revision once and retry the correction cleanly.
+  if (corrRes.status === 409 && corrRes.value?.error === 'stale_revision') {
+    entriesBefore = await api(origin, cookie, 'memory/entries')
+    assert.equal(entriesBefore.status, 200, `GET memory/entries retry failed: ${JSON.stringify(entriesBefore.value)}`)
+    corrRes = await api(origin, cookie, `im/dingtalk/drafts/${encodeURIComponent(draft1.draft.id)}/correct`, 'POST', {
+      profile: syntheticProfile,
+      revision: draft1.draft.revision,
+      correctionFeedback: correctionText,
+      action: 'memory',
+      baseRevision: entriesBefore.value.revision,
+    })
+  }
   assert.equal(corrRes.status, 200, `Correction API failed: ${JSON.stringify(corrRes.value)}`)
   assert.equal(corrRes.value.action, 'memory', `Expected action="memory", got ${JSON.stringify(corrRes.value)}`)
   assert.ok(corrRes.value.revision > entriesBefore.value.revision, 'Memory revision did not increment')
@@ -324,10 +345,11 @@ try {
   console.log(`      Disk memory file: ${memoryFileDiff.file} (${memoryFileDiff.beforeBytes}B -> ${memoryFileDiff.afterBytes}B)`)
   console.log(`      Added lines: ${JSON.stringify(memoryFileDiff.added)}`)
 
-  // Wait for conv1 v2 redraft to settle
+  // Wait for conv1 v2 redraft to settle and verify 1-draft-1-session reuse
   const draft1v2 = await waitForDraft(origin, cookie, conv1, draft1.draft.revision + 1)
   assert.equal(draft1v2.draft.state, 'pending_review', `Expected rev2 pending_review, got ${draft1v2.draft.state}`)
-  console.log(`      Conv #1 redraft v${draft1v2.draft.revision} (${draft1v2.elapsedMs}ms): ${JSON.stringify(draft1v2.draft.text)}`)
+  assert.equal(draft1v2.draft.workerSessionId, draft1.draft.workerSessionId, 'Expected redraft to reuse the same DSH workerSessionId')
+  console.log(`      Conv #1 redraft v${draft1v2.draft.revision} (${draft1v2.elapsedMs}ms, same session ${draft1v2.draft.workerSessionId}): ${JSON.stringify(draft1v2.draft.text)}`)
 
   // Proof 2B: Brand-new conversation (zero correctionFeedback) reads persisted MEMORY.md into real second AI draft
   const conv2 = 'conv-live-meeting-2'
@@ -348,11 +370,24 @@ try {
   }) + '\n')
   const draft2 = await waitForDraft(origin, cookie, conv2, 1)
   assert.equal(draft2.draft.state, 'pending_review', `Expected conv2 pending_review, got ${draft2.draft.state}: ${draft2.draft.text}`)
+  assert.match(draft2.draft.workerSessionId ?? '', /^im-draft-/, `Draft #2 missing real DSH workerSessionId: ${JSON.stringify(draft2.draft)}`)
   assert.ok(draft2.draft.text.includes(requiredRoom), `Second real draft missing required room "${requiredRoom}": ${draft2.draft.text}`)
   assert.ok(draft2.draft.text.includes(requiredPhrase), `Second real draft missing required phrase "${requiredPhrase}": ${draft2.draft.text}`)
   assert.ok((draft2.draft.memory?.sources ?? []).includes('MEMORY.md'), `Second draft memory.sources missing 'MEMORY.md': ${JSON.stringify(draft2.draft.memory)}`)
-  console.log(`      PASS Proof 2B: draftId=${draft2.draft.id} rev=${draft2.draft.revision} latency=${draft2.elapsedMs}ms memoryVersion=${draft2.draft.memory?.version} sources=${JSON.stringify(draft2.draft.memory?.sources)}`)
+  console.log(`      PASS Proof 2B: draftId=${draft2.draft.id} workerSessionId=${draft2.draft.workerSessionId} rev=${draft2.draft.revision} latency=${draft2.elapsedMs}ms memoryVersion=${draft2.draft.memory?.version} sources=${JSON.stringify(draft2.draft.memory?.sources)}`)
   console.log(`      Draft #2 text: ${JSON.stringify(draft2.draft.text)}`)
+
+  // Verify real DSH persisted workspace（「钉钉工作台」）and worker session logs under dshHome
+  const dshFiles = walkFiles(dshHome)
+  const hasWorkbenchWorkspace = [...dshFiles.values()].some(content => content.includes('钉钉工作台'))
+  const hasDraft1Session = [...dshFiles.entries()].some(([file, content]) =>
+    (file.includes(draft1.draft.workerSessionId) || content.includes(draft1.draft.workerSessionId)) && content.includes('私聊 · 林测试 ·'))
+  const hasDraft2Session = [...dshFiles.entries()].some(([file, content]) =>
+    (file.includes(draft2.draft.workerSessionId) || content.includes(draft2.draft.workerSessionId)) && content.includes('私聊 · 陈测试 ·'))
+  assert.ok(hasWorkbenchWorkspace, 'Expected 「钉钉工作台」 workspace persisted in DSH storage')
+  assert.ok(hasDraft1Session, `Expected persisted DSH Session log for ${draft1.draft.workerSessionId} with title "私聊 · 林测试 · HH:mm"`)
+  assert.ok(hasDraft2Session, `Expected persisted DSH Session log for ${draft2.draft.workerSessionId} with title "私聊 · 陈测试 · HH:mm"`)
+  console.log(`      PASS Proof 2C: Verified 「钉钉工作台」 workspace and persisted DSH Sessions (${draft1.draft.workerSessionId}, ${draft2.draft.workerSessionId})`)
 
   // Proof 3: Zero outbound sends + SQLite integrity
   console.log(`[6/6] Verifying 0 outbound sends and SQLite quick_check`)

@@ -249,7 +249,7 @@ export class ReviewService {
       const source = this.store.message(profile, draft.replyTo)!
       const jobId = this.store.enqueue('correction', profile, source, this.store.conversation(profile, draft.conversation),
         revision, { originalDraft: draft.originalText, correctionFeedback: feedbackSchema.parse(feedback) }, draft.id)
-      const updated: Draft = { ...draft, state: 'regenerating', jobId }
+      const updated: Draft = { ...draft, state: 'regenerating', draftError: undefined, jobId }
       this.store.put(updated)
       return updated
     })
@@ -292,7 +292,7 @@ export class ReviewService {
       if (!['pending_review', 'stale_pending', 'blocked_for_review', 'ask_owner', 'generation_failed', 'send_failed'].includes(draft.state)) throw conflict()
       const cleared = draft.state === 'generation_failed' ? { text: '', originalText: '' } : {}
       const updated: Draft = {
-        ...draft, ...cleared, state: 'generating', gateIssues: undefined, retryAt: undefined, submittedText: undefined, revision: revision + 1,
+        ...draft, ...cleared, state: 'generating', draftError: undefined, gateIssues: undefined, retryAt: undefined, submittedText: undefined, revision: revision + 1,
       }
       this.store.put(updated)
       return updated

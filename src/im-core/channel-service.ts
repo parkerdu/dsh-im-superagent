@@ -104,7 +104,7 @@ export class ChannelService {
     })
     const current = this.store.requireDraft(profile, id, revision).draft
     if (current.state !== draft.state) throw conflict()
-    const updated: Draft = { ...current, state: 'generating', revision: revision + 1, ownerClue: feedback, submittedText: undefined }
+    const updated: Draft = { ...current, state: 'generating', draftError: undefined, revision: revision + 1, ownerClue: feedback, submittedText: undefined }
     this.store.put(updated)
     this.jobs.kick()
     return { ...routing, draft: updated }

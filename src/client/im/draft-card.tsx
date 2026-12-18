@@ -3,7 +3,8 @@ import type { ChatMessage, Draft, SendState } from '../../im-core/types.ts'
 import { ApiError } from '../api.ts'
 import { Button, Modal } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'
-import { formatChatPreview } from '../text.ts'
+import { errorText, formatChatPreview } from '../text.ts'
+import { rememberDraftTraceReturn } from './return-anchor.ts'
 import { failureKey, gateReason, modalOpen, reviewable, RichText } from './shared.tsx'
 import { SkillPreview } from './skills.tsx'
 
@@ -15,13 +16,19 @@ export type DraftEntry = {
   saved?: { text: string; version: number }
 }
 
+function TraceIcon({ size = 13 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M2 8.5h2.4l1.6-4.2 2.4 7.4 1.7-3.2H14" />
+  </svg>
+}
+
 export function DraftCard({ draft, profile, connected, lockReason, refresh, source, jump, highlighted, showMemory, dismiss,
   entry, setEntry, historyIncomplete }: {
   draft: Draft; profile: string; connected: boolean; lockReason?: string; refresh: () => Promise<void>; source?: ChatMessage
   entry?: DraftEntry; setEntry: (value?: DraftEntry) => void; historyIncomplete: boolean
   jump: () => void; highlighted: boolean; showMemory: () => void; dismiss: (value: { revision: number; expiresAt: number }) => void
 }) {
-  const { t, call, im, notify } = usePanel()
+  const { t, call, im, notify, openSession } = usePanel()
   const entryId = useId()
   const [confirm, setConfirm] = useState<'stale' | 'close' | 'discard'>()
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
@@ -31,8 +38,11 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const stale = draft.staleNewMsgCount > 0
   const changedRevision = entry !== undefined && entry.revision !== draft.revision
   const visible = sendState === 'delivery_unknown' ? sendState : draft.state
+  const generating = visible === 'generating' || visible === 'regenerating'
+  const failed = visible === 'generation_failed'
   const available = reviewable({ ...draft, state: visible })
   const payload = { profile, revision: entry?.revision ?? draft.revision }
+  const sessionId = draft.workerSessionId
 
   const [route, setRoute] = useState<string>()
   const [proposal, setProposal] = useState<{ proposalId: string; addedRule: string; after: string }>()
@@ -42,6 +52,11 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const text = saved?.text ?? draft.submittedText ?? draft.text
   const editing = entry && entry.mode !== 'saved'
   const discard = () => setEntry(entry && saved ? { ...entry, mode: 'saved', value: saved.text, initial: saved.text } : undefined)
+  const openTrace = () => {
+    if (!sessionId) return
+    rememberDraftTraceReturn(profile, draft.conversation, draft.id)
+    openSession(sessionId).catch(failure => notify(errorText(failure)))
+  }
   const start = (mode: 'edit' | 'correct' | 'clue') => {
     if (changedRevision) return
     const initial = mode === 'edit' ? text : ''
@@ -120,8 +135,31 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   }
   const closeAvailable = available || ['generating', 'generation_failed', 'regenerating', 'deferred'].includes(visible)
   const invalidEdit = entry?.mode === 'edit' && !entry.value.trim()
-  return <article className={'ding-draft dt-draft' + (visible === 'blocked_for_review' ? ' blocked'
-    : visible === 'ask_owner' ? ' ask' : visible === 'replied_externally' ? ' terminal' : '')} data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}
+  const cardTone = generating ? ' generating' : failed ? ' failed'
+    : visible === 'blocked_for_review' ? ' blocked' : visible === 'ask_owner' ? ' ask' : visible === 'replied_externally' ? ' terminal' : ''
+
+  // Minimal, quiet drafting card: soft pulse dot + 「正在拟稿中」 + quote + restrained 「查看运行轨迹」 + 「取消」.
+  if (generating) {
+    return <article className={'ding-draft dt-draft' + cardTone} data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}>
+      <header className="dt-draft-head dt-draft-head--quiet">
+        <span className="dt-draft-pulse" role="status" aria-live="polite">
+          <span className="dt-pulse-dot" aria-hidden />
+          <strong>{t(`ding.state.${visible}`)}</strong>
+        </span>
+        <span className="im-badge muted">v{version}</span>
+      </header>
+      <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + formatChatPreview(t, source.text) : t('ding.reference')}</button>
+      <div className="ding-draft-actions dt-draft-actions dt-draft-actions--quiet">
+        {sessionId && <button type="button" className="dt-trace-btn" data-testid="draft-view-trace" onClick={openTrace}>
+          <TraceIcon /><span>{t('ding.viewTrace')}</span>
+        </button>}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => close()}>{t('cancel')}</Button>
+      </div>
+    </article>
+  }
+
+  const failureReason = failed ? (draft.draftError || text) : ''
+  return <article className={'ding-draft dt-draft' + cardTone} data-draft-id={draft.id} data-state={visible} data-highlight={highlighted}
     onKeyDown={event => {
       if (modalOpen()) return
       if (event.key === 'Escape' && editing && !busy) { event.stopPropagation(); cancel() }
@@ -133,8 +171,11 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
     }}>
 
     <header className="dt-draft-head"><strong>✦ {t('ding.draft')}</strong>
-      <span className={'dt-state-tag ' + (visible === 'blocked_for_review' ? 'blocked' : available ? 'pending' : 'muted')}>
+      <span className={'dt-state-tag ' + (visible === 'blocked_for_review' || failed ? 'blocked' : available ? 'pending' : 'muted')}>
         {t(`ding.state.${visible}`)}</span><span className="im-badge muted">{saved ? '面板暂存 ' : ''}v{version}</span>
+      {sessionId && !failed && <button type="button" className="dt-session-link" data-testid="draft-view-session" onClick={openTrace}>
+        <TraceIcon size={12} /><span>{t('ding.viewSession')}</span>
+      </button>}
     </header>
     <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + formatChatPreview(t, source.text) : t('ding.reference')}</button>
     {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>查看记忆</button></div>}
@@ -147,7 +188,8 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
         <Button size="sm" disabled={busy} onClick={() => setProposal(undefined)}>暂不修改</Button>
       </div>
     </div>}
-    {entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
+    {failed && failureReason && <div className="dt-draft-fail-msg" role="alert">{failureReason}</div>}
+    {!failed && entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
     {visible === 'blocked_for_review' && <div className="dt-gate-box" role="alert">
       <strong>拦截原因</strong>{draft.gateIssues?.map(issue => <span key={issue} title={issue}>{gateReason(issue)}</span>)}</div>}
     {!!draft.invokedSkills?.length && <button className="dt-skill-pill" onClick={() => setPreview(true)}>
@@ -201,9 +243,12 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
       <Button size="sm" variant="outline" disabled={busy || changedRevision} onClick={() => start('correct')}>{t('ding.correct')}</Button>
       <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>
     </div> : <div className="ding-draft-actions dt-draft-actions">
-      {visible === 'generation_failed' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void working(async () => {
+      {failed && <Button size="sm" variant="outline" disabled={busy} onClick={() => void working(async () => {
         await call('POST dingtalk/drafts/:id/regenerate', { id: draft.id, body: payload })
       })}>{t('ding.regenerate')}</Button>}
+      {failed && sessionId && <button type="button" className="dt-trace-btn" data-testid="draft-view-trace" onClick={openTrace}>
+        <TraceIcon /><span>{t('ding.viewTrace')}</span>
+      </button>}
       {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
     </div>}
     <Modal open={!!confirm} title={t(confirm === 'close' ? 'ding.confirmClose' : confirm === 'discard' ? 'ding.confirmDiscard'
