@@ -67,7 +67,7 @@ reply 仅形成待审核草稿。其余结果分别静默结束、询问操作�
 
 人工矫正默认写入长期记忆。关闭原因限定在对应会话，空原因不推断长期规则。确认投递后学习认可的表达方式，自动放行不算人工认可。改稿、手发和经身份验证的本人同步消息优先级最高。明确引用优先匹配被引用草稿，未引用则匹配同会话中时间不晚于消息的最新待审稿。历史浏览、发送失败与不确定回执不触发学习。
 
-DSH 0.3.0-rc.4 的 Web 组合默认挂载 `@deepseek-ai/dsh-schedule` 和 `@deepseek-ai/dsh-client-ui-schedule`。Runtime 通过 Cordis 注入 `schedule`，由 `app/memory-schedule.ts` 注册「记忆定期整理」，默认每 21,600 秒一次。用户可在「自动化任务」中改名、修改频率、暂停、恢复、立即执行或删除。DSH 的 `schedule` 存储域持有计划和历史。编排库 KV 只记任务 ID、目标 Session ID 和最后成功处理的消息 ID。重启保留用户修改和删除，首次绑定中断时通过 `catalog()` 找回任务。缺少服务时不启用定时器。
+DSH 0.3.0-rc.4 的 Web 组合默认挂载 `@deepseek-ai/dsh-schedule` 和 `@deepseek-ai/dsh-client-ui-schedule`。Runtime 通过 Cordis 注入 `schedule`，由 `app/memory-schedule.ts` 注册「记忆定期整理」，默认使用原生 `daily`，按创建或升级时的本机时区每天 03:00 执行一次。用户可在「自动化任务」中改名、修改频率、暂停、恢复、立即执行或删除。DSH 的 `schedule` 存储域持有计划和历史。编排库 KV 记录任务 ID、目标 Session ID、最后成功处理的消息 ID 和默认周期迁移标记。首次升级时，仅对仍指向绑定会话的旧默认 6 小时任务调用 `schedule.edit`，按版本校验只更新周期，保留暂停状态。自定义周期和删除操作会保留，迁移后手动改回 6 小时也不再覆盖。首次绑定中断时通过 `catalog()` 找回任务。缺少服务时不启用定时器。
 
 rc.4 只投递到 Session。`new_once` 首次在 `stateDir/memory-schedule` 创建专用会话，后续复用。`dsh-superagent-memory` 预设屏蔽继承工具，在 `agent/pre-step` 清空首步输入，任务文本不进入模型。Runtime 在启动和 `schedule/changed` 时用 `view({ id })` 核对任务及目标，串行消费最新已确认的投递。切换到其他目标后不再触发本地整理。DSH 的回执只确认投递，整理成功后才记录消息 ID。中途退出可重做幂等整理，停机先等待在途写入结束。
 

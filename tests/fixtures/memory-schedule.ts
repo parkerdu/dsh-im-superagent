@@ -20,7 +20,10 @@ export async function scheduledHost(directory: string) {
   const model: Mock<() => void> = vi.fn()
   const restrict = vi.fn(() => () => {})
   Object.assign(host.agents, { withoutInitiator: (run: () => unknown) => run() })
-  Object.assign(ctx.sessionPersistence, { stat: async () => undefined })
+  const saved = runtime.store.get(KV.runtime.memorySchedule)
+  Object.assign(ctx.sessionPersistence, {
+    stat: async (id: string) => saved?.completed && saved.sessionId === id ? { header: {} } : undefined,
+  })
   Object.assign(ctx.workspaceRegistry, { archivedSessionIds: [], resolveByPath: async () => undefined })
   ctx.reflect.provide('sessions', { flush })
   ctx.reflect.provide('tools', { restrict })

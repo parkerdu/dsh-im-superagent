@@ -22,6 +22,55 @@ function workspace() {
   }
 }
 
+it.each([true, false])('upgrades only the legacy six-hour timing once (already delivered: %s)', async delivered => {
+  const start = workspace()
+  const first = await start()
+  const key = KV.runtime.memorySchedule
+  const { id, sessionId } = first.runtime.store.get(key)!
+  if (delivered) {
+    await first.schedule.run({ id })
+    await waitUntil(() => !!first.runtime.store.get(key)?.completed)
+  }
+  await first.schedule.edit({ id, action: 'update', patch: {
+    timing: { kind: 'every', every_seconds: 21600 }, active: delivered, title: '自定义标题',
+  } })
+  // Reproduce the binding persisted by the previous release.
+  const { completed } = first.runtime.store.get(key)!
+  first.runtime.store.set(key, { id, sessionId, completed })
+  await first.close()
+
+  const upgraded = await start()
+  await waitUntil(() => !!upgraded.runtime.store.get(key)?.dailyDefaultChecked)
+  const [task] = await upgraded.schedule.catalog()
+  expect(task).toMatchObject({ id, title: '自定义标题', kind: 'daily', time: '03:00:00.000',
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, status: delivered ? 'active' : 'paused',
+    target: { kind: delivered ? 'session' : 'new_once', sessionId } })
+  expect(task!.lastDelivery?.messageId).toBe(completed)
+  expect(upgraded.runtime.store.get(key)?.completed).toBe(completed)
+  expect(upgraded.runtime.dingtalk.memories.steward().runs).toBe(0)
+  expect(upgraded.model).not.toHaveBeenCalled()
+  await upgraded.close()
+  const again = await start()
+  expect(await again.schedule.catalog()).toEqual([task])
+  await again.close()
+})
+
+it.each([7200, 21600])('preserves a user interval of %i seconds across restart', async seconds => {
+  const start = workspace()
+  const first = await start()
+  const key = KV.runtime.memorySchedule
+  const { id, sessionId } = first.runtime.store.get(key)!
+  // A custom legacy interval, or a deliberate return to six hours on a new installation.
+  if (seconds !== 21600) first.runtime.store.set(key, { id, sessionId })
+  await first.schedule.edit({ id, action: 'update', patch: { timing: { kind: 'every', every_seconds: seconds } } })
+  const original = await first.schedule.catalog()
+  await first.close()
+  const next = await start()
+  await waitUntil(() => !!next.runtime.store.get(key)?.dailyDefaultChecked)
+  expect(await next.schedule.catalog()).toEqual(original)
+  expect(next.model).not.toHaveBeenCalled()
+})
+
 it('lets the native due scan catch up once after an offline interval, with no automatic resurrection after delete', async () => {
   const start = workspace()
   const initial = await start()
@@ -43,8 +92,10 @@ it('lets the native due scan catch up once after an offline interval, with no au
   await waitUntil(() => memory.steward().runs === 1)
   expect(memory.listEntries().map(entry => entry.text)).toEqual(['结论先行'])
   expect(memory.readTopic('archive').content).toContain('先讲结论')
+  const tomorrow = new Date(scheduledAt)
+  tomorrow.setDate(tomorrow.getDate() + 1)
   expect(await due.schedule.catalog()).toMatchObject([{ id, target: { kind: 'session' },
-    scheduledAt: new Date(Date.parse(scheduledAt) + 12 * 3600_000).toISOString() }])
+    scheduledAt: tomorrow.toISOString() }])
   expect(due.flush).toHaveBeenCalledTimes(1)
   expect(due.model).not.toHaveBeenCalled()
   const target = task!.target

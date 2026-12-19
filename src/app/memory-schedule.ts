@@ -10,6 +10,10 @@ import type { Store } from './store.ts'
 const preset = 'dsh-superagent-memory'
 const binding = KV.runtime.memorySchedule
 
+function dailyTiming() {
+  return { kind: 'daily', daily: { time: '03:00:00', time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone } } as const
+}
+
 /** rc.4 Schedule delivers to Sessions only. Consume its durable acknowledgements,
  * including delivery during a restart, without parsing prompts or waking a model. */
 export class MemoryMaintainer {
@@ -24,9 +28,11 @@ export class MemoryMaintainer {
       const schedule = child.schedule
       try {
         await this.register(schedule)
+        await this.upgradeDefault(schedule)
       } catch {
         if (!this.signal.aborted) child.logger.warn('dsh-superagent: could not register memory schedule')
-        return
+        // A failed timing edit must not disable delivery receipts for an existing binding.
+        if (this.signal.aborted || !this.store.get(binding)) return
       }
       const changed = () => {
         this.pending = this.pending.then(() => this.consume(schedule)).catch(() => {
@@ -52,11 +58,26 @@ export class MemoryMaintainer {
       ? task.target.create.agentPreset === preset && task.target.create.cwd === cwd
       : task.target.kind === 'session' && task.prompt === prompt && task.lastDelivery?.targetSessionId === task.target.sessionId)
     const task = existing ?? await schedule.create({
-      title: '记忆定期整理', prompt, timing: { kind: 'every', every_seconds: 6 * 3600 },
+      title: '记忆定期整理', prompt, timing: dailyTiming(),
       target: { kind: 'new_once', create: { cwd, agentPreset: preset } },
     }, undefined, this.signal)
     if (task.target.kind === 'new') throw new Error('Unexpected memory schedule target')
-    this.store.set(binding, { id: task.id, sessionId: task.target.sessionId })
+    this.store.set(binding, { id: task.id, sessionId: task.target.sessionId, dailyDefaultChecked: !existing })
+  }
+
+  private async upgradeDefault(schedule: ScheduleService) {
+    const saved = this.store.get(binding)
+    if (!saved || saved.dailyDefaultChecked) return
+    const task = await schedule.view({ id: saved.id })
+    if (this.signal.aborted || 'code' in task || task.target.kind === 'new' || task.target.sessionId !== saved.sessionId) return
+    if (task.kind === 'every' && task.everySeconds === 6 * 3600 && task.status !== 'ended') {
+      const result = await schedule.edit({
+        id: saved.id, action: 'update', expectedUpdatedAt: task.updatedAt ?? null, patch: { timing: dailyTiming() },
+      }, undefined, this.signal)
+      if ('code' in result) return
+    }
+    // Once checked, even an intentional change back to six hours belongs to the user.
+    this.store.set(binding, { ...saved, dailyDefaultChecked: true })
   }
 
   private async consume(schedule: ScheduleService) {
