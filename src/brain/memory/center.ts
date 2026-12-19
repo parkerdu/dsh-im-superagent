@@ -187,7 +187,7 @@ export class MemoryCenter {
   }
 
   async submitCorrection(req: CorrectionRequest) {
-    if (req.action === 'memory') await this.ensureMigrated()
+    if (req.action === undefined || req.action === 'memory') await this.ensureMigrated()
     return this.corrections.route(req)
   }
 

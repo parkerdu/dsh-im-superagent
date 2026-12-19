@@ -5,6 +5,7 @@ import { ImAvatar } from '../../ding-avatar.tsx'
 import { Glyph, type GlyphName } from '../../im/glyph.tsx'
 import { Skills } from '../../im/skills.tsx'
 import { usePanel } from '../../provider.tsx'
+import { SafetyPane } from './release-settings.tsx'
 import type { Policy } from './policy.ts'
 
 type SectionKey = 'general' | 'safety' | 'skills' | 'memory'
@@ -54,37 +55,6 @@ function GeneralPane({ policy }: { policy: Policy }) {
         description="工作通知、安全提醒等系统服务号不触发自动拟稿或记忆抽取。"
         onToggle={() => policy.filter({ filterServiceAccounts: !settings.filterServiceAccounts })} />
     </>}
-  </div>
-}
-
-function SafetyPane({ policy, items }: { policy: Policy; items: Conversation[] }) {
-  const { settings, busy } = policy
-  const name = (id: string) => items.find(c => c.id === id)?.title ?? id
-  const releases = settings?.releases ?? []
-  const blocked = settings?.blocked ?? []
-  return <div className="dt-mac-stack">
-    <div className="dt-mac-row-head">
-      <p className="dt-mac-subhead">一键放行白名单（{releases.length}）</p>
-      {!!releases.length && <button type="button" className="dt-mac-btn danger" disabled={busy} onClick={policy.stop}>全部急停</button>}
-    </div>
-    {!releases.length
-      ? <p className="dt-mac-hint">暂无自动放行会话。可在会话顶部工具栏按会话单独开启，仅对开启后的新稿生效。</p>
-      : <div className="dt-mac-list">
-          {releases.map(item => <div className="dt-mac-list-row" key={item.id}>
-            <span className="dt-mac-list-name">{name(item.id)}</span>
-            <button type="button" className="dt-mac-btn danger" disabled={busy} onClick={() => policy.release(item.id, false)}>收回</button>
-          </div>)}
-        </div>}
-    <hr className="dt-mac-divider" />
-    <p className="dt-mac-subhead">已屏蔽会话（{blocked.length}）</p>
-    {!blocked.length
-      ? <p className="dt-mac-hint">当前没有已屏蔽的会话。</p>
-      : <div className="dt-mac-list">
-          {blocked.map(item => <div className="dt-mac-list-row" key={item.id}>
-            <span className="dt-mac-list-name">{name(item.id)}</span>
-            <button type="button" className="dt-mac-btn" disabled={busy} onClick={() => policy.block(item.id, false)}>恢复</button>
-          </div>)}
-        </div>}
   </div>
 }
 

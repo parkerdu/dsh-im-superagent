@@ -9,17 +9,20 @@
 | 方法与路径 | 输入或行为 |
 | --- | --- |
 | GET im/status | channels、mode、activeReleases、brain、steward。渠道包含补采完整性和跳过明细 |
-| POST im/mode | mode 取 normal 或 drill。进入演练清空放行并拒绝外发和建群。切回 normal 需浏览器同源头校验，否则返回 403 |
-| POST im/emergency-stop | 立即清空全部放行并返回 revoked。已提交给平台的消息无法撤回 |
-| GET / PATCH C/settings | 读取放行、屏蔽与过滤状态，可修改 filterEnterpriseBots 和 filterServiceAccounts |
-| POST C/conversations/:id/auto-release | profile、enabled。开启另需浏览器同源校验与 confirmed=true，仅对开启后的实时新稿生效 |
+| POST im/mode | mode 取 normal 或 drill。进入演练暂停放行并拒绝外发和建群。切回 normal 需浏览器同源头校验，否则返回 403 |
+| POST im/emergency-stop | 立即撤销当前放行权限并返回 revoked，保留设置。已提交给平台的消息无法撤回 |
+| GET / PATCH C/settings | 读取 releasePolicy、releasePaused、当前生效的 releases、屏蔽与过滤状态，可修改 filterEnterpriseBots 和 filterServiceAccounts |
+| POST C/release-policy | 同源面板提交 profile，另选一项操作 `{globalEnabled}`、`{id, rule}` 或 `{resume:true}`。rule 取 whitelist、blacklist 或 inherit。开启或恢复放行需 confirmed=true。返回最新放行设置 |
+| POST C/conversations/:id/auto-release | profile、enabled。开启需同源校验与 confirmed=true，加入白名单。关闭时移出白名单，若全局已开启则加入黑名单。返回 enabled 及最新放行设置 |
 | POST C/conversations/:id/block | profile、blocked。false 恢复联系人 |
 | GET C/replies | 返回 items，优先展示拦截稿。原生端已回复为 replied_externally |
-| POST C/drafts/:id/correct | profile、revision、correctionFeedback、可选 baseRevision。执行三分流并排队重拟 |
+| POST C/drafts/:id/correct | profile、revision、correctionFeedback、可选 baseRevision。省略 action 或传 auto 时写入账户长期记忆并排队重拟 |
 | POST C/drafts/:id/clue | profile、revision、ownerClue。仅本次重拟使用 |
 | POST C/groups/approval | profile、name、members、opening。返回 id 和 grant |
 | POST C/groups/:id/create | 消费 grant，建群成功后持久化 openConversationId 再发开场白 |
 | GET C/groups/pending / POST C/groups/:id/resume | 仅 opening 可在同源面板下续发。creating 或 delivery_unknown 需人工对账 |
+
+releasePolicy 按账号保存 globalEnabled（默认 false）、whitelist 和 blacklist。名单按会话 ID 互斥，黑名单强制人工审核，白名单允许自动放行，其余跟随全局。inherit 将会话移出名单。已屏蔽会话始终不可放行。急停、重启、进入演练会撤销所有运行中授权，保留策略。急停或有待恢复的放行设置时 releasePaused 为 true，恢复正常协作后须显式确认 resume。仅放行授权后实时收到的新消息，历史、补采、重拟和暂停期间积压的草稿不会补发。
 
 拟稿后、面板审批与草稿投递均复核当前账号的 SOUL 红线与内容约束。审稿默认时限 1,500 毫秒。规则不通过、审稿超时或异常分别记录 rule_violation、policy_timeout、policy_unavailable。草稿进入 blocked_for_review，审批或发送请求返回 409。无效、过期或已消费的授权不能改写草稿。最终投递前再次检查放行、会话、原消息、URL、内联图片与当前规则。
 

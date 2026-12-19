@@ -206,3 +206,23 @@
   .im-app .dt-mac-mode-group, .im-app .dt-mac-metrics { grid-template-columns: 1fr; }
   .im-app .dt-mac-body { padding: 6px 18px 22px; }
 }
+
+/* Release controls inherit the workbench palette in both themes. */
+.im-app .dt-chat-head .dt-auto-pill { height:38px; line-height:1.25; border-radius:12px }
+.im-app .dt-auto-pill small { display:block; font-size:10px; font-weight:400 }
+.im-app .dt-release { font-size:13.5px; color:var(--im-text) }
+.im-app .dt-release strong { font-weight:550 }
+.im-app .dt-release > .dt-mac-row-head:first-child { font-size:15px; min-height:31px }
+.im-app .dt-release .dt-mac-hint { margin-top:3px }
+.im-app .dt-release-paused { padding:9px 12px; border-radius:8px; background:var(--im-warn-bg); color:var(--im-warn); font-size:12.5px }
+.im-app .dt-release-search { display:flex; align-items:center; gap:7px; padding:0 10px; border:1px solid var(--im-border); border-radius:8px; background:var(--im-bg); color:var(--im-muted) }
+.im-app .dt-release-search:focus-within { border-color:var(--im-accent); box-shadow:0 0 0 2px var(--im-accent-soft) }
+.im-app .dt-release-search input { flex:1; min-width:0; height:33px; border:0; outline:none; background:none; color:var(--im-text); font-size:13px }
+.im-app .dt-release-results { max-height:168px; margin-top:-8px; overflow-y:auto }
+.im-app .dt-release-heading { display:flex; gap:6px; align-items:baseline; margin-bottom:7px }
+.im-app .dt-release-heading span { color:var(--im-muted); font-size:12px }
+.im-app .dt-release .dt-mac-list-name { flex:1 }
+.im-app .dt-release-link { color:var(--im-accent); font-size:12px; flex:none; padding:3px 2px }
+.im-app .dt-release-link.muted { color:var(--im-text-2) }
+.im-app .dt-release-link:hover:not(:disabled) { text-decoration:underline }
+.im-app .dt-release button:disabled { opacity:.5 }
