@@ -109,7 +109,7 @@ export class Runtime extends Service implements SourceHost {
       }
       archive = this.archive = openArchive(machine.stateDir)
       this.dingtalk = new DingTalk(archive.db, archive.atomic, dws, draftModel(ctx, () => store.settings()),
-        machine.dingtalk?.memoryDir, Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
+        machine.dingtalk ? machine.dingtalk.memoryDir : join(machine.stateDir, 'memory'), Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
         undefined, !!machine.dingtalk && machine.dingtalk.modelJobs !== false, undefined, { runDraft: (req, signal) => this.executor.runDraft(req, signal) })
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
@@ -139,7 +139,8 @@ export class Runtime extends Service implements SourceHost {
       const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize, sourceLink: link }
-      const sessions = this.sessions = new Sessions({ context: ctx, machine, store, prompts, effects, health: board.claim('models'), masterId,
+      const sessions = this.sessions = new Sessions({ context: ctx, machine, store, prompts, effects,
+        memory: this.dingtalk.memories, health: board.claim('models'), masterId,
         lifetime: this.lifetime,
         closing: () => this.closing(), environment,
         tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent) })
@@ -227,6 +228,9 @@ export class Runtime extends Service implements SourceHost {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
     }
+    const memories = this.dingtalk.memories
+    if (memories.exists()) await memories.recover(this.lifetime)
+    memories.startMaintenance(error => this.ctx.logger.warn('dsh-superagent: %s', error.message))
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })

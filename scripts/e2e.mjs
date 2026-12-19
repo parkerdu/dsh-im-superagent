@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 
@@ -86,9 +85,11 @@ async function exercise(origin, service, bridge, db, memoryDir) {
   console.log('PASS HTTP same-origin grant, tamper 403, replay 403, one idempotent bridge delivery')
 
   const overview = async () => (await request('memory/overview?profile=synthetic&conversation=room', 200)).value
+  await service.idle()
   const before = await overview()
   assert.deepEqual(before.sourceIds, ['two', 'one'])
-  assert.deepEqual(before.jobs.map(job => [job.version, job.state]), [[2, 'committed'], [1, 'committed']])
+  assert.deepEqual(before.jobs.map(job => [job.kind, job.version, job.state]), [
+    ['self_sent', 3, 'committed'], ['observation', 2, 'committed'], ['observation', 1, 'committed']])
   const people = join(memoryDir, 'memory', 'people.md')
   const projected = readFileSync(people, 'utf8')
   for (const id of before.sourceIds) assert.ok(projected.includes('saved-' + id))
@@ -97,17 +98,19 @@ async function exercise(origin, service, bridge, db, memoryDir) {
   bridge.ingest('three')
   await service.idle()
   const after = await overview()
-  assert.equal(after.version, 2)
-  assert.equal(after.jobs[0].state, 'blocked')
-  assert.deepEqual(after.projections, [{ id: after.jobs[0].id, path: 'memory/people.md', error: 'foreign' }])
+  assert.equal(after.version, 3)
+  const blocked = after.jobs.find(job => job.state === 'blocked')
+  assert.ok(blocked)
+  assert.deepEqual(after.projections, [{ id: blocked.id, path: 'memory/people.md', error: 'foreign' }])
   assert.deepEqual(readFileSync(people), foreign)
-  const ledger = new DatabaseSync(join(memoryDir, '.ledger.sqlite'), { readOnly: true })
-  try {
-    assert.deepEqual(ledger.prepare('SELECT revision FROM account_jobs ORDER BY revision').all().map(row => row.revision), [1, 2])
-    assert.equal(ledger.prepare('SELECT id FROM account_blocked_jobs').get().id, after.jobs[0].id)
-    for (const handle of [db, ledger]) assert.equal(handle.prepare('PRAGMA quick_check').get().quick_check, 'ok')
-  } finally { ledger.close() }
-  console.log('PASS SQLite commits 1,2, blocked foreign projection, unchanged bytes and both quick_checks')
+  assert.equal(existsSync(join(memoryDir, '.ledger.sqlite')), false)
+  assert.equal(readdirSync(join(memoryDir, '.jobs')).length, 3)
+  const blockedDir = join(memoryDir, '.blocked')
+  const entries = readdirSync(blockedDir)
+  assert.equal(entries.length, 1)
+  assert.ok(readFileSync(join(blockedDir, entries[0]), 'utf8').includes(blocked.id))
+  assert.equal(db.prepare('PRAGMA quick_check').get().quick_check, 'ok')
+  console.log('PASS Markdown commits, human takeover, blocked foreign projection, unchanged bytes and archive integrity')
 }
 
 const root = mkdtempSync(join(tmpdir(), 'im-e2e-'))

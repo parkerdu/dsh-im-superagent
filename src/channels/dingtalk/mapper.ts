@@ -50,7 +50,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
   const own = !!openSender && openSender === account.selfOpenDingTalkId
   // Receipts and DWS self flags still suppress outbox echoes and business intake.
   const outbound = own || matchedReceipt || row.isSelfLoop === true || row.is_self_loop === true || row.isSelf === true ||
-    row.isSender === true || senderId === account.selfOpenDingTalkId || senderId === account.userId || senderUserId === account.userId
+    row.isSender === true || row.fromSelf === true || row.from_self === true || senderId === account.selfOpenDingTalkId || senderId === account.userId || senderUserId === account.userId
   if (!realtime && mode !== 'display' && kind === 'dm' && !outbound && !clientMsgId && (scope.peerId ? senderId !== scope.peerId
     : !account.selfOpenDingTalkId && !senderUserId)) return
   const body = record(row.content)

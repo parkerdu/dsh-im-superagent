@@ -1,3 +1,4 @@
+import { learnSelfSent } from './self-sent.ts'
 import type { Account, ChatMessage, Conversation, Draft, SendState, ChatPage, ChannelStatus } from './types.ts'
 import type { AvatarDirectory, ChannelAdapter, HistoryTarget, IdentityResolver } from './adapter.ts'
 import { avatarSyncedAt, hydrateAccountAvatar, initAvatarTables, resolveGroupAvatars, resolvePersonAvatar, saveAvatarDirectory } from './avatar-store.ts'
@@ -100,13 +101,7 @@ export class ArchiveStore {
       .map(row => this.draftValue(row))
   }
   externalReply(profile: string, message: ChatMessage) {
-    if (!message.replyTo) return
-    const row = this.one<DraftRow>(`SELECT value FROM dt_draft WHERE profile=? AND conversation=? AND
-      json_extract(value,'$.replyTo')=? AND state IN (${reviewStates},'generating','regenerating','generation_failed','deferred','dismissed')`,
-    profile, message.conversation, message.replyTo)
-    if (!row || message.at < (this.message(profile, message.replyTo)?.at ?? Infinity)) return
-    const draft = this.draftValue(row)
-    this.put({ ...draft, state: 'replied_externally', revision: draft.revision + 1 })
+    learnSelfSent(this, profile, message, reviewStates)
   }
 
   avatarSyncedAt(profile: string) { return avatarSyncedAt(this.db, profile) }
@@ -200,11 +195,12 @@ export class ArchiveStore {
       .map(row => row.senderId)
   }
   enqueue(kind: MemoryInput['kind'], profile: string, message: ChatMessage, peer: Pick<Conversation, 'id' | 'kind' | 'title'>,
-    revision: number, details: Pick<MemoryInput, 'originalDraft' | 'correctionFeedback' | 'editedText'> = {}, draftId?: string) {
+    revision: number, details: Pick<MemoryInput, 'originalDraft' | 'correctionFeedback' | 'editedText' | 'sentId' | 'reason'> = {}, draftId?: string) {
     const id = hash(kind, profile, draftId ?? message.id, String(revision))
     const input: MemoryInput = { kind, account: profile, conversation: peer.id, participants: this.participants(profile, peer.id),
       sourceId: message.id, sourceAt: kind === 'observation' ? message.at : this.now(), revision,
-      peerInfo: { id: message.senderId, name: message.sender, kind: peer.kind },
+      conversationTitle: peer.title,
+      peerInfo: { id: message.own ? peer.id : message.senderId, name: message.own ? peer.title : message.sender, kind: peer.kind },
       conversationContext: kind === 'observation' ? [] : this.context(profile, peer.id), ...details }
     this.run(`INSERT OR IGNORE INTO dt_job(id,profile,conversation,kind,state,priority,at,input,draftId)
       VALUES(?,?,?,?,'queued',?,?,?,?)`, id, profile, peer.id, kind, priority[kind], this.now(), JSON.stringify(input), draftId ?? null)

@@ -171,6 +171,7 @@ it('retains unsaved correction on polling, confirms closing, supports undo, and 
   expect(all('.ding-draft')).toHaveLength(1)
   expect(f.service.memoryView(dm.id, account.profile).jobs.some(job => job.kind === 'correction')).toBe(false)
   await click(action(zh['ding.correct']))
+  await click(find('仅改这一次', '.dt-correct-modes button'))
   await type(field<HTMLTextAreaElement>(zh['ding.feedback']), 'Concise and direct please')
   await click(action(zh['ding.submitCorrection']))
   await f.service.idle()
@@ -178,7 +179,7 @@ it('retains unsaved correction on polling, confirms closing, supports undo, and 
   expect(text()).toContain('Short revised text')
   expect(f.dws.send).not.toHaveBeenCalled()
   expect(text()).toContain('仅修正本条')
-  expect(f.service.memories.readAccount().revision).toBe(0)
+  expect(f.service.memories.listEntries()).toEqual([])
 })
 
 it('sends manual text explicitly and renders unknown delivery without any retry button', async () => {

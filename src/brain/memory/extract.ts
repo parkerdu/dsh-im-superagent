@@ -22,12 +22,23 @@ export function fallbackExtractedEntries(input: MemoryInput): ExtractedEntry[] {
   if (input.kind === 'correction' && input.correctionFeedback?.trim()) {
     return [{ file: 'memory', key: `operator-correction-${input.revision}`, text: input.correctionFeedback.trim() }]
   }
-  if (input.kind === 'edited' && input.originalDraft !== undefined && input.editedText?.trim()) {
+  if (input.kind === 'dismissed') {
+    const peer = input.conversationTitle || input.peerInfo.name
+    return input.reason ? [{ file: 'memory', key: 'dismissal', text: `${peer} 的同类消息无需回复（no_reply）：${input.reason}` }]
+      : [{ file: 'notes', key: 'dismissal', text: '本次未回复，未指定长期规则' }]
+  }
+  if (input.kind === 'approved') {
+    const text = input.editedText ?? ''
+    const shape = text.includes('\n') ? '分行说明' : text.length <= 40 ? '简短直接' : '完整说明'
+    const tone = /谢谢|感谢|thank/i.test(text) ? '，表达感谢' : ''
+    return [{ file: 'notes', key: 'approved-style', text: `已认可的回复风格：${shape}${tone}` }]
+  }
+  if ((input.kind === 'edited' || input.kind === 'self_sent') && input.originalDraft !== undefined && input.editedText?.trim()) {
     const before = input.originalDraft.replace(/\r?\n+/g, ' ').trim()
     const after = input.editedText.replace(/\r?\n+/g, ' ').trim()
     return [{
       file: 'notes',
-      key: 'operator-edit',
+      key: input.kind === 'self_sent' ? 'operator-self-sent' : 'operator-edit',
       text: `改稿偏好（原草稿：${before} → 人工改稿：${after}）`,
     }]
   }
@@ -79,7 +90,7 @@ function upsertTopicSection(existing: string, headingTitle: string, date: string
     sections.push(target)
   }
 
-  // Protect higher-priority human revisions (correction=3, edited=2) from being overwritten by lower-priority observations (1).
+  // Preserve higher-priority human revisions against late observations.
   for (const line of target.lines) {
     const matched = keyPattern.exec(line.trim())
     if (matched) {

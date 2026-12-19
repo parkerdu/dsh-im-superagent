@@ -41,7 +41,7 @@ it('persists raw input before model requests, scopes both streams, and never sen
   expect(f.service.pending().count).toBe(2)
   expect(f.store.db.prepare('SELECT count(*) AS count FROM effect').get()).toMatchObject({ count: 0 })
   expect(f.dws.send).not.toHaveBeenCalled()
-  expect(generate.mock.calls.map(([kind]) => kind).sort()).toEqual(['draft', 'draft', 'observation', 'observation'])
+  expect(generate.mock.calls.map(([kind]) => kind).sort()).toEqual(['draft', 'draft', 'observation', 'observation', 'self_sent'])
 })
 
 it('reconnects both streams, backfills with overlap, and deduplicates recovered/live messages per profile', async () => {
@@ -138,7 +138,7 @@ it('keeps correction ahead of model regeneration, isolates failed memory, and cl
   const generate = vi.fn<Generate>(async (kind, input) => {
     if (kind === 'observation') return { entries: [{ file: 'people', key: 'style', text: 'Observation' }] }
     if (kind === 'correction' && generate.mock.calls.filter(([task]) => task === kind).length === 1) throw new Error('mock memory failure')
-    if (kind === 'correction') return { entries: [{ file: 'people', key: 'style', text: 'Prefer a short answer.' }] }
+    if (kind === 'correction') return { entries: [{ file: 'memory', key: 'style', text: 'Prefer a short answer.' }] }
     return { text: JSON.stringify(input).includes('Prefer a short answer.') ? 'Short answer.' : 'Long draft.' }
   })
   const f = await open(generate)
@@ -153,7 +153,7 @@ it('keeps correction ahead of model regeneration, isolates failed memory, and cl
   expect(f.service.retry(correction.jobId!, account.profile)).toEqual({ retried: true })
   await f.service.idle()
   expect(f.draft()).toMatchObject({ revision: draft.revision + 1, state: 'pending_review', text: 'Short answer.',
-    memory: { sources: ['memory/people.md'] } })
+    memory: { sources: ['MEMORY.md'] } })
   const next = f.draft()
   const dismissed = f.service.dismiss(next.id, account.profile, next.revision)
   expect(dismissed.expiresAt - f.time()).toBe(5000)

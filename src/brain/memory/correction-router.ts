@@ -1,3 +1,4 @@
+import { MemoryConflict } from './store.ts'
 import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './memory-ops.ts'
 import { redactPaths } from './prompt-composer.ts'
 import type { SoulProposal, SoulStore } from './soul-store.ts'
@@ -41,7 +42,7 @@ export class CorrectionRouter {
   ) {}
 
   async route(req: CorrectionRequest): Promise<CorrectionResult> {
-    const action: CorrectionAction = req.action ?? 'once'
+    const action: CorrectionAction = req.action ?? 'memory'
     const clean = distillMemoryLine(req.feedback)
     const current = this.store.readAccount()
 
@@ -56,6 +57,7 @@ export class CorrectionRouter {
 
     const date = todayIso(this.now())
     const topic = req.topic?.trim() ? normalizeTopicFile(req.topic) : undefined
+    if (topic === 'archive.md') throw new MemoryConflict('read_only_archive')
     const detail = req.topicDetail?.trim()
     let created!: MemoryEntry
     const { revision } = await this.store.commit('owner', req.baseRevision, '通过矫正记入长期记忆', draft => {

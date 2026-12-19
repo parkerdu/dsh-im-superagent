@@ -95,14 +95,14 @@ function MemoryPane({ onOpenSoul, onOpenMemory }: { onOpenSoul: () => void; onOp
   return <div className="dt-mac-stack">
     <p className="dt-mac-subhead">灵魂与长期记忆</p>
     <p className="dt-mac-hint">
-      助手的灵魂（SOUL.md）、长期记忆（MEMORY.md）与详细笔记均在顶层「记忆」统一管理，全钉钉账号实时生效。
+      助手会根据矫正和实际回复自动整理灵魂（SOUL.md）、长期记忆（MEMORY.md）与主题笔记。所有会话共享同一份记忆。
     </p>
     {data && <div className="dt-mac-metrics">
       <div className="dt-mac-metric"><span>长期记忆</span><strong>{data.entries.length} 条</strong></div>
-      <div className="dt-mac-metric"><span>详细笔记</span><strong>{data.topics.length} 份</strong></div>
+      <div className="dt-mac-metric"><span>主题笔记</span><strong>{data.topics.filter(item => item.file !== 'archive.md').length} 份</strong></div>
       <div className="dt-mac-metric">
-        <span>{data.proposals.length > 0 ? '待确认灵魂提议' : '当前版本'}</span>
-        <strong>{data.proposals.length > 0 ? `${data.proposals.length} 条` : `v${data.revision}`}</strong>
+        <span>上次整理</span>
+        <strong>{data.lastMaintenance ? new Date(data.lastMaintenance).toLocaleDateString() : '尚未整理'}</strong>
       </div>
     </div>}
     <div className="dt-mac-btn-row">

@@ -80,7 +80,7 @@ it('uses the requested default and creates the overridden root with all three sc
   await expect(memory.apply('correction-id', baseInput, signal())).resolves.toBe(2)
 })
 
-it('serializes extraction and commit, runs corrections before queued observations, and protects human revisions from late observations', async () => {
+it('serializes extraction and commit, prioritizes real edits then corrections before queued observations, and protects human revisions from late observations', async () => {
   let active = 0, peak = 0
   const calls: string[] = []
   const gate = Promise.withResolvers<void>()
@@ -116,7 +116,7 @@ it('serializes extraction and commit, runs corrections before queued observation
   gate.resolve()
   await f.service.idle()
   expect(peak).toBe(1)
-  expect(calls).toEqual(['observation:first', 'observation:busy', 'correction:first', 'edited:edited', 'observation:later', 'observation:edited'])
+  expect(calls).toEqual(['observation:first', 'observation:busy', 'edited:edited', 'correction:first', 'observation:later', 'observation:edited'])
   const view = f.service.memoryView(dm.id, account.profile)
   expect(view.peopleMd).toContain('Use the preferred title')
   expect(view.memoryMd).toContain('Edited tone')
@@ -228,7 +228,8 @@ it('writes account-scoped correction and edit fallback into single-track Orca Ma
   f.ingest('other-chat', { target: group })
   await f.service.idle()
   expect(drafts.find(item => item.source.id === 'later')?.injection).toContain(feedback)
-  expect(drafts.find(item => item.source.id === 'later')?.injection).toContain('The review is on Friday.')
+  expect(drafts.find(item => item.source.id === 'later')?.injection).not.toContain('The review is on Friday.')
+  expect(f.service.memories.readTopic('journal').content).toContain('The review is on Friday.')
   expect(drafts.find(item => item.source.id === 'other-chat')?.injection).toContain(feedback)
 })
 

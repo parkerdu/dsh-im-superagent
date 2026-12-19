@@ -30,6 +30,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
 }) {
   const { t, call, im, notify, openSession } = usePanel()
   const entryId = useId()
+  const [reason, setReason] = useState('')
   const [confirm, setConfirm] = useState<'stale' | 'close' | 'discard'>()
   const [error, setError] = useState<ReturnType<typeof failureKey>>()
   const [busy, setBusy] = useState(false)
@@ -60,7 +61,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const start = (mode: 'edit' | 'correct' | 'clue') => {
     if (changedRevision) return
     const initial = mode === 'edit' ? text : ''
-    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, action: 'once', saved })
+    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, action: 'memory', saved })
     setError(undefined)
   }
   const working = async (action: () => Promise<void>) => {
@@ -99,7 +100,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
         await im('POST im/:channel/drafts/:id/clue', { id: draft.id, body: { ...payload, ownerClue: entry.value } })
         setRoute('已补充本次拟稿线索')
       } else {
-        const action = entry.action ?? 'once'
+        const action = entry.action ?? 'memory'
         const result = await im('POST im/:channel/drafts/:id/correct', {
           id: draft.id,
           body: { ...payload, correctionFeedback: entry.value, action },
@@ -127,9 +128,9 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const dirty = !!entry && entry.value !== entry.initial
   const cancel = () => { if (dirty) setConfirm('discard'); else discard() }
   const close = (force = false) => {
-    if (!force && dirty) { setConfirm('close'); return }
+    if (!force && !generating) { setConfirm('close'); return }
     void working(async () => {
-      dismiss(await call('POST dingtalk/drafts/:id/dismiss', { id: draft.id, body: payload }))
+      dismiss(await call('POST dingtalk/drafts/:id/dismiss', { id: draft.id, body: { ...payload, reason: reason.trim() || undefined } }))
       setEntry(undefined)
     })
   }
@@ -218,8 +219,8 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
           ['memory', '记入长期记忆 (MEMORY.md)'],
           ['soul_proposal', '提议更新灵魂 (SOUL.md)'],
         ] as const).map(([value, label]) => <button key={value} type="button" role="radio"
-          aria-checked={(entry.action ?? 'once') === value}
-          className={'dt-mode-pill' + ((entry.action ?? 'once') === value ? ' active' : '')}
+          aria-checked={(entry.action ?? 'memory') === value}
+          className={'dt-mode-pill' + ((entry.action ?? 'memory') === value ? ' active' : '')}
           disabled={busy} onClick={() => setEntry({ ...entry, action: value })}>{label}</button>)}
       </div>}
       <textarea id={entryId} className="dt-textarea" autoFocus rows={3} value={entry.value} disabled={busy} maxLength={entry.mode === 'edit' ? 24000 : 4000}
@@ -251,7 +252,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
       </button>}
       {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
     </div>}
-    <Modal open={!!confirm} title={t(confirm === 'close' ? 'ding.confirmClose' : confirm === 'discard' ? 'ding.confirmDiscard'
+    <Modal open={!!confirm} title={confirm === 'close' && !dirty ? '关闭拟稿？' : t(confirm === 'close' ? 'ding.confirmClose' : confirm === 'discard' ? 'ding.confirmDiscard'
       : historyIncomplete ? 'ding.confirmIncomplete' : 'ding.confirmStale')} closeLabel={t('close')}
       onClose={() => setConfirm(undefined)} footer={<>
         <Button onClick={() => setConfirm(undefined)}>{t('cancel')}</Button>
@@ -261,6 +262,11 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
           else if (confirm === 'discard') discard()
           else send(true)
         }}>{t('confirm')}</Button>
-      </>} />
+      </>}>
+      {confirm === 'close' && <label>关闭原因（选填）
+        <input className="dt-textarea" maxLength={500} placeholder="为什么不需要回复？" value={reason}
+          onChange={event => setReason(event.target.value)} />
+      </label>}
+    </Modal>
   </article>
 }

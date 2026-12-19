@@ -33,7 +33,7 @@ export interface Api {
   'POST dingtalk/conversations/:id/send': { body: ManualInput & { grant: string }; response: SendResult }
   'POST dingtalk/drafts/:id/send': { body: SendInput & { grant: string }; response: SendResult }
   'POST dingtalk/drafts/:id/correct': { body: RevisionInput & { correctionFeedback: string }; response: Draft }
-  'POST dingtalk/drafts/:id/dismiss': { body: RevisionInput; response: { revision: number; expiresAt: number } }
+  'POST dingtalk/drafts/:id/dismiss': { body: RevisionInput & { reason?: string }; response: { revision: number; expiresAt: number } }
   'POST dingtalk/drafts/:id/restore': { body: RevisionInput; response: Draft }
   'POST dingtalk/drafts/:id/regenerate': { body: RevisionInput; response: Draft }
   'GET memory/overview': { query: { profile: string; conversation: string }; response: MemoryView }

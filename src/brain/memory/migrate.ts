@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { exportLedger } from './upgrade.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './memory-ops.ts'
 import { AccountMemoryStore, MANAGED_MARKER, stripManagedHeader } from './store.ts'
@@ -69,14 +70,15 @@ function readLegacySqlite(root: string) {
 }
 
 export function detectLegacy(root: string): boolean {
-  if (!existsSync(root) || existsSync(join(root, RECEIPT))) return false
+  if (!existsSync(root)) return false
+  if (existsSync(join(root, '.ledger.sqlite'))) return true
+  if (existsSync(join(root, RECEIPT))) return false
   const top = exactRootFiles(root)
   if (top.has('memory-workspace')) return true
   if ((top.has('memory.md') && isManaged(join(root, 'memory.md')))
     || (top.has('people.md') && isManaged(join(root, 'people.md')))
     || top.has('notes')) return true
-  const { entries, workspaces } = readLegacySqlite(root)
-  return entries.length > 0 || workspaces.length > 0
+  return false
 }
 
 function timestampTag(now = Date.now()) {
@@ -119,7 +121,17 @@ function restoreNonSqliteFromBackup(root: string, backupDir: string, items: read
 /** Lossless legacy M0/M1 migration: cold backup + verified manifest.sha256 + atomic commit before cleanup. */
 export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<MigrationReport> {
   const root = store.root
-  if (existsSync(join(root, RECEIPT)) || !detectLegacy(root)) return { migrated: false }
+  if (!detectLegacy(root)) return { migrated: false }
+  return store.withLock(new AbortController().signal, async signal => {
+    if (!detectLegacy(root)) return { migrated: false }
+    const upgraded = exportLedger(store)
+    if (upgraded) return upgraded
+    return migrateWorkspace(store, signal)
+  })
+}
+
+async function migrateWorkspace(store: AccountMemoryStore, signal: AbortSignal): Promise<MigrationReport> {
+  const root = store.root
 
   const top = exactRootFiles(root)
   const managedFiles: ManifestItem[] = []
@@ -189,6 +201,11 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
     const body = stripManagedHeader(readFileSync(join(root, item.path), 'utf8')).trim()
     if (!body) continue
     const base = item.path.split('/').at(-1)!
+    if (item.path === 'memory.md') {
+      for (const entry of parseMemoryMd(body)) memEntries.push({ ...entry, source: 'migration' })
+      continue
+    }
+    if (item.path === 'people.md') { noteContents.people.push(body); continue }
     if (item.path.startsWith('notes/')) { noteContents.journal.push(body); continue }
     if (!item.path.startsWith('memory-workspace/')) continue
     if (item.path.includes('/notes/rules/')) {
@@ -235,7 +252,7 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
   // Never delete legacy files before commit succeeds; auto-restore from cold backup on any failure.
   let snapshotId = ''
   try {
-    const committed = await store.commit('migration', undefined, '从旧版记忆无损迁移', draft => {
+    const committed = await store.commitLocked(signal, 'migration', undefined, '从旧版记忆无损迁移', draft => {
       if (soulText) draft.soul = soulText
       draft.memoryMd = formatMemoryMd(dedupedMem)
       draft.topics = topics
@@ -251,6 +268,7 @@ export async function migrateLegacyMemory(store: AccountMemoryStore): Promise<Mi
     throw error
   }
 
+  if (top.has('.ledger.sqlite')) rmSync(join(root, '.ledger.sqlite'))
   // Post-commit cleanup: remove obsolete M1 workspace files and normalize APFS casing for MEMORY.md.
   for (const item of managedFiles) {
     if (item.path.startsWith('memory-workspace/')) rmSync(join(root, item.path), { force: true })

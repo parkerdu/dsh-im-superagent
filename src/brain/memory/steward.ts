@@ -72,7 +72,7 @@ export async function organizeMemory(input: OrganizeInput): Promise<OrganizeResu
   let normalizedTopics = 0
   for (const [file, content] of Object.entries(input.topics)) {
     if (!TOPIC_FILE_PATTERN.test(file)) throw new Error('invalid_topic')
-    const normalized = normalizeTopicContent(content)
+    const normalized = file === 'archive.md' ? content : normalizeTopicContent(content)
     if (normalized !== content) normalizedTopics++
     nextTopics[file] = normalized
   }

@@ -150,14 +150,14 @@ it('binds one short-lived approval to origin, profile, target, reference, normal
   const auth = f.browser
   const manual = `conversations/${dm.id}`, original = `drafts/${f.original.id}`, edited = `drafts/${f.edited.id}`
   const base = { profile: account.profile }
-  const manualInput = { ...base, text: '[AI draft]Plain manual', clientMsgId: 'mock-client-1', replyToMsgId: 'a' }
+  const manualInput = { ...base, text: '[AI draft]Plain manual', clientMsgId: 'mock-client-1', replyToMsgId: 'c' }
   const request = async (path: string, data: object) => {
     const response = await f.post(`${path}/approval`, data, auth)
     expect(response.status).toBe(200)
     return response.body.grant!
   }
   const manualGrant = await request(manual, manualInput)
-  for (const tampered of [{ text: 'Different text' }, { replyToMsgId: 'c' }, { clientMsgId: 'changed-1' }, { profile: 'other' }]) {
+  for (const tampered of [{ text: 'Different text' }, { replyToMsgId: 'a' }, { clientMsgId: 'changed-1' }, { profile: 'other' }]) {
     expect((await f.post(`${manual}/send`, { ...manualInput, ...tampered, grant: manualGrant }, auth)).status).toBeGreaterThanOrEqual(400)
   }
   expect((await f.post(`conversations/${group.id}/send`, { ...manualInput, replyToMsgId: 'b', grant: manualGrant }, auth)).status).toBe(403)
@@ -182,7 +182,7 @@ it('binds one short-lived approval to origin, profile, target, reference, normal
   const editGrant = await request(edited, edit)
   expect(await f.post(`${edited}/send`, { ...edit, grant: editGrant }, auth)).toMatchObject({ status: 200, body: { state: 'sent' } })
   expect(f.dws.send.mock.calls.map(([, target, text, , quote]) => [target.id, text, quote]))
-    .toEqual([[dm.id, 'Plain manual', 'a'], [dm.id, 'Synthetic draft', 'a'], [group.id, 'Plain edit', 'b']])
+    .toEqual([[dm.id, 'Plain manual', 'c'], [dm.id, 'Synthetic draft', 'a'], [group.id, 'Plain edit', 'b']])
 })
 
 it('requires a fresh click for a definite failure and a fresh confirmation if more context arrives after a grant', async () => {

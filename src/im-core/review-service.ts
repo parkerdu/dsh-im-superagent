@@ -226,16 +226,18 @@ export class ReviewService {
     const draft = stored ? this.store.draftValue(stored) : undefined
     const edited = !!draft && draft.originalText !== row.text
     this.store.run("UPDATE dt_send SET state='sent',messageId=? WHERE key=?", id, row.key)
-    this.store.persistMessage(row.profile, {
+    const message = {
       id, conversation: row.conversation, clientMsgId: row.clientId, sender: account.name,
       senderId: this.store.identity.self(account) ?? account.userId, ...this.store.identity.provenance(this.store.identity.self(account)),
       at, text: row.text, own: true, mentioned: false, readState: 'sent',
       ...(row.replyTo ? { replyTo: row.replyTo } : {}), ...(draft ? { draftId: draft.id, edited } : {}),
-    }, raw)
+    } as const
+    this.store.persistMessage(row.profile, message, raw)
+    if (!draft && !row.draftId) this.store.externalReply(row.profile, message)
     if (draft) {
       const peer = this.store.conversation(row.profile, row.conversation)
       const source = row.replyTo ? this.store.message(row.profile, row.replyTo) : undefined
-      const jobId = edited && source ? this.store.enqueue('edited', row.profile, source, peer, draft.revision,
+      const jobId = !draft.autoReleased && source ? this.store.enqueue(edited ? 'edited' : 'approved', row.profile, source, peer, draft.revision,
         { originalDraft: draft.originalText, editedText: row.text }, draft.id) : draft.jobId
       this.store.put({ ...draft, state: 'sent', jobId })
     }
@@ -256,17 +258,22 @@ export class ReviewService {
     this.kick()
     return result
   }
-  dismiss(id: string, expected: string, revision: number) {
+  dismiss(id: string, expected: string, revision: number, reason?: string) {
     const profile = this.store.requireProfile(expected)
-    return this.store.atomic(() => {
+    const result = this.store.atomic(() => {
       const { draft } = this.store.requireDraft(profile, id, revision)
       if (!['pending_review', 'stale_pending', 'blocked_for_review', 'ask_owner', 'send_failed', 'generation_failed', 'generating', 'regenerating', 'deferred'].includes(draft.state)) throw conflict()
       const expiresAt = this.store.now() + UNDO
+      const source = this.store.message(profile, draft.replyTo)
+      if (source && draft.state !== 'generating') this.store.enqueue('dismissed', profile, source,
+        this.store.conversation(profile, draft.conversation), revision, { originalDraft: draft.originalText, reason: reason?.trim() }, draft.id)
       const updated: Draft = { ...draft, revision: revision + 1, state: 'dismissed' }
       this.store.put(updated)
       this.store.run('UPDATE dt_draft SET expired=?, previousState=? WHERE id=?', expiresAt, draft.state, id)
       return { revision: updated.revision, expiresAt }
     })
+    this.kick()
+    return result
   }
   restore(id: string, expected: string, revision: number) {
     const profile = this.store.requireProfile(expected)

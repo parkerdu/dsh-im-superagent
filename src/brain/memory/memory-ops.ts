@@ -1,3 +1,4 @@
+import { archiveEntries } from './maintainer.ts'
 import { createHash } from 'node:crypto'
 import { AccountMemoryStore, MemoryConflict, TOPIC_FILE_PATTERN } from './store.ts'
 
@@ -68,7 +69,7 @@ export function formatMemoryMd(entries: readonly Omit<MemoryEntry, 'id'>[]): str
     const suffix = entry.topic && TOPIC_FILE_PATTERN.test(entry.topic) ? ` [→ ${entry.topic}]` : ''
     return `- ${entry.date} ${cleanText}${suffix}`
   })
-  return `# 长期记忆\n\n${lines.join('\n')}\n`
+  return `${lines.join('\n')}\n`
 }
 
 function normalizeTopicOpt(topic?: string): string | undefined {
@@ -130,9 +131,11 @@ export class MemoryLineOps {
       if (index < 0) throw new MemoryConflict('missing_entry')
       const current = list[index]!
       const resolvedTopic = topic === undefined ? current.topic : nextTopic
-      list[index] = { ...current, text: clean, ...(resolvedTopic ? { topic: resolvedTopic } : { topic: undefined }) }
+      archiveEntries(draft, [current])
+      list.splice(index, 1)
+      list.unshift({ ...current, date: todayIso(this.now()), text: clean, topic: resolvedTopic })
       draft.memoryMd = formatMemoryMd(list)
-      updated = parseMemoryMd(draft.memoryMd)[index]!
+      updated = parseMemoryMd(draft.memoryMd)[0]!
     })
     return { revision, entry: updated }
   }
@@ -144,7 +147,7 @@ export class MemoryLineOps {
       const list = parseMemoryMd(draft.memoryMd)
       const index = list.findIndex(item => item.id === id)
       if (index < 0) throw new MemoryConflict('missing_entry')
-      list.splice(index, 1)
+      archiveEntries(draft, list.splice(index, 1))
       draft.memoryMd = formatMemoryMd(list)
     })
     return { revision }

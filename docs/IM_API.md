@@ -40,20 +40,22 @@ Worker 通过 DSH 原生 `skill` 工具按需读取启用的本地技能与团�
 
 ## 记忆中心
 
-账号内跨会话共享记忆。编辑时使用当前 baseRevision，冲突后重新读取。矫正动作支持 once、memory 与 soul_proposal，修改 SOUL 需 Owner 确认。
+账号内跨会话共享记忆。记忆中心提供只读浏览、忘却和整理。兼容写接口使用当前 baseRevision，冲突后重新读取。矫正默认使用 memory，另支持 once 与 soul_proposal。后者保留显式确认，原生 im_memory 工具可直接维护沟通偏好，不能改动外发权限。
+
+`POST dingtalk/drafts/:id/dismiss` 接收 profile、revision 和可选 reason（最多 500 字符）。发送回执和本人同步消息由审核服务与身份校验共同决定是否形成学习样本。
 
 | 方法与路径 | 输入或行为 |
 | --- | --- |
-| GET memory/account | 当前账号、版本、灵魂、长期记忆、主题和提案 |
+| GET memory/account | 当前账号、版本、灵魂、长期记忆、主题、提案和上次整理时间 lastMaintenance |
 | GET / PUT memory/soul 或 POST memory/soul/confirm | 读取、Owner 编辑或确认提案 |
 | GET / POST memory/entries 或 PATCH / DELETE memory/entries/:id | 管理长期记忆行 |
 | GET memory/topics 或 GET / PUT / DELETE memory/topics/:topic | 查看主题列表或操作具体主题 |
-| POST memory/organize | 整理长期记忆和主题，不改 SOUL |
+| POST memory/organize | 整理核心记忆和主题，保留 SOUL 外发硬规则 |
 | GET memory/preview-injection | 可选 conversationTitle、recentText，预览记忆和本地技能元数据 |
 | GET memory/snapshots / POST memory/rollback | 查看历史，传 snapshotId 和 baseRevision 恢复到新版本 |
 
 ## 升级与回退
 
-首次启动前停机并一起备份 stateDir 和 memoryDir，保持目录权限。启动时从 orchestrator.sqlite 复制旧 IM 表到 im-archive.sqlite，逐行验证和完整性检查通过后移除旧表。记忆沿用 memoryDir/.ledger.sqlite，账号快照投影到 SOUL.md、MEMORY.md 和 memory/ 主题目录。
+首次启动前停机并一起备份 stateDir 和 memoryDir，保持目录权限。启动时从 orchestrator.sqlite 复制旧 IM 表到 im-archive.sqlite，逐行验证和完整性检查通过后移除旧表。首次启动只读导出旧的 memoryDir/.ledger.sqlite，补齐缺失的 Markdown 文件，迁移技能引用及任务后把原库移入 .legacy-backup-时间戳/。日常读取以 Markdown 为准。
 
 回退时先停止宿主并保存当前状态，再恢复升级前配对备份和旧版本。升级后的投递与建群先按回执核对，避免恢复旧队列导致重复外发。记忆中心的回滚作用于账号快照。

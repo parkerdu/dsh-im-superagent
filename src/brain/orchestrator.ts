@@ -132,6 +132,8 @@ export function createBrain(
       if (recent.size >= 256) recent.delete(recent.keys().next().value!)
       recent.set(event.id, event)
       const recentText = [event.source.sender, event.source.text, ...event.context.slice(-6).map(item => item.text)].filter(Boolean).join('\n')
+      await memory.ensureMigrated()
+      signal.throwIfAborted()
       const injection = memory.composePrompt({ conversationTitle: event.conversationTitle, recentText }, !runner)
       const { source, context, correctionFeedback, originalDraft } = event
       const input = { source, context, correctionFeedback, originalDraft }

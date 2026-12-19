@@ -15,7 +15,7 @@ flowchart TB
   ding -->|dt_* tables| archive[ArchiveStore]
   ding --> approval[PanelApproval]
   ding --> brain[Brain ports]
-  brain --> memory[Memory ledger and projections]
+  brain --> memory[Markdown account memory]
   ding --> dws[DWS adapter]
   engine[Engine] -->|Repositories| store[Store]
   engine -->|Policy| policy[Policy]
@@ -269,7 +269,7 @@ Each model request binds the Session to the current prompt revision. The revisio
   | Triggers, Threads, Decisions, Tickets, Assignments | Engine |
   | A Source's read positions, and the meta it keeps on its Threads (`label`, `url`, `facts` and its own keys) | That Source, through `SourceContext` |
   | IM archive, display cache, jobs, drafts and sends | ArchiveStore |
-  | Scoped memory ledger and managed Markdown | Memory under the canonical root lock |
+  | Account Markdown and immutable revisions | Memory under the canonical root lock |
   | Settings and their history | Settings |
   | Prompt versions | Prompts |
   | Effect rows | Effects |
@@ -369,8 +369,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/im-http.ts`, `local-picker.ts`, `draft-model.ts`, `draft-model-route.ts` | Channel and memory routes, native picker, routable-provider model selection, isolated memory extraction and DSH Session-backed IM draft worker |
 | `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts`, `draft-runner-port.ts` | Bounded draft agent and high-level result, memory and draft-session runner contracts |
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
+| `src/app/tools/im-memory.ts` | Native im_memory read and write schema for main, ticket and drafting Sessions |
+| `src/im-core/self-sent.ts` | Verified manual delivery and native reply comparison, draft takeover and replay suppression |
+| `src/brain/memory/actions.ts`, `files.ts`, `maintainer.ts`, `upgrade.ts` | Locked agent operations, atomic Markdown files, size and interval maintenance, read-only account ledger export |
 | `src/brain/memory/ledger.ts`, `store.ts`, `center.ts`, `extract.ts` | M0 compatibility ledger, single-account durable store and memory facade |
-| `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Owner-only `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
+| `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Agent-maintained `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
 | `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Three-way corrections, redacted prompt composition, background organizer and lossless migration |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
 | `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
@@ -415,7 +418,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/im/workbench.css`, `adaptive.css`, `polish.css` | Scoped IM and memory styles, native DingTalk polish, theme and responsive layout |
 | `src/client/channels/dingtalk/chat.tsx`, `chat-actions.tsx` | Timeline, history paging, release confirmation and emergency stop |
 | `src/client/channels/dingtalk/policy.ts`, `settings.tsx` | Channel settings, collaboration mode, filtering and persona |
-| `src/client/memory/center.tsx`, `views.tsx`, `modals.tsx`, `memory.css` | Mac-native account memory workspace (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, history) |
+| `src/client/memory/center.tsx`, `views.tsx`, `memory.css` | Mac-native account memory workspace (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, history) |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
@@ -480,6 +483,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
 | `tests/im/backend.spec.ts` | Loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
 | `tests/im/draft-routing.spec.ts` | Routable provider selection for DeepSeek Account, resilient JSON extraction, sanitized failure diagnostics, and failed-draft regeneration |
+| `tests/im/markdown-memory.spec.ts` | Account migration, cross-worker union, archive, bounded maintenance, progressive disclosure and learning events |
 | `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
 | `tests/im/protocol.spec.ts` | Isolated DWS CLI for CrossOrgPermissionDenied with omitted retry flags, numeric wrappers, conflicting evidence, HTTP failures and rich text |
 | `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |
@@ -509,7 +513,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 
 ## Persistence
 
-Store owns `<stateDir>/orchestrator.sqlite`. ArchiveStore imports the old IM tables once and owns `<stateDir>/im-archive.sqlite`. Memory keeps its separate ledger under the memory root.
+Store owns `<stateDir>/orchestrator.sqlite`. ArchiveStore imports the old IM tables once and owns `<stateDir>/im-archive.sqlite`. Memory reads live Markdown under its canonical root and migrates legacy SQLite into cold storage.
 
 | Table | Holds | Written by |
 | --- | --- | --- |

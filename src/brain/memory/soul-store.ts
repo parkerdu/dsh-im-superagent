@@ -52,7 +52,7 @@ export function extractHardGuards(raw: string): string[] {
   return parseSoul(raw).neverRules
 }
 
-function appendSoulRule(before: string, rule: string, isNever: boolean): string {
+export function appendSoulRule(before: string, rule: string, isNever: boolean): string {
   const clean = rule.replace(/\r?\n+/g, ' ').trim()
   const base = before.trim()
   if (!base) {
@@ -61,20 +61,15 @@ function appendSoulRule(before: string, rule: string, isNever: boolean): string 
       : `# 灵魂\n\n## 我是谁\n\n## 工作方式\n- ${clean}\n\n## 绝不越界\n`
   }
   const targetHeading = isNever
-    ? /^##\s*(?:绝不越界|绝对红线|红线|Never)(?:\s|$|[（(：:]).*$/im
-    : /^##\s*(?:工作方式|协作原则|原则|Principles|Style)(?:\s|$|[（(：:]).*$/im
+    ? /^##[ \t]*(?:绝不越界|绝对红线|红线|Never)(?:[ \t]|$|[（(：:]).*$/im
+    : /^##[ \t]*(?:工作方式|协作原则|原则|Principles|Style)(?:[ \t]|$|[（(：:]).*$/im
   const match = targetHeading.exec(base)
   if (!match) {
     const heading = isNever ? '## 绝不越界' : '## 工作方式'
     return `${base}\n\n${heading}\n- ${clean}\n`
   }
-  const afterHeading = match.index + match[0].length
-  const rest = base.slice(afterHeading)
-  const nextHeading = /\r?\n##\s+/.exec(rest)
-  const insertAt = nextHeading ? afterHeading + nextHeading.index : base.length
-  const prefix = base.slice(0, insertAt).trimEnd()
-  const suffix = base.slice(insertAt)
-  return `${prefix}\n- ${clean}${suffix ? '\n' + suffix.replace(/^\r?\n/, '\n') : '\n'}`
+  const afterHeading = match.index + match[0].trimEnd().length
+  return base.slice(0, afterHeading) + '\n- ' + clean + base.slice(afterHeading) + '\n'
 }
 
 /** Owner-only store for SOUL.md and pending soul update proposals. */
@@ -93,10 +88,10 @@ export class SoulStore {
   async saveByOwner(raw: string, baseRevision?: number): Promise<{ revision: number; sha256: string; soul: SoulDoc }> {
     const normalized = raw.replace(/\r\n?/g, '\n').trimEnd()
     const content = normalized ? normalized + '\n' : ''
-    const { revision } = await this.store.commit('owner', baseRevision, '更新灵魂', draft => {
+    const { revision, state } = await this.store.commit('owner', baseRevision, '更新灵魂', draft => {
       draft.soul = content
     })
-    const soul = parseSoul(content, revision)
+    const soul = parseSoul(state.soul, revision)
     return { revision, sha256: soul.sha256, soul }
   }
 
@@ -123,11 +118,12 @@ export class SoulStore {
     if (!proposal) throw new MemoryConflict('missing_proposal')
     const nextContent = (editedAfter ?? proposal.after).replace(/\r\n?/g, '\n').trimEnd()
     const content = nextContent ? nextContent + '\n' : ''
-    const { revision } = await this.store.commit('owner', baseRevision, '确认更新灵魂', draft => {
+    const { revision, state } = await this.store.commit('owner', baseRevision, '确认更新灵魂', draft => {
+      if (draft.soul !== proposal.before) throw new MemoryConflict('stale_proposal')
       draft.soul = content
     })
     this.store.deleteProposal(proposalId)
-    const soul = parseSoul(content, revision)
+    const soul = parseSoul(state.soul, revision)
     return { revision, sha256: soul.sha256, soul }
   }
 

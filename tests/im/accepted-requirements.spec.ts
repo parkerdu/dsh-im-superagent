@@ -10,7 +10,6 @@ import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -269,10 +268,7 @@ describe('Item #26 + #30: Orca single-track account memory and zero jargon UI', 
     expect(sha(readFileSync(join(root, 'SOUL.md')))).toBe(sha(soulBefore))
 
     // Single-track zero residue: no legacy entry table in .ledger.sqlite
-    const db = new DatabaseSync(join(root, '.ledger.sqlite'), { readOnly: true })
-    try {
-      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='entry'").get()).toBeUndefined()
-    } finally { db.close() }
+    expect(existsSync(join(root, '.ledger.sqlite'))).toBe(false)
 
     // Ensure MemoryCenter instance also exposes clean API without touching SOUL.md
     const center = new MemoryCenter(root, async () => ({ entries: [] }), 'dingtalk')
@@ -343,7 +339,7 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
       // Full native worker tools retained; zero IM or orchestrator_* tools registered
       const agent = host.ctx.agents.get(sid)!
       expect(inheritedWorkTools(agent)).toEqual(expect.arrayContaining(['bash', 'read', 'write', 'edit', 'glob', 'grep', 'skill', 'web_search', 'web_fetch', 'todo_write']))
-      expect(host.tools.get(sid)?.size).toBe(0)
+      expect([...host.tools.get(sid)!.keys()]).toEqual(['im_memory'])
 
       // Direct IM, loopback, IM OpenAPI, and host SOUL.md tampering denied via the live agent tool guard
       const guard = vi.mocked(agent.ctx.tools.guard).mock.calls[0]![0]

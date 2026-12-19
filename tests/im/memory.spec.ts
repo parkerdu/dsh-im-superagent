@@ -52,7 +52,7 @@ it('persists SOUL.md, MEMORY.md line ops, and memory/<topic>.md on disk with con
     await expect(center.rollback(rev3.id, 4)).rejects.toThrow('stale_revision')
     const rolled = await center.rollback(rev3.id, 5)
     expect(rolled.revision).toBe(6)
-    expect(second.listTopics()).toEqual([])
+    expect(second.listTopics().map(item => item.file)).toEqual(['archive.md'])
     expect(existsSync(join(root, 'memory', 'people.md'))).toBe(false)
 
     await center.forgetEntry(replaced.entry.id, 6)
@@ -274,12 +274,13 @@ it('redacts local paths including macOS spaces, ~/, and file:// without swallowi
     expect(routed.entry?.text).toBe('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
 
     const composed = center.previewInjection({ conversationTitle: '林夏', recentText: '启明星语音转写这周五怎么安排？' })
-    expect(composed.xml).toMatch(/<soul revision="4">[\s\S]*<memory count="2">[\s\S]*<topic-index>[\s\S]*<topic-excerpt topic="projects\.md">[\s\S]*<available-skills>/)
+    expect(composed.xml).toMatch(/<soul revision="4">[\s\S]*<memory count="2">[\s\S]*<memory-topics>[\s\S]*projects\.md[\s\S]*<available-skills>/)
     expect(composed.xml).toContain('排查 [path] 和 [path] 以及 [path] 参考 https://safe.example.test/doc')
     expect(composed.xml).toContain('查看 &quot;[path]&quot; 后回答')
     expect(composed.xml).not.toMatch(/fixture|Private Folder|secret\.md|secret\.key|~\/\.dsh|file:\/\//)
-    expect(composed.matchedTopics).toEqual(['projects.md'])
-    expect(composed.sources).toEqual(['SOUL.md', 'MEMORY.md', 'memory/projects.md'])
+    expect(composed.matchedTopics).toEqual([])
+    expect(composed.xml).not.toMatch(/topic-excerpt|演示环境冻结/)
+    expect(composed.sources).toEqual(['SOUL.md', 'MEMORY.md'])
   } finally { center.close(); rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -342,11 +343,7 @@ it('routes edited/observation background extractions 100% into single-track Orca
     // Zero legacy root files (people.md / memory.md) or legacy entry table rows
     expect(existsSync(join(root, 'people.md'))).toBe(false)
     expect(existsSync(join(root, 'notes'))).toBe(false)
-    const db = new DatabaseSync(join(root, '.ledger.sqlite'), { readOnly: true })
-    try {
-      const legacyTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='entry'").get()
-      expect(legacyTable).toBeUndefined()
-    } finally { db.close() }
+    expect(existsSync(join(root, '.ledger.sqlite'))).toBe(false)
 
     // Orchestrator reads ONLY PromptComposer XML, with ZERO legacy `memory` snapshot field
     const res = await brain.submitInbound({
@@ -359,9 +356,9 @@ it('routes edited/observation background extractions 100% into single-track Orca
     expect(res.kind).toBe('reply')
     expect(capturedDraftInputs[0]).not.toHaveProperty('memory')
     expect(String(capturedDraftInputs[0]?.injection)).toContain('如有问题随时联系')
-    expect(String(capturedDraftInputs[0]?.injection)).toContain('林夏负责启明星项目压测验收')
+    expect(String(capturedDraftInputs[0]?.injection)).not.toContain('林夏负责启明星项目压测验收')
     if (res.kind === 'reply') {
-      expect(res.sources).toEqual(expect.arrayContaining(['SOUL.md', 'MEMORY.md', 'memory/people.md']))
+      expect(res.sources).toEqual(['SOUL.md', 'MEMORY.md'])
       expect(res.sources).not.toContain('memory.md')
       expect(res.sources).not.toContain('people.md')
     }

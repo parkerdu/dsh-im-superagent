@@ -362,3 +362,24 @@ it('revokes an automatic send while its final SOUL.md guard read is in flight', 
   expect(f.draft()).toMatchObject({ replyTo: 'in-flight', state: 'pending_review' })
   expect(f.dws.send).not.toHaveBeenCalled()
 })
+
+it('learns the optional dismissal reason through HTTP and supplies it on later drafts without delivery', async () => {
+  const f = await http(async (task, input) => {
+    if (task !== 'draft') return { entries: [] }
+    return (input as { injection: string }).injection.includes('系统通知不需要回复')
+      ? { kind: 'no_reply', reason: '通知' } : { text: '收到' }
+  })
+  f.ingest('notice')
+  await f.service.idle()
+  const draft = f.draft()
+  const path = 'dingtalk/drafts/' + draft.id + '/dismiss'
+  const data = { profile, revision: draft.revision }
+  await f.post(path, { ...data, reason: 'x'.repeat(501) }, 400)
+  await f.post(path, { ...data, reason: '系统通知不需要回复' })
+  await f.service.idle()
+  expect(f.service.memories.listEntries('系统通知不需要回复')).toHaveLength(1)
+  f.ingest('notice-again')
+  await f.service.idle()
+  expect(f.store.db.prepare("SELECT count(*) AS n FROM dt_draft WHERE state='no_reply'").get()?.n).toBe(1)
+  expect(f.dws.send).not.toHaveBeenCalled()
+})

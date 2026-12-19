@@ -34,6 +34,7 @@ const sensitive = /\b(?:SOUL\.md|MEMORY\.md|im-archive\.sqlite|orchestrator\.sql
 
 /** Native workspace-write confines writes. Reject direct IM, host data and privilege requests at tool dispatch. */
 export function draftToolDenial(name: string, input: unknown, machine: Machine, directory: string): string | undefined {
+  if (name === 'im_memory') return
   if (!WORK_TOOLS.includes(name)) return 'Not a worker tool'
   const args = (input ?? {}) as { command?: string; url?: string; sandbox_permissions?: string }
   if (args.sandbox_permissions && args.sandbox_permissions !== 'workspace-write') return 'Sandbox escalation denied'

@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { defaultMemoryRoot } from './ledger.ts'
+import { homedir } from 'node:os'
+import { memoryAction, type MemoryAction } from './actions.ts'
+import { compact, MemoryMaintainer, oversized } from './maintainer.ts'
 import { AccountMemoryStore } from './store.ts'
-import { SoulStore } from './soul-store.ts'
-import { MemoryLineOps, type MemoryEntry } from './memory-ops.ts'
+import { parseSoul, SoulStore } from './soul-store.ts'
+import { parseMemoryMd, MemoryLineOps, type MemoryEntry } from './memory-ops.ts'
 import { TopicStore } from './topic-store.ts'
 import { CorrectionRouter, type CorrectionRequest } from './correction-router.ts'
 import { PromptComposer, type ComposeInput } from './prompt-composer.ts'
@@ -22,12 +24,13 @@ export class MemoryCenter {
   private router?: CorrectionRouter
   private composer?: PromptComposer
   private account?: string
+  private maintenance?: MemoryMaintainer
   private running = 0
   private runs = 0
   private migrationRun?: Promise<MigrationReport>
   readonly skills: SkillsRegistry
 
-  constructor(private readonly path = defaultMemoryRoot(), private readonly generate: Generate, readonly channel: string) {
+  constructor(private readonly path = join(homedir(), '.dsh', 'data', 'dsh-im-superagent', 'memory'), private readonly generate: Generate, readonly channel: string) {
     this.skills = new SkillsRegistry(() => this.store, channel)
   }
 
@@ -51,8 +54,18 @@ export class MemoryCenter {
   bindAccount(account?: string) { this.account = account }
   accountId() { return this.account }
   get root() { return this.accountStore?.root ?? this.store.root }
-  exists() { return existsSync(join(this.path, '.ledger.sqlite')) || detectLegacy(this.path) }
+  exists() { return existsSync(this.path) }
+  startMaintenance(report: (error: Error) => void, interval?: number) {
+    this.maintenance ??= new MemoryMaintainer(() => this.organize(), report)
+    this.maintenance.start(interval)
+  }
+  async stopMaintenance() { await this.maintenance?.stop() }
+  async action(input: MemoryAction, signal = new AbortController().signal) {
+    await this.ensureMigrated()
+    return memoryAction(this.store, input, signal)
+  }
   close() {
+    void this.stopMaintenance()
     this.accountStore?.close()
   }
 
@@ -69,7 +82,10 @@ export class MemoryCenter {
   blockedCount(_profile?: string) { return this.accountStore?.blockedCount() ?? 0 }
   async recover(signal: AbortSignal) {
     if (detectLegacy(this.path)) await this.ensureMigrated()
-    if (this.exists()) await this.store.recover(signal)
+    if (this.exists()) {
+      await this.store.recover(signal)
+      if (oversized(this.store.readAccount())) await this.organize()
+    }
   }
   version(id: string) { return this.store.jobRevision(id) }
   snapshot(scope: MemoryContext, budget = 48_000): MemorySnapshot {
@@ -114,11 +130,12 @@ export class MemoryCenter {
       conversationTitle: input.peerInfo.name,
       recentText: input.source?.text ?? '',
     })
-    const raw = await this.generate(input.kind, { ...input, committedMemory: composed.xml }, signal)
+    const raw = input.kind === 'approved' || input.kind === 'dismissed' ? { entries: [] }
+      : await this.generate(input.kind, { ...input, committedMemory: composed.xml }, signal)
     signal.throwIfAborted()
     const entries = selectExtractedEntries(input, raw)
     const peerName = input.peerInfo.name || input.peerInfo.id
-    const summary = input.kind === 'edited'
+    const summary = input.kind === 'edited' || input.kind === 'self_sent'
       ? '从人工改稿中提取长期记忆'
       : input.kind === 'correction'
         ? '记入人工矫正记忆'
@@ -140,10 +157,11 @@ export class MemoryCenter {
     const raw = this.store.readAccount()
     return {
       revision: raw.revision,
-      soul: this.soul.read(),
-      entries: this.ops.list(),
-      topics: this.topics.list(),
+      soul: parseSoul(raw.soul, raw.revision),
+      entries: parseMemoryMd(raw.memoryMd),
+      topics: this.topics.list(raw.topics),
       proposals: this.soul.listProposals(),
+      lastMaintenance: this.store.lastMaintenance(),
     }
   }
 
@@ -158,8 +176,11 @@ export class MemoryCenter {
     return this.soul.confirmProposal(proposalId, baseRevision, editedAfter)
   }
 
-  hardGuards(): string[] { return this.soul.hardGuards() }
-  async listHardGuards(): Promise<string[]> { return this.soul.hardGuards() }
+  hardGuards(): string[] {
+    if (detectLegacy(this.path)) throw new ProjectionBlocked('migration_required')
+    return this.soul.hardGuards()
+  }
+  async listHardGuards(): Promise<string[]> { await this.ensureMigrated(); return this.soul.hardGuards() }
 
   listEntries(query?: string) { return this.ops.list(query) }
   async remember(input: { text: string; date?: string; topic?: string; source?: MemoryEntry['source'] }, baseRevision?: number) {
@@ -187,21 +208,23 @@ export class MemoryCenter {
   }
 
   async submitCorrection(req: CorrectionRequest) {
-    if (req.action === 'memory') await this.ensureMigrated()
+    if (req.action !== 'once') await this.ensureMigrated()
     return this.corrections.route(req)
   }
 
   steward() { return { running: this.running, runs: this.runs, blocked: this.accountStore?.blockedCount() ?? 0 } }
   async organize(baseRevision?: number) {
     await this.ensureMigrated()
+    if (this.running) throw new Error('maintenance_running')
     this.running++
     try {
       let stats = { deduplicatedEntries: 0, normalizedTopics: 0 }
-      const committed = await this.store.commit('steward', baseRevision, '整理长期记忆与详细笔记', async draft => {
+      const committed = await this.store.commit('maintenance', baseRevision, '整理长期记忆与详细笔记', async draft => {
+        const { deduplicatedEntries } = compact(draft)
         const organized = await organizeMemory({ memoryMd: draft.memoryMd, topics: draft.topics })
         draft.memoryMd = organized.memoryMd
         draft.topics = organized.topics
-        stats = organized.stats
+        stats = { ...organized.stats, deduplicatedEntries }
       })
       this.runs++
       return { revision: committed.revision, snapshotId: committed.snapshotId, stats }

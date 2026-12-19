@@ -321,7 +321,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'POST dingtalk/drafts/:id/correct': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.correct(params.id, body.profile, body.revision, body.correctionFeedback) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/dismiss': { body: true, answer: ({ params, body }) =>
-    server.dingtalk?.dismiss(params.id, body.profile, body.revision) ?? noDingTalk() },
+    server.dingtalk?.dismiss(params.id, body.profile, body.revision, body.reason) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/restore': { body: true, answer: ({ params, body }) =>
     server.dingtalk?.restore(params.id, body.profile, body.revision) ?? noDingTalk() },
   'POST dingtalk/drafts/:id/regenerate': { body: true, answer: ({ params, body }) =>

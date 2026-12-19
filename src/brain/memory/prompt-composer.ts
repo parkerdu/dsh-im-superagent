@@ -36,7 +36,7 @@ export function escapeXml(text: string): string {
     .replaceAll('"', '&quot;')
 }
 
-/** Pure, read-only prompt composer for `<soul>`, `<memory>`, `<topic-index>`, `<topic-excerpt>`, and `<available-skills>`. */
+/** Full core documents and a title-only topic directory. */
 export class PromptComposer {
   constructor(
     private readonly store: AccountMemoryStore,
@@ -44,64 +44,23 @@ export class PromptComposer {
   ) {}
 
   compose(input: ComposeInput): ComposedPrompt {
-    const budget = Math.max(2000, Math.min(input.tokenBudget ?? 16_000, 32_000))
     const account = this.store.readAccount()
     const soul = parseSoul(account.soul, account.revision)
     const entries = parseMemoryMd(account.memoryMd)
-    const topicList = this.topics.list()
-    const query = [input.conversationTitle ?? '', input.recentText ?? ''].filter(Boolean).join('\n')
-    const excerpts = query.trim() ? this.topics.matchExcerpts(query, Math.min(4000, Math.floor(budget * 0.35))) : []
-
-    const soulBody = soul.raw.trim().slice(0, 2000)
-    const memoryLines = entries.map(item =>
-      `- ${item.date} ${item.text}${item.topic ? ` [→ ${item.topic}]` : ''}`)
-    const indexLines = topicList.map(item =>
-      `- ${item.file}${item.summary ? `: ${item.summary}` : ''}`)
-
-    const blocks: string[] = []
-    let remaining = budget
-
-    const pushBlock = (block: string) => {
-      if (block.length <= remaining) {
-        blocks.push(block)
-        remaining -= block.length + 1
-      }
-    }
-
-    pushBlock(`<soul revision="${account.revision}">${soulBody ? '\n' + escapeXml(soulBody) + '\n' : ''}</soul>`)
-
-    const selectedMem: string[] = []
-    let memChars = 0
-    const memCap = Math.max(1000, Math.floor(remaining * 0.55))
-    for (const line of memoryLines) {
-      const escaped = escapeXml(line)
-      if (memChars + escaped.length + 1 > memCap) break
-      selectedMem.push(escaped)
-      memChars += escaped.length + 1
-    }
-    pushBlock(`<memory count="${selectedMem.length}">${selectedMem.length ? '\n' + selectedMem.join('\n') + '\n' : ''}</memory>`)
-
-    const indexText = indexLines.map(escapeXml).join('\n')
-    pushBlock(`<topic-index>${indexText ? '\n' + indexText + '\n' : ''}</topic-index>`)
-
+    const directory = this.topics.list(account.topics).map(item =>
+      '- ' + item.file + ' — ' + (item.file === 'archive.md' ? '已归档的历史记忆' : item.summary || '主题笔记'))
+    const blocks = [
+      `<soul revision="${account.revision}">\n${escapeXml(soul.raw)}\n</soul>`,
+      `<memory count="${entries.length}">\n${escapeXml(account.memoryMd)}\n</memory>`,
+      `<memory-topics>\n${directory.map(escapeXml).join('\n')}\n</memory-topics>`,
+    ]
     const matchedTopics: string[] = []
-    for (const item of excerpts) {
-      const escaped = escapeXml(item.excerpt)
-      const tag = `<topic-excerpt topic="${escapeXml(item.topic)}">\n${escaped}\n</topic-excerpt>`
-      if (tag.length <= remaining) {
-        blocks.push(tag)
-        remaining -= tag.length + 1
-        matchedTopics.push(item.topic)
-      }
-    }
-
     if (input.skillsXml.trim()) blocks.push(input.skillsXml.trim())
     const xml = blocks.join('\n')
 
     const sources: string[] = []
-    if (soulBody) sources.push('SOUL.md')
-    if (selectedMem.length) sources.push('MEMORY.md')
-    for (const topic of matchedTopics) sources.push(`memory/${topic}`)
+    if (soul.raw) sources.push('SOUL.md')
+    if (entries.length) sources.push('MEMORY.md')
 
     return {
       xml,

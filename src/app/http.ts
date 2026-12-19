@@ -235,8 +235,8 @@ function routes(runtime: HttpHost): Routes {
       return ding().correct(params.id, profile, revision, correctionFeedback)
     },
     'POST dingtalk/drafts/:id/dismiss': async ({ params, body }) => {
-      const { profile, revision } = Revision.parse(await body())
-      return ding().dismiss(params.id, profile, revision)
+      const { profile, revision, reason } = Revision.extend({ reason: z.string().trim().max(500).optional() }).parse(await body())
+      return ding().dismiss(params.id, profile, revision, reason)
     },
     'POST dingtalk/drafts/:id/restore': async ({ params, body }) => {
       const { profile, revision } = Revision.parse(await body())

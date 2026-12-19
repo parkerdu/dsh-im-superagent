@@ -169,7 +169,7 @@ it('uses the picker boundary and registry, previews metadata only and removes ju
   expect(text()).toContain('SOUL.md · 全钉钉账号生效')
 })
 
-it('renders the Mac-native account memory center (灵魂 / 长期记忆 / people.md / 历史版本) with zero engineering jargon', async () => {
+it('renders the Mac-native account memory center (灵魂 / 长期记忆 / people.md / 历史归档) with zero engineering jargon', async () => {
   const f = await open()
   const center = f.service.memories
   await center.saveSoul('# 灵魂\n\n## 我是谁\n林清远的协作分身\n\n## 工作方式\n- 结论先行\n\n## 绝不越界\n- 禁止口头承诺折扣\n', 0)
@@ -182,22 +182,34 @@ it('renders the Mac-native account memory center (灵魂 / 长期记忆 / people
   expect(bodyText).toContain('people.md')
   expect(bodyText).not.toMatch(/Steward|作用域|XML|Token 估算|人设与原则|写者守卫/)
 
-  await click(all('[data-testid=btn-add-mem]')[0]!)
-  await type(all('[data-testid=mem-new-input]')[0] as HTMLInputElement, '周四前汇总本周阻塞项')
-  await click(all('[data-testid=submit-new-mem]')[0]!)
-  expect(center.listEntries()).toHaveLength(2)
-
+  expect(all('.mem-app textarea, .mem-app [contenteditable], .mem-app input:not([type=search])')).toHaveLength(0)
+  await type(all('.mem-app input[type=search]')[0] as HTMLInputElement, '其他')
+  expect(all('.mem-row')).toHaveLength(0)
+  await type(all('.mem-app input[type=search]')[0] as HTMLInputElement, '')
+  await click(find('忘却', '.mem-app button'))
+  expect(center.listEntries()).toEqual([])
+  await click(find('立即整理', '.mem-app button'))
+  expect(center.readAccount().lastMaintenance).toBeGreaterThan(0)
+  expect(text()).toContain('上次整理')
   await click(all('[data-testid=nav-soul]')[0]!)
   expect(text()).toContain('SOUL.md · 全钉钉账号生效')
   expect(text()).toContain('禁止口头承诺折扣')
 
   await click(all('[data-testid="nav-note-people.md"]')[0]!)
   expect(text()).toContain('memory/people.md')
-  expect(text()).toContain('在长期记忆中被引用（1）')
+  expect(text()).toContain('看重演示节点')
+  expect(all('.mem-app textarea')).toHaveLength(0)
+  await click(all('[data-testid="nav-note-archive.md"]')[0]!)
+  expect(text()).toContain('给陈明同步进展时标明是否影响周五节点')
+  expect(text()).toContain('· moved')
+})
 
-  await click(all('[data-testid=btn-open-history]')[0]!)
-  const restores = all('[data-testid^=restore-]')
-  expect(restores.length).toBeGreaterThan(0)
-  await click(restores[0]!)
-  expect(center.readAccount().revision).toBe(5)
+it('allows a short optional explanation when closing an unedited draft', async () => {
+  const f = await open()
+  await click(review(zh.close))
+  await type(all('[role=dialog] input[placeholder="为什么不需要回复？"]')[0] as HTMLInputElement, '日报机器人无需回复')
+  await click(find(zh.confirm, '[role=dialog] button'))
+  await f.service.idle()
+  expect(f.service.memories.listEntries('日报机器人')).toHaveLength(1)
+  expect(f.dws.send).not.toHaveBeenCalled()
 })

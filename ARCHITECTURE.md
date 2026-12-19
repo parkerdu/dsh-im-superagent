@@ -8,7 +8,7 @@
 2. `src/core/` 表达工单、触发、评估与分配规则。`src/sources/` 管理 GitHub 和飞书机器人来源。`src/executor/` 适配 DSH 执行。
 3. `src/dingtalk/service.ts` 保留构造器，装配 `src/channels/dingtalk/` 协议适配器、`src/im-core/` 渠道服务和 `src/brain/` 端口。后台记忆提取使用 `src/app/draft-model.ts` 的无工具请求。
 4. `src/app/http.ts` 统一校验回环同源请求，委派到 [M1-A 接口](docs/IM_API.md) 或兼容的 `/orchestrator/api/dingtalk/*`。
-5. `src/client/route.ts` 的 HOME 是 `{ page: 'im', query: { channel: 'dingtalk' } }`。旧钉钉路由和无版本的概览首页迁移至 IM。飞书轨道显示机器人配置状态，个人 IM 仍在规划中。顶栏记忆中心通过 HTTP 管理规矩、笔记与快照。
+5. `src/client/route.ts` 的 HOME 是 `{ page: 'im', query: { channel: 'dingtalk' } }`。旧钉钉路由和无版本的概览首页迁移至 IM。飞书轨道显示机器人配置状态，个人 IM 仍在规划中。顶栏记忆中心通过 HTTP 只读展示账号记忆，支持忘却与整理。
 
 Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_message`，业务入站进 `dt_message`。归档与编排各自提交，IM 队列负责重启后的草稿恢复。
 
@@ -18,7 +18,7 @@ Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_m
 2. **SuperAgent** 的 `createBrain.submitInbound` 读取账号快照，交给 `DshExecutor.runDraft`。工单与拟稿共用 `Effects.enqueue('launch') → launchQueued → WorkerSlots.reserve`。拟稿 effect 只持久化不透明请求键，重启后失效的键不会重新投递聊天内容。
 3. **DSH Worker** 由 `draftTurn → Sessions.ensure` 以 `dsh-superagent-worker` 创建或复用。`workspaceRegistry` 维护「钉钉工作台」，标题为「私聊 / 群聊 · 会话名 · HH:mm」。持久化后先回填 `workerSessionId`，再经 `Sessions.prompt → AgentDelivery.send → agent.followup` 交付。草稿卡直达运行轨迹，可返回原会话。重拟优先恢复已绑定的 Session。旧拟稿预设缺失或不匹配时保留原历史，改绑同一草稿的 `-worker` 会话。只回收本轮最终 JSON 和成功的技能调用。超时、停机和取消会中止本轮。
 
-`Sessions.decorate` 通过 `systemPrompt.section` 和 `promptFor` 绑定版本化团队配置。`composeDraftPrompt` 采用沟通、范围、交付偏好，加入脱敏的 SOUL、MEMORY 和匹配主题摘录。消息和反馈由原生 inbox 提供。团队技能通过 `bindSkills` 注册，启用的本地 SKILL.md 由同一作用域的 `skills.registerProvider` 按需读取，统一使用 DSH 的 `skill` 工具。
+`Sessions.decorate` 通过 `systemPrompt.section` 和 `promptFor` 绑定版本化团队配置。`composeDraftPrompt` 采用沟通、范围、交付偏好，加入经路径脱敏与 XML 转义的 SOUL、MEMORY 全文及 `<memory-topics>` 标题目录。主会话、工单和拟稿 Worker 使用本地注册的 `im_memory` 工具按需查阅主题与归档，也可记录明确约定。记忆内容不授予权限。消息和反馈由原生 inbox 提供。团队技能通过 `bindSkills` 注册，启用的本地 SKILL.md 由同一作用域的 `skills.registerProvider` 按需读取，统一使用 DSH 的 `skill` 工具。
 
 **Worker 不直连 IM。** 拟稿和普通工单共用 `worker-tools.ts` 的原生工作工具清单，保留 Shell、文件、搜索、后台任务、技能、待办与委派。根据父作用域和模型路由就绪后的 Agent 视图筛选可用工具。工作区登记保持不变，DSH 的 workingDirectory 服务将每个拟稿会话的 `workspace-write` 写入范围设在专属子目录。等待本轮后台任务和子代理结束后回收结果。
 
@@ -56,7 +56,15 @@ reply 仅形成待审核草稿。其余结果分别静默结束、询问操作�
 | --- | --- | --- |
 | `orchestrator.sqlite` | `app/store.ts` 执行 brain/core 领域事务 | 工单、触发、评估、执行轨迹，不含 IM 展示缓存或长期记忆 |
 | `im-archive.sqlite` | `im-core/archive-store.ts` | 会话、独立展示缓存、业务入站、草稿、投递、白名单、屏蔽和建群状态 |
-| `memoryDir/` | `brain/memory/store.ts` 的 AccountMemoryStore | `.ledger.sqlite` 的账号快照、提取任务与技能引用。SOUL.md 由 Owner 编辑，MEMORY.md 与 memory/ 下的主题跨会话生效。旧账本仅供兼容与迁移，运行时不再双写 entry |
+| `memoryDir/` | `brain/memory/store.ts` 的 AccountMemoryStore | SOUL.md、MEMORY.md 和 memory/ 下的主题与归档跨会话生效。技能引用保存在 skills-enabled.json。首次升级以只读方式导出旧账本，原件留在冷备目录 |
 
 首次打开归档时按白名单复制旧表，保留 rowid 和幂等键。双向比对所有行并执行 quick_check 后才移除旧表。发生冲突时停止启动，禁止双写。
 验收见[可靠性约束](docs/RELIABILITY.md)和[存量债本](docs/exec-plans/debt.md)。
+
+## 账号记忆写入与恢复
+
+`AccountMemoryStore` 在规范根目录的跨进程锁内重读 Markdown，合并事实和二级标题内容。每次写入先原子发布 `.pending.md`，再替换发生变化的文件，最后发布 `.snapshots/` 下的 Markdown 增量版本。中断时读者使用已提交版本，恢复时重放待提交内容。提取任务以 `.jobs/` 的完成记录去重，受阻任务单独存放于 `.blocked/`，修复后可重试。账号的 IM 入站、投递与任务队列仍属于 IM 归档库。
+
+人工矫正默认写入长期记忆。关闭原因限定在对应会话，空原因不推断长期规则。确认投递后学习认可的表达方式，自动放行不算人工认可。改稿、手发和经身份验证的本人同步消息优先级最高。明确引用优先匹配被引用草稿，未引用则匹配同会话中时间不晚于消息的最新待审稿。历史浏览、发送失败与不确定回执不触发学习。
+
+每六小时执行整理，核心文件超限时也在同一写锁内立即整理。相同文本、常见同义表达与明确字段冲突按新旧合并。长期记忆接近容量时优先移出超过 180 天且无主题引用的旧条目。约 6 KiB 的灵魂预算始终让位于既有外发硬规则。忘却和替换将原文带日期移至归档。

@@ -112,23 +112,6 @@
 .mem-app .m-btn.ghost-danger { border-color:transparent; background:transparent; color:var(--m-muted); box-shadow:none }
 .mem-app .m-btn.ghost-danger:hover:not(:disabled) { background:var(--m-danger-soft); color:var(--m-danger) }
 
-.mem-app .soul-body { display:flex; flex-direction:column; gap:26px; padding-top:6px }
-.mem-app .soul-section { display:flex; flex-direction:column; gap:10px }
-.mem-app .soul-section + .soul-section { padding-top:24px; border-top:1px solid var(--m-line-soft) }
-.mem-app .soul-h { margin:0; font-size:13px; font-weight:600; color:var(--m-text-2); letter-spacing:0.01em }
-.mem-app .soul-prose { margin:0; font-size:14.5px; line-height:1.78; color:var(--m-text); white-space:pre-wrap }
-.mem-app .soul-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:10px }
-.mem-app .soul-list li { position:relative; padding-left:16px; font-size:14px; line-height:1.75; color:var(--m-text) }
-.mem-app .soul-list li::before { content:""; position:absolute; left:0; top:10px; width:5px; height:5px; border-radius:50%; background:var(--m-border) }
-.mem-app .soul-never { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:10px }
-.mem-app .soul-never li { padding:2px 0 2px 14px; border-left:2px solid var(--m-danger-line); font-size:14px; line-height:1.72; color:var(--m-text) }
-.mem-app .soul-proposal {
-  margin-bottom:18px; padding:14px 16px; border-radius:10px; border:1px solid var(--m-accent-pill);
-  background:var(--m-accent-soft); display:flex; flex-direction:column; gap:8px;
-}
-.mem-app .soul-proposal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; font-weight:600 }
-.mem-app .soul-proposal-rule { margin:0; font-size:13.5px; color:var(--m-text); line-height:1.6 }
-
 .mem-app .mem-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:14px }
 .mem-app .m-search {
   flex:1; height:34px; border-radius:8px; background:var(--m-input-bg); border:1px solid transparent;
@@ -140,15 +123,6 @@
 .mem-app .m-search input::placeholder { color:var(--m-muted) }
 .mem-app .m-clear-btn { width:20px; height:20px; border-radius:50%; color:var(--m-muted); font-size:14px; flex:none }
 .mem-app .m-clear-btn:hover { background:var(--m-hover); color:var(--m-text) }
-
-.mem-app .mem-composer {
-  padding:12px 14px; margin-bottom:10px; border-radius:10px; border:1px solid var(--m-accent);
-  background:var(--m-bg); display:flex; flex-direction:column; gap:10px;
-}
-.mem-app .mem-composer input { border:0; outline:none; background:transparent; font-size:14px; line-height:1.5; color:var(--m-text); width:100% }
-.mem-app .mem-composer input::placeholder { color:var(--m-muted) }
-.mem-app .mem-composer-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--m-line-soft); flex-wrap:wrap }
-.mem-app .mem-topic-select { height:26px; padding:0 8px; border-radius:6px; border:1px solid var(--m-line); background:var(--m-input-bg); font-size:12px; color:var(--m-text-2) }
 
 .mem-app .mem-list { display:flex; flex-direction:column; border-top:1px solid var(--m-line-soft) }
 .mem-app .mem-row {
@@ -168,13 +142,6 @@
   background:var(--m-chip-bg); color:var(--m-text-2); font-size:11.5px; font-weight:450; flex:none;
 }
 .mem-app .mem-ref:hover { background:var(--m-chip-hover); color:var(--m-accent) }
-.mem-app .mem-actions { display:flex; align-items:center; gap:2px; flex:none; opacity:0; transition:opacity 120ms var(--m-ease) }
-.mem-app .mem-row:hover .mem-actions, .mem-app .mem-row:focus-within .mem-actions { opacity:1 }
-.mem-app .mem-edit-row { display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap }
-.mem-app .mem-edit-row input {
-  flex:1; min-width:180px; height:30px; padding:0 10px; border-radius:7px; border:1px solid var(--m-accent);
-  background:var(--m-bg); font-size:13.5px;
-}
 .mem-app .mem-empty { padding:44px 12px; text-align:center; color:var(--m-muted); font-size:13.5px }
 
 .mem-app .md-prose { display:flex; flex-direction:column; gap:14px; padding-top:6px }
@@ -184,43 +151,6 @@
 .mem-app .md-prose li { position:relative; padding-left:16px; font-size:14px; line-height:1.72; color:var(--m-text) }
 .mem-app .md-prose li::before { content:""; position:absolute; left:0; top:10px; width:4px; height:4px; border-radius:50%; background:var(--m-muted) }
 .mem-app .md-prose p { margin:0; font-size:14px; line-height:1.75; color:var(--m-text) }
-.mem-app .md-textarea {
-  width:100%; min-height:360px; padding:16px 18px; border-radius:10px; border:1px solid var(--m-border);
-  background:var(--m-input-bg); font-family:var(--m-mono); font-size:13px; line-height:1.72; color:var(--m-text); resize:vertical;
-}
-.mem-app .md-textarea:focus { border-color:var(--m-accent); background:var(--m-bg) }
-.mem-app .backlinks { margin-top:34px; padding-top:18px; border-top:1px solid var(--m-line-soft); display:flex; flex-direction:column; gap:8px }
-.mem-app .backlinks-title { font-size:12px; font-weight:550; color:var(--m-muted) }
-.mem-app .backlink-item {
-  width:100%; padding:6px 8px; border-radius:7px; justify-content:flex-start; text-align:left; gap:10px; font-size:13px; color:var(--m-text-2);
-}
-.mem-app .backlink-item:hover { background:var(--m-hover); color:var(--m-text) }
-
-.mem-app .m-overlay {
-  position:absolute; inset:0; z-index:30; background:var(--m-backdrop);
-  display:flex; align-items:center; justify-content:center; padding:24px;
-}
-.mem-app .m-dialog {
-  width:100%; max-width:460px; max-height:560px; background:var(--m-bg); border-radius:14px;
-  box-shadow:var(--m-shadow-modal); border:1px solid var(--m-line); display:flex; flex-direction:column; overflow:hidden;
-}
-.mem-app .m-dialog-head { padding:16px 20px 14px; border-bottom:1px solid var(--m-line); display:flex; align-items:center; justify-content:space-between; gap:12px }
-.mem-app .m-dialog-head h3 { margin:0; font-size:15px; font-weight:600 }
-.mem-app .m-dialog-body { padding:8px 20px 18px; overflow-y:auto; display:flex; flex-direction:column }
-.mem-app .m-timeline-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--m-line-soft) }
-.mem-app .m-timeline-row:last-child { border-bottom:0 }
-.mem-app .m-tl-info { display:flex; flex-direction:column; gap:2px; min-width:0 }
-.mem-app .m-tl-title { font-size:13.5px; color:var(--m-text); font-weight:450; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-.mem-app .m-tl-time { font-size:11.5px; color:var(--m-muted) }
-.mem-app .m-tl-now { font-size:12px; color:var(--m-accent); font-weight:500; padding:0 6px; flex:none }
-.mem-app .m-field { display:flex; flex-direction:column; gap:6px; padding-top:10px }
-.mem-app .m-field label { font-size:12.5px; font-weight:500; color:var(--m-text-2) }
-.mem-app .m-field input { height:36px; padding:0 11px; border-radius:8px; border:1px solid var(--m-border); background:var(--m-bg); font-size:13.5px }
-.mem-app .m-field input:focus { border-color:var(--m-accent) }
-.mem-app .m-field-hint { font-size:12px; color:var(--m-muted) }
-.mem-app .m-field-error { font-size:12px; color:var(--m-danger) }
-.mem-app .m-dialog-foot { display:flex; justify-content:flex-end; gap:8px; padding:12px 20px 16px; border-top:1px solid var(--m-line-soft) }
-
 .im-app .dt-correct-modes { display:flex; gap:6px; flex-wrap:wrap }
 .im-app .dt-mode-pill {
   height:26px; padding:0 10px; border-radius:999px; border:1px solid var(--im-border);
@@ -242,6 +172,17 @@
   .mem-app .m-canvas { padding:26px 28px 40px }
 }
 @media (max-width: 720px) {
-  .mem-app .m-sidebar { width:176px }
+  .mem-app .m-sidebar { width:202px }
+  .mem-app .m-nav-count { display:none }
   .mem-app .m-canvas { padding:20px 18px 32px }
+}
+.mem-app .md-prose { overflow-wrap:anywhere }
+.mem-app .m-doc-head { flex-wrap:wrap }
+.mem-app .m-sidebar .m-nav-item { gap:6px; padding-inline:6px; font-size:12.5px }
+@media (max-width:540px) {
+  .mem-app { flex-direction:column }
+  .mem-app .m-sidebar { flex-flow:row nowrap; width:100%; padding:8px; overflow-x:auto; border:0 }
+  .mem-app .m-nav-group { flex-direction:row }
+  .mem-app .m-nav-item { width:auto; flex:none }
+  .mem-app :is(.m-acct-row,.m-sec-head,.m-nav-sep,.m-sidebar-spacer) { display:none }
 }

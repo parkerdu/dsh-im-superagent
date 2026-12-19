@@ -64,7 +64,7 @@ export function imRoutes(host: HttpHost) {
         topicDetail: z.string().trim().max(4000).optional(),
       }).strict().parse(await body())
       return service().revise(params.id!, data.profile, data.revision, data.correctionFeedback, {
-        action: data.action ?? 'once',
+        action: data.action ?? 'memory',
         topic: data.topic,
         topicDetail: data.topicDetail,
         baseRevision: data.baseRevision,
