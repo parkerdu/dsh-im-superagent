@@ -32,7 +32,7 @@ export const KV = {
     builtIn: family<string, [base: string]>('prompt-built-in:') },
   /** Runtime: durable Session and Schedule bindings, including the last completed maintenance receipt. */
   runtime: { masterId: record<string>('master-id'),
-    memorySchedule: record<{ id: ScheduleId; sessionId: string; completed?: string }>('memory-schedule-binding') },
+    memorySchedule: record<{ id: ScheduleId; sessionId: string; completed?: string; dailyDefaultChecked?: boolean }>('memory-schedule-binding') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

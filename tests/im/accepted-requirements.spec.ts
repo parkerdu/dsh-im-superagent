@@ -232,8 +232,10 @@ describe('Item #26 + #30: Orca single-track account memory and zero jargon UI', 
     const first = await scheduledHost(root)
     cleanup.push(first.close)
     const [task] = await first.schedule.catalog()
-    expect(task).toMatchObject({ title: '记忆定期整理', kind: 'every', everySeconds: 21600, status: 'active',
+    expect(task).toMatchObject({ title: '记忆定期整理', kind: 'daily', time: '03:00:00.000', status: 'active',
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       target: { kind: 'new_once', create: { cwd: join(root, 'memory-schedule'), agentPreset: 'dsh-superagent-memory' } } })
+    expect(new Date(task!.scheduledAt).getHours()).toBe(3)
     const id = task!.id
     await first.schedule.edit({ id, action: 'update', patch: { active: false, title: '自定义整理时间' } })
     await first.close()
