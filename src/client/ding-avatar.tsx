@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { panelRequest } from './panel-request.ts'
 import { Icon } from './controls.tsx'
 
 const proxy = /^\/orchestrator\/api\/dingtalk\/(?:avatar|media)\/[A-Za-z0-9_-]{32}$/
@@ -13,7 +14,7 @@ export function loadProtectedImage(path: string, signal: AbortSignal): Promise<B
       if (signal.aborted) { reject(signal.reason); return }
       active++
       try {
-        const response = await fetch(path, { signal, mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+        const response = await panelRequest(path, 'GET', { signal,
           referrerPolicy: 'no-referrer', headers: { 'X-Orchestrator-Request': '1' } })
         if (!response.ok || !bitmap.has(response.headers.get('content-type') ?? '')) throw new Error('Image unavailable')
         resolve(await response.blob())

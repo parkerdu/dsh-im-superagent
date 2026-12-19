@@ -89,10 +89,43 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(value))
 }
-export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, protocol = 'http:'): boolean {
-  const host = req.headers.host
-  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false
-  return req.headers['x-orchestrator-request'] === '1' && (req.headers.origin === undefined || req.headers.origin === `${protocol}//${host}`)
+const loopbackPeers = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const magicDns = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/
+type OriginRequest = Pick<IncomingMessage, 'headers' | 'method'> & {
+  socket?: { remoteAddress?: string }
+  headersDistinct?: IncomingMessage['headersDistinct']
+}
+
+function requestSource(req: OriginRequest, port: number, protocol: string) {
+  const { host, origin, 'x-forwarded-host': forwarded, 'x-forwarded-proto': proto } = req.headers
+  if (req.headers['x-orchestrator-request'] !== '1' || req.headers['tailscale-funnel-request'] !== undefined) return
+  if (typeof host !== 'string' || !host || host.includes(',') || (req.headersDistinct?.host?.length ?? 1) !== 1) return
+  const peer = req.socket?.remoteAddress
+  if (peer !== undefined && !loopbackPeers.has(peer)) return
+  const local = host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`
+  // Forwarded requests must never fall back to the local, Origin-optional path.
+  const proxy = forwarded !== undefined || proto !== undefined
+  if (!proxy && local) {
+    if (origin !== undefined && origin !== `${protocol}//${host}`) return
+    return { origin, serve: false }
+  }
+
+  if (!peer || !origin || (proxy && proto !== 'https')) return
+  const site = req.headers['sec-fetch-site']
+  if ((req.method !== 'GET' || site !== undefined) && site !== 'same-origin') return
+  const authority = forwarded ?? host
+  if (typeof authority !== 'string' || !/^[a-zA-Z0-9.:-]+$/.test(authority)) return
+  if (!local && host.toLowerCase() !== authority.toLowerCase()) return
+  try {
+    const url = new URL(origin)
+    // Compare the serialized origin too: URL parsing alone normalizes paths, escapes and credentials.
+    if (url.protocol !== 'https:' || url.username || url.password || url.origin !== origin.toLowerCase()) return
+    if (url.hostname.length > 253 || !magicDns.test(url.hostname) || url.host !== authority.toLowerCase()) return
+    return { origin: url.origin, serve: true }
+  } catch { return }
+}
+export function sameOrigin(req: OriginRequest, port: number, protocol = 'http:'): boolean {
+  return requestSource(req, port, protocol) !== undefined
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
@@ -334,7 +367,7 @@ function match(table: Routes | ReturnType<typeof imRoutes>, method: string, segm
   return undefined
 }
 export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
-  if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
+  if (ctx.webServer.host !== '127.0.0.1' && ctx.webServer.host !== '::1') throw new Error('Orchestrator management requires a loopback Web server')
   const table = routes(runtime), im = imRoutes(runtime)
   const disposers = [
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator',
@@ -346,10 +379,16 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
       const protocol = ctx.webServer.protocol ?? 'http:'
       const port = ctx.webServer.port
-      if (port === undefined || !sameOrigin(req, port, protocol)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const source = port === undefined ? undefined : requestSource(req, port, protocol)
+      if (!source) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const { origin, serve } = source
+      // Browsers omit Origin on same-origin GET. The authenticated read prefix can only dispatch GET handlers.
+      const read = serve && req.method === 'POST' && url.pathname.startsWith('/orchestrator/api/read/')
+      const method = read ? 'GET' : req.method ?? 'GET'
+      if (read) url.pathname = url.pathname.replace('/orchestrator/api/read/', '/orchestrator/api/')
       try {
         await runtime.ready
-        if (req.method === 'GET' && (url.pathname.startsWith(avatarPrefix) || url.pathname.startsWith(mediaPrefix))) {
+        if (method === 'GET' && (url.pathname.startsWith(avatarPrefix) || url.pathname.startsWith(mediaPrefix))) {
           const isMedia = url.pathname.startsWith(mediaPrefix)
           const key = url.pathname.slice((isMedia ? mediaPrefix : avatarPrefix).length)
           const cancel = new AbortController()
@@ -366,15 +405,13 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
           return
         }
         const parts = url.pathname.slice('/orchestrator/api/'.length).split('/')
-        const method = req.method ?? 'GET'
         const canonical = parts[0] === 'im' && parts[1] === 'dingtalk'
         const route = match(im, method, parts) ?? match(table, method, canonical ? parts.slice(1) : parts)
         if (route && 'channel' in route.params && !canonical) throw new RouteError(404, 'Unknown channel')
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
         const panel = (): PanelProof => {
-          const { origin, host } = req.headers
-          if (origin !== `${protocol}//${host}` || req.headers['sec-fetch-site'] !== 'same-origin') throw panelDenied()
+          if (!origin || req.headers['sec-fetch-site'] !== 'same-origin') throw panelDenied()
           return { origin }
         }
         json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), panel }))
