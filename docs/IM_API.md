@@ -1,8 +1,12 @@
 # M1-A 工作台与记忆中心接口
 
-请求以 `/orchestrator/api/` 为前缀，使用 JSON 和 `X-Orchestrator-Request: 1`。只接受回环同源面板请求。下表中 `C` 代表 `im/dingtalk`，其他渠道未注册。路径参数需单独编码，查询用 URLSearchParams。新增响应类型见 `src/app/im-http.ts` 的 `ImResponses`。
+请求以 `/orchestrator/api/` 为前缀，使用 JSON 和 `X-Orchestrator-Request: 1`。只接受本地回环同源请求或经[本机 Tailscale Serve](LOCAL_HOST.md#tailscale-serve) 转发的 HTTPS 同源请求。下表中 `C` 代表 `im/dingtalk`，其他渠道未注册。路径参数需单独编码，查询用 URLSearchParams。新增响应类型见 `src/app/im-http.ts` 的 `ImResponses`。
 
 现有 `dingtalk/*` 继续服务旧面板。新面板可在 `C/*` 使用同一套会话、消息、草稿、审批和发送路由。审批和外发依赖回环宿主会话鉴权与浏览器同源 Origin、`Sec-Fetch-Site: same-origin` 校验，无需手工密钥解锁。审批返回的一次性 grant 在 30 秒后失效。403 需查同源校验或 grant 绑定，409 需重新读取状态和复核。禁止自动重试未知投递。
+
+经 Serve 访问时，回环对端、HTTPS Origin、MagicDNS 域名与端口必须匹配。存在转发头时要求 `X-Forwarded-Proto: https`，优先核对单值 `X-Forwarded-Host`，禁止跨站请求。所有写入都要求 `Sec-Fetch-Site: same-origin`。授权绑定完整 Origin，换节点或端口必须重新审批。
+
+浏览器的同源 GET 通常省略 Origin。Serve 页面用无正文的 `POST /orchestrator/api/read/<原 GET 路径>` 读取数据、头像和媒体，保留查询串，走宿主鉴权且仅匹配 GET 处理器。直接 GET 仍须携带 Origin。本地页面沿用原 GET。
 
 ## 工作台
 

@@ -121,6 +121,24 @@ PY
 )
 ```
 
+## Tailscale Serve
+
+仅在部署本版本的主工作树按需启用。Mac 和手机加入同一 tailnet，启用 MagicDNS 和 HTTPS，限制只有获准设备能访问 Mac 的 443 端口。Serve 代理整个 DSH 宿主，禁止使用 Funnel 或开放公网端口。
+
+1. 在专用 profile 的 `cordis.patch.yml` 里，仅把本机完整域名加入 `connection.config.trustedHosts`，保留已有配置和 0600 权限。执行 `scripts/dsh-im-superagent restart`，保持回环监听。
+2. 在 Mac 运行 `tailscale serve 58199`，保持终端运行，确认显示的 HTTPS 域名与上一步完全相同。
+3. 手机连接 Tailscale，在该 HTTPS 域名下完成 DSH 登录，进入 **Superagent → 钉钉消息**。本机浏览器的 Cookie 不会跨域共享。不要公开或记录登录链接、令牌或 Cookie。
+
+DSH 会先检查 Host 和 Origin，再进入插件。若原配置没有 connection 行，可加以下内容，示例域名须替换为本机域名。不要使用通配符或更改 webserver 的绑定。
+
+```yaml
+- id: connection
+  config:
+    trustedHosts: [mac.tail1234.ts.net]
+```
+
+结束验收时在 Serve 终端按 Ctrl+C，移除本次新增的受信域名并重启专用宿主。远程设备的登录状态由 DSH 管理。
+
 ## 启停和只读核验
 
 ```sh

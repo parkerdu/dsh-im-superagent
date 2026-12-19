@@ -350,7 +350,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/tool.ts` | The `Tool` type, `readTool`, the `orchestrator_read` of both roles, and `AcknowledgementSchema` |
 | `src/app/tools/main.ts` | The main Session's tools |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
-| `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
+| `src/app/http.ts` | Loopback and Tailscale Serve origin checks, authenticated read-only POST dispatch, request limits and HTTP failures |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
 | `src/app/views/records.ts` | The rows the views share: Triggers, Tickets, Threads, Decisions and Channel links, and `ownersOf`, the owners of follow-ups as one request reads them |
@@ -421,7 +421,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/memory/center.tsx`, `views.tsx`, `memory.css` | Mac-native account memory workspace (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, history) |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
-| `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
+| `src/client/api.ts`, `src/client/panel-request.ts` | Same-origin transport for panel calls and images, calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
@@ -502,6 +502,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, legacy preset recovery, native skills, inherited tool filtering, public HTTPS boundaries, `routableProviders` routing and minimal drafting card UI |
+| `tests/im/http-tailscale.spec.ts` | Serve origin and socket checks, grant isolation and expiry, browser reads, corrections, release settings and images |
 | `tests/im/accepted-requirements.spec.ts` | Zero-token deterministic regression suite locking all Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30) |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
