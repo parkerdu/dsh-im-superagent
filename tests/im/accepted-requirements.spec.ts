@@ -1,6 +1,6 @@
 /**
  * Zero-Token Deterministic Regression Suite for Owner-Accepted Requirements.
- * Locks Items #24, #25, #26, #28, #29, and #30 in millisecond-level tests without spending LLM tokens.
+ * Locks Items #24, #25, #26, #28, #29, #30, and #34 in millisecond-level tests without spending LLM tokens.
  */
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -30,10 +30,11 @@ import { PanelProvider } from '../../src/client/provider.tsx'
 import type { T } from '../../src/client/text.ts'
 import { DingTalk } from '../../src/dingtalk/service.ts'
 import { draftSessionId, formatDraftSessionTitle } from '../../src/executor/turn.ts'
+import { MediaProxy, mediaPrefix } from '../../src/im-core/media-proxy.ts'
 import { openArchive } from '../../src/im-core/archive-store.ts'
 import { SettingsSchema } from '../../src/policy.ts'
 import { deferred, waitUntil } from '../fixtures/async.ts'
-import { account, dm, fixture, historical, MockDws } from '../fixtures/dingtalk.ts'
+import { account, dm, event, fixture, historical, MockDws } from '../fixtures/dingtalk.ts'
 import { scheduledHost } from '../fixtures/memory-schedule.ts'
 import { startRuntime } from '../fixtures/host.ts'
 
@@ -326,8 +327,8 @@ describe('Item #26 + #30: Orca single-track account memory and zero jargon UI', 
   })
 })
 
-describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉工作台 trace, and zero direct IM', () => {
-  it('dispatches via native DshExecutor -> dsh-superagent-worker under 钉钉工作台, binds workerSessionId early, and blocks direct IM', async () => {
+describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉工作台 trace, and no direct IM writes', () => {
+  it('dispatches via native DshExecutor -> dsh-superagent-worker under 钉钉工作台, binds workerSessionId early, and blocks direct IM writes', async () => {
     // Static architecture guard: zero forecastUrl hardcode & zero dsh-superagent-drafter preset
     const patchYaml = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
     expect(patchYaml).toContain('id: dsh-superagent-worker')
@@ -437,4 +438,44 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
     const liveScript = readFileSync(join(ROOT, 'scripts/verify-core-live.mjs'), 'utf8')
     expect(liveScript).toContain("process.argv.includes('--full')")
   })
+})
+
+it('Item #34 passes cached inbound pixels through the native Worker inbox without IM tool calls or CLI text', async () => {
+  const host = await startRuntime()
+  cleanup.push(host.stop)
+  const archive = openArchive(host.directory)
+  cleanup.push(() => archive.close())
+  const body = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZ0AAAAASUVORK5CYII=', 'base64')
+  const download = vi.fn(async () => ({ type: 'image/png' as const, body }))
+  const dws = Object.assign(new MockDws(), { media: new MediaProxy(host.runtime.lifetime, download) })
+  const service = new DingTalk(archive.db, archive.atomic, dws, async () => ({ entries: [] }), join(host.directory, 'memory'),
+    Date.now, 20, () => {}, account.profile, true, undefined, 50, true, undefined, host.runtime.executor)
+  cleanup.push(() => service.stop())
+  const ref = { attachmentId: sha(body), bytes: body.length, mediaType: 'image/png', width: 1, height: 1 }
+  const saveImages = vi.fn(async () => [ref])
+  const ensure = host.runtime.sessions.ensure.bind(host.runtime.sessions)
+  vi.spyOn(host.runtime.sessions, 'ensure').mockImplementation(async (...args) => {
+    const agent = await ensure(...args)
+    agent.ctx.reflect.provide('attachments', { saveImages })
+    return agent
+  })
+  service.start()
+  await waitUntil(() => service.status().connectionState === 'connected')
+  const conversation = 'cid/Demo+Img='
+  const raw = event('test-image', { text: '看看 [图片消息](mediaId=$demoPic01) 注意：如需下载使用 dws chat message download-media 命令下载' })
+  dws.listeners.get('all-direct')!.receive({ ...raw, conversation_id: conversation })
+  await service.idle()
+  const page = service.messages(conversation, account.profile)
+  const draft = page.drafts[0]!
+  expect(draft.state).toBe('pending_review')
+  expect(saveImages).toHaveBeenCalledWith([{ data: body, mediaType: 'image/png' }])
+  const agent = host.agents.get(draft.workerSessionId!)!
+  const content = agent.followup.mock.calls[0]![0].content
+  expect(content).toEqual([{ type: 'text', text: expect.stringContaining('看看 [图片]') }, { type: 'image', attachment: ref }])
+  expect(JSON.stringify(content)).not.toMatch(/download-media|mediaId|demoPic01|base64/)
+  const key = page.messages[0]!.media!.$demoPic01!.slice(mediaPrefix.length)
+  expect((await service.media(key, host.runtime.lifetime))?.body).toEqual(body)
+  expect(download).toHaveBeenCalledTimes(1)
+  expect(dws.send).not.toHaveBeenCalled()
+  expect(await host.runTool(agent.id, 'im_memory', { action: 'update_soul', rule: 'bad', rationale: 'bad' })).toEqual({ error: 'owner_only' })
 })

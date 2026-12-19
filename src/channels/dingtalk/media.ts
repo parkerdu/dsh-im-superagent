@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { detectBitmap, maxMediaBytes, type MediaImage, type MediaTarget } from '../../im-core/media-proxy.ts'
+import { detectBitmap, maxMediaBytes, validMediaTarget, type MediaImage, type MediaTarget } from '../../im-core/media-proxy.ts'
 
 /** Safely downloads one DingTalk chat media resource via DWS into an isolated 0700 temp directory. */
 export async function downloadDwsMedia(cli: string, target: MediaTarget, signal: AbortSignal): Promise<MediaImage | undefined> {
-  if (signal.aborted) return
+  if (signal.aborted || !validMediaTarget(target)) return
   const dir = mkdtempSync(join(tmpdir(), 'dsh-im-media-'))
   try {
     chmodSync(dir, 0o700)
@@ -29,17 +29,20 @@ export async function downloadDwsMedia(cli: string, target: MediaTarget, signal:
       signal.addEventListener('abort', stop, { once: true })
     })
     if (exit !== 0 || signal.aborted) return
-    const candidates = ['media.bin', ...readdirSync(dir).filter(name => name !== 'media.bin')]
-    for (const name of candidates) {
-      if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') continue
-      const full = join(dir, name)
-      let info
-      try { info = lstatSync(full) } catch { continue }
-      if (!info.isFile() || info.isSymbolicLink() || info.size < 12 || info.size > maxMediaBytes) continue
-      const body = readFileSync(full)
+    // Never follow CLI-provided paths, symlinks or sibling files. Check the
+    // opened descriptor, cap the read, and discard the temporary URL on stdout.
+    const fd = openSync(join(dir, 'media.bin'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const info = fstatSync(fd)
+      if (!info.isFile() || info.nlink !== 1 || info.size < 12 || info.size > maxMediaBytes) return
+      fchmodSync(fd, 0o600)
+      const body = Buffer.alloc(info.size)
+      if (readSync(fd, body) !== info.size || fstatSync(fd).size !== info.size) return
       const type = detectBitmap(body)
       if (type) return { type, body }
-    }
+    } finally { closeSync(fd) }
+  } catch {
+    return
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -1,3 +1,4 @@
+import { messageContent } from './message-content.ts'
 import type { Account } from '../../im-core/types.ts'
 import type { ChannelAdapter, IdentityResolver, Incoming, Target, InboundStream } from '../../im-core/adapter.ts'
 import { allowedAvatarHosts, resolveAvatarUrl, type AvatarProxy } from './avatar.ts'
@@ -42,8 +43,8 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
   const openSender = senderOpenDingTalkId(row)
   const senderId = str(openSender, row.senderOpenId, row.senderId, row.senderUserId, sender.userId)
   const senderUserId = str(row.senderUserId, row.sender_user_id, sender.userId)
-  const id = str(row.message_id, row.openMessageId, row.openMsgId, row.messageId)
-  const conversationId = str(row.conversation_id, row.openConversationId, row.openconversation_id, row.conversationId, realtime ? undefined : scope.id)
+  const id = str(row.openMessageId, row.message_id, row.openMsgId, row.messageId)
+  const conversationId = str(row.openConversationId, row.conversation_id, row.openconversation_id, row.conversationId, realtime ? undefined : scope.id)
   if (!id || !conversationId || (!senderId && mode !== 'display') || (!realtime && conversationId !== scope.id)) return
   const clientMsgId = str(row.clientMsgId, row.client_msg_id, row.idempotencyKey, row.uuid)
   const matchedReceipt = !realtime && scope.receipts?.includes(id)
@@ -70,8 +71,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
     : str(row.conversationTitle, row.conversation_title, row.conversationName, row.chatName, realtime ? undefined : scope.title, conversationId)
   const quoted = record(row.quoted_message ?? row.quotedMessage)
   const replyTo = str(quoted.message_id, quoted.messageId, quoted.openMessageId, row.referenceOpenMessageId, row.replyTo)
-  const quotedBody = record(quoted.content)
-  const quotedText = str(quotedBody.text, quotedBody.content, quoted.text, typeof quoted.content === 'string' ? quoted.content : undefined)
+  const quotedText = messageContent(quoted)
   const quotedSender = str(quoted.sender, quoted.senderNick, quoted.senderName, record(quoted.sender).name)
   const replyQuote = replyTo && quotedText ? { sender: quotedSender, text: quotedText.slice(0, 400) } : undefined
   const threadId = str(row.threadId, row.thread_id, row.openConvThreadId)
@@ -84,7 +84,7 @@ export function incoming(value: unknown, account: Account, scope: StreamKind | (
       ...(openSender ? { senderOpenDingTalkId: openSender } : {}), ...(senderAvatarUrl ? { senderAvatarUrl } : {}),
       ...(readState === 'sending' || readState === 'sent' || readState === 'read' || readState === 'failed' ? { readState } : {}),
       ...(row.messageAiSendFlag === true ? { aiSent: true } : {}),
-      text: str(body.text, body.content, row.text, typeof row.content === 'string' ? row.content : undefined), ...(replyTo ? { replyTo } : {}),
+      text: messageContent(row), ...(replyTo ? { replyTo } : {}),
       ...(replyQuote ? { replyQuote } : {}),
       ...(threadId ? { threadId } : {}), ...(clientMsgId ? { clientMsgId } : {}) },
     raw: value, ...(accountType ? { accountType } : {}), ...(outbound ? { outbound: true } : {}),

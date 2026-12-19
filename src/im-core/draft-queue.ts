@@ -1,3 +1,4 @@
+import { draftMedia } from './draft-images.ts'
 import { ArchiveStore, conflict, missing, type DraftRow } from './archive-store.ts'
 import type { ReviewService } from './review-service.ts'
 import type { Draft } from './types.ts'
@@ -155,7 +156,8 @@ export class DraftQueue {
         const scope = { account: row.profile, conversation: draft.conversation, participants: participant }
         const conversation = this.store.conversation(row.profile, draft.conversation)
         const result = await this.brain.submitInbound({
-          id: draft.id, scope, conversationTitle: conversation.title, source, context, kind: conversation.kind,
+          id: draft.id, scope, conversationTitle: conversation.title, kind: conversation.kind,
+          ...draftMedia(this.store.adapter?.media, row.profile, draft.conversation, source, context),
           revision: draft.revision, at: draft.at, workerSessionId: draft.workerSessionId, onSessionBound,
           ...(correction ? { correctionFeedback: correction, originalDraft: draft.originalText } : {}),
         }, this.store.lifetime.signal)

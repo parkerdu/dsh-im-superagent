@@ -20,9 +20,13 @@ Runtime 独立打开编排库和 IM 归档库。展示历史只进 `dt_display_m
 
 `Sessions.decorate` 通过 `systemPrompt.section` 和 `promptFor` 绑定版本化团队配置。`composeDraftPrompt` 采用沟通、范围、交付偏好，加入经路径脱敏与 XML 转义的 SOUL、MEMORY 全文及 `<memory-topics>` 标题目录。主会话、工单和拟稿 Worker 使用本地注册的 `im_memory` 工具按需查阅主题与归档，也可记录明确约定。记忆内容不授予权限。消息和反馈由原生 inbox 提供。团队技能通过 `bindSkills` 注册，启用的本地 SKILL.md 由同一作用域的 `skills.registerProvider` 按需读取，统一使用 DSH 的 `skill` 工具。
 
-**Worker 不直连 IM。** 拟稿和普通工单共用 `worker-tools.ts` 的原生工作工具清单，保留 Shell、文件、搜索、后台任务、技能、待办与委派。根据父作用域和模型路由就绪后的 Agent 视图筛选可用工具。工作区登记保持不变，DSH 的 workingDirectory 服务将每个拟稿会话的 `workspace-write` 写入范围设在专属子目录。等待本轮后台任务和子代理结束后回收结果。
+**入站图片。** 渠道把实时和历史载荷归一为图文标记，清除 CLI 下载提示。旧归档在读取时同样清理。浏览历史只进入展示缓存。气泡、入站拟稿和历史查询共用按账号、会话、消息和媒体 ID 隔离的 MediaProxy。DWS 在 0700 临时目录下载，仅读取指定的 0600 普通文件，退出后清理。会话 ID 中的斜杠作为参数传入，不参与路径拼接。
 
-拟稿不注册渠道或 `orchestrator_*` 工具。拟稿及其子代理的执行守卫拒绝直接调用 IM、访问本机接口、操作宿主记忆及凭据、升级沙箱权限和回合外执行。原生 web_fetch 限公开 HTTPS 地址，公开查询不得包含私聊正文、联系人身份或私有记忆。参数检查用于拦截直接调用，无法替代系统级网络隔离。
+IM 在派单前优先读取当前图片，再选明确引用的消息或五分钟内最近两条同一发送者的来信。每张最多 2 MiB，每轮最多三张，含后续查询的历史图片。图片字节仅随本轮请求进入执行器。DSH 原生 `attachments.saveImages` 校验解码并持久化，`AgentDelivery` 把附件引用和文本一起交给 `agent.followup`，`imageMessageIds` 记录图片对应的消息顺序。关键图片读取失败时提示主人重试或人工回复，禁止自动放行。
+
+**拟稿 Worker 只读查询 IM。** 拟稿和工单共用原生工作工具清单。拟稿使用独立目录和 `workspace-write`，会话绑定后通过 `dws_read` 主动查阅相关上下文。仅支持 `dws chat +chat-list`、`dws chat search` 和 `dws chat message` 下的 `list`、`search`、`list-by-ids`、`download-media`。宿主绑定当前账号，由适配器根据结构化参数构建固定命令。历史图片先按消息查证媒体标识，再以 DSH 附件返回。查询不触发入站、记忆或拟稿。调用者不能传入原始参数、切换账号、覆盖端点或指定输出路径。
+
+拟稿及子代理的执行守卫限制 Shell 为简单字面量命令，拒绝任意脚本、编码拼接、绕过只读入口、修改 SOUL.md、提权和回合外操作。不注册 IM 写工具或 `orchestrator_*` 工具。回复必须交回 IM 审核及最终复核，禁止直接发送、撤回、修改消息或群配置。公开 HTTPS 查询不得包含私聊或记忆。工具参数检查不能替代系统级网络隔离。回合结束等待后台任务及子代理收束。
 
 ## M1 分层
 

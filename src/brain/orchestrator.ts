@@ -59,6 +59,7 @@ export function classifyDraftFailure(error: unknown): { userMessage: string; ret
     retryable,
     diagnostic: safeDiagnostic(category, error),
   })
+  if (code === 'IMAGE_UNAVAILABLE') return fail('image', '图片无法解码或当前模型不支持看图，请检查图片后重试或人工回复')
   if (code === 'NO_ROUTABLE_MODEL' || name === 'ModelRouteError') {
     return fail('no_routable_model', '尚未登录可用模型账号或配置 API Key，请先在左下角登录 DeepSeek 账号')
   }
@@ -138,6 +139,11 @@ export function createBrain(
       const { source, context, correctionFeedback, originalDraft } = event
       const input = { source, context, correctionFeedback, originalDraft }
 
+      const images = await event.loadImages?.(signal)
+      signal.throwIfAborted()
+      if (event.loadImages && (!images || images.length && !runner)) {
+        return { kind: 'failed', retryable: true, userMessage: '图片读取失败或超限（每张 2 MiB，每轮 3 张），请重试或人工回复' }
+      }
       if (runner) {
         const run = await runner.runDraft({
           draftId: event.id,
@@ -148,6 +154,8 @@ export function createBrain(
           conversationKind: event.kind ?? 'dm',
           at: event.at ?? Date.now(),
           promptInput: input,
+          scope: { account: event.scope.account, conversation: event.scope.conversation },
+          ...(images?.length ? { images } : {}),
           memory: injection.xml,
           skills: memory.skills.enabled(),
           onSessionBound: sessionId => {

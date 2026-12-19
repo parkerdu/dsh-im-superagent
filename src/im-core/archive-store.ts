@@ -4,7 +4,7 @@ import type { AvatarDirectory, ChannelAdapter, HistoryTarget, IdentityResolver }
 import { avatarSyncedAt, hydrateAccountAvatar, initAvatarTables, resolveGroupAvatars, resolvePersonAvatar, saveAvatarDirectory } from './avatar-store.ts'
 import { priority, type MemoryInput } from '../brain/memory-port.ts'
 import { ImError } from './errors.ts'
-import { extractMediaRefs } from './media-proxy.ts'
+import { cleanMediaText, extractMediaRefs, imageMarkers } from './media-proxy.ts'
 import { normalizeOutbound } from './text.ts'
 import { createHash } from 'node:crypto'
 import { chmodSync } from 'node:fs'
@@ -151,7 +151,9 @@ export class ArchiveStore {
   }
   message(profile: string, id: string): ChatMessage | undefined {
     const row = this.one<{ value: string }>('SELECT value FROM dt_message WHERE profile = ? AND id = ?', profile, id)
-    return row && JSON.parse(row.value) as ChatMessage
+    if (!row) return
+    const message = JSON.parse(row.value) as ChatMessage
+    return { ...message, text: cleanMediaText(message.text) }
   }
   persistMessage(profile: string, message: ChatMessage, raw?: unknown) {
     return this.run(`INSERT INTO dt_message(profile,id,conversation,at,own,mentioned,senderId,text,clientId,value,raw)
@@ -164,7 +166,7 @@ export class ArchiveStore {
     let left = 12_000
     return rows.map(row => {
       const { id, at, sender, senderId, text, own } = JSON.parse(row.value) as ChatMessage
-      const cut = text.slice(0, Math.min(left, 2500))
+      const cut = cleanMediaText(text).slice(0, Math.min(left, 2500))
       left -= cut.length
       return { id, at, sender, senderId, text: cut, own }
     }).reverse()
@@ -181,7 +183,7 @@ export class ArchiveStore {
     const before = nearby(true), after = nearby(false)
     const bounded = (message: ChatMessage, max: number) => {
       const { id, at, sender, senderId, text, own, replyTo } = message
-      return { id, at, sender, senderId, text: text.slice(0, max), own, replyTo }
+      return { id, at, sender, senderId, text: imageMarkers(text).slice(0, max), own, replyTo }
     }
     const quoted = source.replyTo ? this.message(profile, source.replyTo) : undefined
     return { source: { ...bounded(source, 4000), ...(quoted?.conversation === source.conversation ? { quote: bounded(quoted, 800) } : {}) },
@@ -257,7 +259,7 @@ export class ArchiveStore {
       const keptMembers = memberAvatars?.filter(path => this.adapter?.avatars?.has(profile, path))
       const resolvedMembers = keptMembers?.length ? keptMembers
         : row.kind === 'group' ? resolveGroupAvatars(this.db, this.adapter, profile, row.id) : undefined
-      return { ...row, previewAt, preview, pinned: !!pin, hasMentionMe: !!mention, org, groupTag,
+      return { ...row, previewAt, preview: imageMarkers(preview), pinned: !!pin, hasMentionMe: !!mention, org, groupTag,
         avatarUrl: resolvedAvatar, memberAvatars: resolvedMembers,
         ...(mutedFlag === null ? {} : { muted: !!mutedFlag }), ...(memberCount === null ? {} : { members: memberCount }) }
     }) }
@@ -303,6 +305,7 @@ export class ArchiveStore {
       const path = own && account?.avatarUrl || metadata?.senderAvatarUrl || message.senderAvatarUrl
       const senderAvatarUrl = this.adapter?.avatars?.has(profile, path) ? path : own ? account?.avatarUrl
         : resolvePersonAvatar(this.db, this.adapter, profile, { open: open || undefined, user: message.senderId, nick: message.sender })
+      message.text = cleanMediaText(message.text)
       const refs = extractMediaRefs(message.text)
       const media: Record<string, string> = {}
       for (const resourceId of refs.mediaIds) {
@@ -321,7 +324,7 @@ export class ArchiveStore {
       return { ...message, own, sender: own ? account!.name : message.sender, ...this.identity.provenance(open || undefined),
         senderAvatarUrl,
         readState: metadata?.readState ?? message.readState, aiSent: metadata?.aiSent ?? message.aiSent,
-        ...(replyQuote ? { replyQuote } : {}), ...(Object.keys(media).length ? { media } : {}),
+        ...(replyQuote ? { replyQuote: { ...replyQuote, text: imageMarkers(replyQuote.text) } } : {}), ...(Object.keys(media).length ? { media } : {}),
         ...(seq < 0 ? { displayOnly: true as const } : {}) }
     })
     return { profile, conversation: id, messages, drafts,

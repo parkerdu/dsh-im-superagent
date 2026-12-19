@@ -142,6 +142,13 @@ export class Runtime extends Service implements SourceHost {
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize, sourceLink: link }
       const sessions = this.sessions = new Sessions({ context: ctx, machine, store, prompts, effects,
+        readHistory: dws && (async (scope, input, signal) => {
+          const active = () => this.dingtalk.status().loggedIn && this.dingtalk.status().account?.profile === scope.account
+          if (!active()) throw new Error('Account unavailable')
+          const result = await dws.readHistory(scope, input, signal)
+          if (!active()) throw new Error('Account changed')
+          return result
+        }),
         memory: this.dingtalk.memories, health: board.claim('models'), masterId,
         lifetime: this.lifetime,
         closing: () => this.closing(), environment,

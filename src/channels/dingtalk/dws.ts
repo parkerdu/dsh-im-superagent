@@ -1,3 +1,4 @@
+import { readHistory, type HistoryInput } from './history.ts'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -101,6 +102,10 @@ export class Dws implements Connection {
     if (result.error || result.aborted || result.truncated || result.code !== 0 || !result.value || envelope.error || envelope.ok === false ||
       envelope.success === false || envelope.status === 'error') throw new Error('dws read failed')
     return unwrap(result.value)
+  }
+
+  readHistory(scope: { account: string; conversation: string }, input: HistoryInput, signal: AbortSignal) {
+    return readHistory(this.query.bind(this), this.media, scope, input, AbortSignal.any([this.signal, signal, AbortSignal.timeout(20_000)]))
   }
 
   async account() {

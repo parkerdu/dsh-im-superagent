@@ -363,7 +363,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
 | `src/executor/dsh.ts` | Shared launch queue, worker slots, assignment delivery, cancellation and retry |
 | `src/executor/assignments.ts` | Ticket launch and preparation, `WorkerSlots`, `ticketExecution`, `inputMessage` and `mandateInstructions` |
-| `src/app/worker-tools.ts` | Shared native worker tool selection, public HTTPS filtering and direct IM and host-data protection |
+| `src/app/tools/dws-read.ts` | Active draft history queries, image budget and native attachment results |
+| `src/app/worker-tools.ts` | Native worker tools, literal shell commands, public HTTPS, guarded read-only history and host-data protection |
 | `src/executor/turn.ts` | Native worker output, per-session writable root, early Session binding and reuse after legacy preset recovery |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`, including the rc.4 tree API): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
@@ -378,10 +379,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Agent-maintained `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
 | `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Account-memory corrections with explicit legacy actions, redacted prompt composition, background organizer and lossless migration |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
-| `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
+| `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts`, `draft-images.ts` | Inbound image selection, bounded prefetch, catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
 | `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
 | `src/im-core/approval.ts`, `outbound-gate.ts`, `review-policy.ts`, `auto-release.ts`, `text.ts` | Panel sessions, scoped rule evaluation, review deadlines, profile-scoped persistent release policy, process-local approval and normalization |
-| `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts`, `avatar-media.ts`, `avatar-sync.ts`, `media.ts` | Protocol transport, DWS system DM history refusals and CLI exit codes, mapping, verified identities, MessagePack avatar mediaId decoding, group avatar discovery, avatar hosts and isolated media download |
+| `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts`, `avatar-media.ts`, `avatar-sync.ts`, `media.ts`, `message-content.ts`, `history.ts` | Image normalization, structured read-only DWS queries, protocol transport, DWS system DM history refusals and CLI exit codes, mapping, verified identities, MessagePack avatar mediaId decoding, group avatar discovery, avatar hosts and isolated media download |
 | `src/client/draft-labels.ts` | Bilingual draft status labels |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
 | `src/dingtalk/avatar.ts` | Account-scoped avatar references, pinned public CDN requests and a bounded bitmap cache |
@@ -496,6 +497,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
 | `tests/im/workbench.spec.tsx` | IM switching, resizer events, reply jumps, bidirectional release controls, single-input correction, review rejection, local skills and memory history |
+| `tests/im/inbound-images.spec.ts` | Stream and history media, CLI hint cleanup, scoped prefetch, corruption and path rejection, read-only DWS guard |
 | `tests/im/media-render.spec.tsx` | Scoped media proxy security, bitmap checks, preview formatting, rich cards, lightbox and service avatars |
 | `tests/im/avatar-media.spec.ts` | Synthetic MessagePack avatar mediaId decoding, 2MB/octet-stream/disk-cache AvatarProxy checks and end-to-end group/DM/account avatar propagation |
 | `tests/im/worktree.spec.ts` | Real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |
@@ -506,7 +508,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, legacy preset recovery, native skills, inherited tool filtering, public HTTPS boundaries, `routableProviders` routing and minimal drafting card UI |
 | `tests/im/http-tailscale.spec.ts` | Serve origin and socket checks, grant isolation and expiry, browser reads, corrections, release settings and images |
-| `tests/im/accepted-requirements.spec.ts` | Native 03:00 local Schedule registration, pause, manual delivery, archive and zero-token regression for Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30) |
+| `tests/im/accepted-requirements.spec.ts` | Native 03:00 local Schedule registration, pause, manual delivery, archive and zero-token regression for Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30, #34), including image delivery to the native Worker inbox |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |

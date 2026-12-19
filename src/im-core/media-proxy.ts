@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 
 export const mediaPrefix = '/orchestrator/api/dingtalk/media/'
 const keyPattern = /^[A-Za-z0-9_-]{32}$/
-export const mediaIdPattern = /^[@$][A-Za-z0-9_+=.-]{6,256}$/
+export const mediaIdPattern = /^[@$](?!.*\.\.)[A-Za-z0-9_+=/.-]{6,256}$/
 export const maxMediaBytes = 2 * 1024 * 1024
 const cacheLifetime = 10 * 60_000
 const failureDelay = 20_000
@@ -46,7 +46,21 @@ export function detectBitmap(body: Buffer): ImageType | undefined {
   }
 }
 
-const cleanToken = (value: string) => value.length > 0 && value.length <= 256 && !/[\s\u0000-\u001f\\/]/.test(value)
+// Open IDs are opaque CLI arguments, never paths. Base64 may contain '/'.
+export const cleanToken = (value: string) => /^[A-Za-z0-9_@$+][A-Za-z0-9_+=/@$.-]{0,255}$/.test(value) && !value.includes('..')
+export function validMediaTarget(target: MediaTarget) {
+  return !!target.profile && !/[\s,\\/]/.test(target.profile) && cleanToken(target.conversation) &&
+    cleanToken(target.messageId) && mediaIdPattern.test(target.resourceId)
+}
+
+export function cleanMediaText(text: string) {
+  if (!/download-media/i.test(text)) return text
+  return text.replace(/[ \t]*注意\s*[:：]\s*如需下载\s*使用\s*`?dws\s+chat\s+message\s+download-media`?\s*命令下载[。.]?/gi, '')
+}
+
+export function imageMarkers(text: string) {
+  return cleanMediaText(text).replace(/!?\[(?:图片消息|图片|image|img|photo|picture)\]\((?:mediaId=)?[@$][^)]+\)/gi, '[图片]')
+}
 
 /** Extracts DingTalk mediaIds and CDN image URLs referenced inside message text. */
 export function extractMediaRefs(text: string): { mediaIds: string[]; urls: string[] } {
@@ -81,13 +95,13 @@ async function until<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> 
 export class MediaProxy {
   private readonly entries = new Map<string, MediaEntry>()
   private active = 0
+  private readonly waiting = new Set<() => void>()
 
   constructor(private readonly signal: AbortSignal, private readonly fetcher: MediaFetcher,
     private readonly now = Date.now, private readonly prefix = mediaPrefix) {}
 
   register(target: MediaTarget): string | undefined {
-    if (!target.profile || !cleanToken(target.conversation) || !cleanToken(target.messageId) ||
-      !mediaIdPattern.test(target.resourceId) || target.resourceId.includes('..')) return
+    if (!validMediaTarget(target)) return
     for (const [key, entry] of this.entries) {
       if (entry.target.profile === target.profile && entry.target.conversation === target.conversation &&
         entry.target.messageId === target.messageId && entry.target.resourceId === target.resourceId) {
@@ -102,13 +116,28 @@ export class MediaProxy {
     return this.prefix + key
   }
 
+  async fetch(target: MediaTarget, signal: AbortSignal) {
+    const path = this.register(target)
+    if (path) return this.read(target.profile, path.slice(this.prefix.length), signal)
+  }
+
   async read(profile: string, key: string, signal: AbortSignal): Promise<MediaImage | undefined> {
     if (!keyPattern.test(key) || signal.aborted || this.signal.aborted) return
     const entry = this.entries.get(key)
     if (!entry || entry.target.profile !== profile) return
     if (entry.expires > this.now()) return entry.image
     if (!entry.pending) {
-      if (this.active >= 3) return
+      // Four browser loads can race a draft prefetch. Wait for a slot rather
+      // than caching or displaying a false download failure under contention.
+      if (this.active >= 3) {
+        if (this.waiting.size >= 24) return
+        const next = Promise.withResolvers<void>()
+        this.waiting.add(next.resolve)
+        try { await until(next.promise, AbortSignal.any([signal, this.signal, AbortSignal.timeout(15_000)])) }
+        catch { return }
+        finally { this.waiting.delete(next.resolve) }
+        return this.read(profile, key, signal)
+      }
       this.active++
       delete entry.image
       const cancel = entry.cancel = new AbortController()
@@ -117,13 +146,19 @@ export class MediaProxy {
         .then(image => (image && detectBitmap(image.body) === image.type ? image : undefined))
         .catch(() => undefined)
         .then(image => {
-          if (cancel.signal.aborted) return
+          if (cancel.signal.aborted || timed.aborted) return
           entry.expires = this.now() + (image ? cacheLifetime : failureDelay)
           entry.image = image
           if (image) this.trimImages()
           return image
         })
-        .finally(() => { this.active--; delete entry.pending; delete entry.cancel })
+        .finally(() => {
+          this.active--
+          delete entry.pending
+          delete entry.cancel
+          const wake = this.waiting.values().next().value
+          if (wake) { this.waiting.delete(wake); wake() }
+        })
     }
     entry.consumers++
     try { return await until(entry.pending, signal) }

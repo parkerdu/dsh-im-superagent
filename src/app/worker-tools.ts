@@ -1,3 +1,4 @@
+import { historySchema } from '../channels/dingtalk/history.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { isIP } from 'node:net'
@@ -32,19 +33,31 @@ export function isPublicWebUrl(input: unknown): boolean {
 const imTarget = /\b(?:dws|lark-cli|localhost|dingtalk\.com|feishu\.cn|larksuite\.com|larkoffice\.com|weixin\.qq\.com)\b|\b127\.|\[::1\]|\/orchestrator\/api\//i
 const sensitive = /\b(?:SOUL\.md|MEMORY\.md|im-archive\.sqlite|orchestrator\.sqlite|approval-secret|ledger\.sqlite|credentials\.yaml|cordis\.patch\.yml)\b|\.dws\b|\.dsh\/|\bDSH_HOME\b/i
 
+// A general-purpose interpreter can synthesize any command. Admit literal
+// utilities only; use native tools for files, public web and history instead.
+function safeShell(command: unknown, shell: string) {
+  if (typeof command !== 'string' || command.length > 1024 || /[\r\n]/.test(command)) return false
+  if (/^(?:pwd|date|echo [\p{L}\p{N} _.,:+-]+)$/u.test(command)) return true
+  if (shell !== 'bash') return false
+  if (/^(?:ls|cat|wc|head|tail)(?: +[a-zA-Z0-9_.-]+)*$/.test(command)) return true
+  return /^curl https:\/\/[a-zA-Z0-9_./%-]+$/.test(command) && isPublicWebUrl(command.slice(5))
+}
+
 /** Native workspace-write confines writes. Reject direct IM, host data and privilege requests at tool dispatch. */
 export function draftToolDenial(name: string, input: unknown, machine: Machine, directory: string): string | undefined {
-  if (name === 'im_memory') return
+  if (name === 'dws_read') return historySchema.safeParse(input).success ? undefined : 'Read-only history queries only'
+  if (name === 'im_memory') return (input as { action?: string })?.action === 'update_soul' ? 'Owner only' : undefined
   if (!WORK_TOOLS.includes(name)) return 'Not a worker tool'
-  const args = (input ?? {}) as { command?: string; url?: string; sandbox_permissions?: string }
+  const args = (input ?? {}) as { command?: string; workdir?: string; url?: string; sandbox_permissions?: string }
   if (args.sandbox_permissions && args.sandbox_permissions !== 'workspace-write') return 'Sandbox escalation denied'
+  if (name === 'bash' || name === 'pwsh') {
+    if (args.workdir && args.workdir !== '.' && args.workdir !== directory) return 'Use the draft workspace'
+    if (!safeShell(args.command, name)) return 'Use native tools or dws_read'
+  }
   if (name === 'web_fetch' && !isPublicWebUrl(args.url)) return 'Public HTTPS pages only'
   const text = JSON.stringify(args).replaceAll('\\\\', '/')
     .replaceAll(directory + '/', './')
   const { memoryDir, cli } = machine.dingtalk ?? {}
   if (sensitive.test(text) || (memoryDir && text.includes(memoryDir)) || text.includes(machine.stateDir) || /(?:^|[\s"'/])\.\.(?:\/|[\s"'])/.test(text)) return 'Host data is protected'
   if (imTarget.test(text) || (cli && text.includes(basename(cli)))) return 'Direct IM access denied'
-  for (const [url] of (args.command ?? '').matchAll(/https?:\/\/[^\s'"`]+/gi)) {
-    if (!isPublicWebUrl(url)) return 'Public HTTPS pages only'
-  }
 }

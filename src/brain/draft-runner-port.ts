@@ -2,7 +2,15 @@
 
 export type DraftConversationKind = 'dm' | 'direct' | 'group'
 
+export interface DraftImage {
+  messageId: string
+  mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+  data: Uint8Array
+}
+
 export interface DraftRunRequest {
+  images?: DraftImage[]
+  scope?: { account: string; conversation: string }
   draftId: string
   revision: number
   channel: string

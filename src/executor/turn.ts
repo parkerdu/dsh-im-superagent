@@ -34,6 +34,24 @@ export function lastAssistantText(agent: Agent, from = 0): string {
   return last?.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim() ?? ''
 }
 
+async function admitImages(agent: Agent, req: DraftRunRequest, signal: AbortSignal) {
+  if (!req.images?.length) return
+  try {
+    const route = agent.model?.current?.()
+    if (route) {
+      const info = await agent.ctx.llm.resolveModelInfo(route.provider, route.model, signal)
+      if (info.inputModalities && !info.inputModalities.includes('image')) throw new Error()
+    }
+    signal.throwIfAborted()
+    const attachments = agent.ctx.get('attachments')
+    if (!attachments || req.images.length > 3) throw new Error()
+    return await attachments.saveImages(req.images.map(({ data, mediaType }) => ({ data, mediaType })))
+  } catch {
+    signal.throwIfAborted()
+    throw Object.assign(new Error('Image admission failed'), { code: 'IMAGE_UNAVAILABLE' })
+  }
+}
+
 /** Collect one structured answer from a native worker turn. No results or tool access survive cancellation. */
 export async function draftTurn(host: ExecutorHost, req: DraftRunRequest, id: string, signal: AbortSignal): Promise<DraftRunResult> {
   signal.throwIfAborted()
@@ -66,11 +84,13 @@ export async function draftTurn(host: ExecutorHost, req: DraftRunRequest, id: st
   const cancel = () => agent.cancel({ kind: 'user' }, { keepInbox: false })
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    const text = JSON.stringify({ revision: req.revision, conversation: req.conversationTitle, ...req.promptInput })
+    const images = await admitImages(agent, req, signal)
+    const text = JSON.stringify({ revision: req.revision, conversation: req.conversationTitle, ...req.promptInput,
+      imageMessageIds: req.images?.map(image => image.messageId) })
     await host.sessions.prompt(sessionId, id, text, 'queue', () => {
       signal.throwIfAborted()
       if (host.paused() || host.closing()) throw new Error('Dispatch paused')
-    })
+    }, undefined, images)
     do {
       await until(agent.whenIdle(), signal)
       signal.throwIfAborted()

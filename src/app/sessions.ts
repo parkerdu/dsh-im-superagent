@@ -1,3 +1,5 @@
+import { registerHistory, type HistoryReader } from './tools/dws-read.ts'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 /** Lifecycle, prompt/tool/skill decoration, message delivery, and budget retry tracking for orchestrator and worker DSH sessions. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { BrainMemoryPort } from '../brain/memory-port.ts'
@@ -36,6 +38,7 @@ export interface SessionsHost {
   readonly context: Context
   readonly machine: Machine
   readonly memory?: BrainMemoryPort
+  readonly readHistory?: HistoryReader
   readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
@@ -54,7 +57,7 @@ export interface SessionsHost {
  * What Sessions registered for an agent it decorated: the releases of its prompt section, tools and skill scope, the scope
  * its skills are registered in, and the skills of one prompt revision; for a worker's subagent, only its tool limits.
  */
-interface SessionBinding { draft?: boolean; activateTools?: () => void; active?: DraftRunRequest & { directory: string }; disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
+interface SessionBinding { draft?: boolean; activateTools?: () => void; active?: DraftRunRequest & { directory: string; remainingImages: number }; disposers: (() => void)[]; scope?: Context; skills?: { revision: number; dispose: () => void }; subagent?: true }
 
 /** The agent presets Executor Sessions and the main Session are created with, which the bundle's patch defines. */
 export const WORKER_PRESET = 'dsh-superagent-worker', ROUTER_PRESET = 'dsh-superagent-router'
@@ -188,7 +191,7 @@ export class Sessions {
         return skill && { ...candidate, content: skill.load() }
       },
     })) : undefined
-    binding.active = { ...request, directory }
+    binding.active = { ...request, directory, remainingImages: 3 - (request.images?.length ?? 0) }
     return () => { binding.active = undefined; dispose?.() }
   }
   /** Returns whether `sessionId` already holds the message delivered under `requestId`, or `false` if the session does not exist. */
@@ -198,10 +201,10 @@ export class Sessions {
   }
   /** Deliver a message once per request id: to the next turn, the current one, or `inject`ed with its label without waking the agent. */
   async prompt(sessionId: string, requestId: string, text: string, mode: 'queue' | 'steer' | { inject: string }, authorize?: () => void,
-    accepted?: () => void): Promise<void> {
+    accepted?: () => void, images?: readonly ImageAttachmentRef[]): Promise<void> {
     const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     if ('error' in result) throw result.error
-    await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted)
+    await this.agentDelivery.send(result.agent, key(requestId), text, mode, this.host.lifetime, authorize, accepted, images)
   }
   /** The id of the message `prompt` delivers under `requestId`, which DSH's inbox events name it by. */
   promptedId(requestId: string): MessageId { return messageId(key(requestId)) }
@@ -315,10 +318,13 @@ export class Sessions {
     if (this.bindings.get(agent) !== binding) return
     const register = this.registerTool(agent, binding)
     if (host.memory) {
-      const tool = memoryTool(host.memory)
+      const tool = memoryTool(host.memory, draft)
       register(tool.name, tool.description, tool.schema, tool.execute)
     }
-    if (draft) return
+    if (draft) {
+      if (host.readHistory) registerHistory(register, agent, host.readHistory, () => binding.active)
+      return
+    }
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),

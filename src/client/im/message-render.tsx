@@ -28,25 +28,27 @@ function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClos
 
 function ImageTile({ path, alt }: { path?: string; alt: string }) {
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'failed'>(path && proxyPattern.test(path) ? 'loading' : 'failed')
-  const [blobUrl, setBlobUrl] = useState<string>()
+  const [loaded, setLoaded] = useState<{ path: string; url: string }>()
   const [attempt, setAttempt] = useState(0)
   const [zoom, setZoom] = useState(false)
 
   useEffect(() => {
     if (!path || !proxyPattern.test(path)) { setState('failed'); return }
+    setZoom(false)
     setState('loading')
     const controller = new AbortController()
     let url: string | undefined
     void loadProtectedImage(path, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])).then(blob => {
       if (controller.signal.aborted) return
       url = URL.createObjectURL(blob)
-      setBlobUrl(url)
+      setLoaded({ path, url })
       setState('ready')
     }).catch(() => { if (!controller.signal.aborted) setState('failed') })
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url) }
   }, [path, attempt])
 
-  if (state === 'ready' && blobUrl) {
+  if (state === 'ready' && loaded && loaded.path === path) {
+    const blobUrl = loaded.url
     return <>
       <button type="button" className="dt-img-thumb" onClick={() => setZoom(true)} title="点击放大查看图片">
         <img src={blobUrl} alt={alt} decoding="async" onError={() => setState('failed')} />

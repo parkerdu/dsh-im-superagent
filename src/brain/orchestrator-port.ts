@@ -1,3 +1,4 @@
+import type { DraftImage } from './draft-runner-port.ts'
 import type { CorrectionRequest, CorrectionResult } from './memory/correction-router.ts'
 import type { MemoryContext, MemoryInput } from './memory-port.ts'
 
@@ -12,6 +13,7 @@ export interface InboundMessageEvent {
   id: string
   scope: MemoryContext
   conversationTitle?: string
+  loadImages?: (signal: AbortSignal) => Promise<DraftImage[] | undefined>
   source?: MemoryInput['source']
   context: MemoryInput['conversationContext']
   kind?: 'dm' | 'group'
