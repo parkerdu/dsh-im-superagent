@@ -370,7 +370,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/brain/orchestrator-port.ts`, `orchestrator.ts`, `memory-port.ts`, `draft-runner-port.ts` | Bounded draft agent and high-level result, memory and draft-session runner contracts |
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
 | `src/app/tools/im-memory.ts` | Native im_memory read and write schema for main, ticket and drafting Sessions |
-| `src/im-core/self-sent.ts` | Verified manual delivery and native reply comparison, draft takeover and replay suppression |
+| `src/im-core/self-sent.ts` | Verified manual and native replies, matching by explicit quote or latest eligible source timestamp, draft takeover and replay suppression |
 | `src/brain/memory/actions.ts`, `files.ts`, `maintainer.ts`, `upgrade.ts` | Locked agent operations, atomic Markdown files, size and interval maintenance, read-only account ledger export |
 | `src/brain/memory/ledger.ts`, `store.ts`, `center.ts`, `extract.ts` | M0 compatibility ledger, single-account durable store and memory facade |
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Agent-maintained `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
@@ -485,7 +485,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `scripts/check-release-ui.mjs` | Headless Chromium against the synthetic loopback workbench. Run `node scripts/check-release-ui.mjs` with Playwright on NODE_PATH and optional CHROMIUM_PATH and UI_SHOTS |
 | `tests/im/backend.spec.ts` | Release precedence, correction compatibility, loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
 | `tests/im/draft-routing.spec.ts` | Routable provider selection for DeepSeek Account, resilient JSON extraction, sanitized failure diagnostics, and failed-draft regeneration |
-| `tests/im/markdown-memory.spec.ts` | Account migration, cross-worker union, archive, bounded maintenance, progressive disclosure and learning events |
+| `tests/im/markdown-memory.spec.ts` | Account migration, cross-worker union, archive, bounded maintenance, progressive disclosure, learning events and delayed quoted/unquoted replies across clock skew |
 | `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
 | `tests/im/protocol.spec.ts` | Isolated DWS CLI for CrossOrgPermissionDenied with omitted retry flags, numeric wrappers, conflicting evidence, HTTP failures and rich text |
 | `tests/dingtalk-avatar.spec.ts` | Fixture-only avatar transport, access boundary, public DNS policy and bitmap checks |

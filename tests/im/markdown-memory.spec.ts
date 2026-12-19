@@ -191,3 +191,37 @@ it('learns approved, edited, workbench and unquoted native sends once and closes
   ])
   expect(f.dws.send).toHaveBeenCalledTimes(4)
 })
+
+it.each([
+  { mode: 'quoted', replyTo: 'older', expected: 'older' },
+  { mode: 'unquoted', replyTo: undefined, expected: 'nearest' },
+])('matches a delayed $mode self reply against source time even when drafts completed later', async ({ replyTo, expected }) => {
+  const samples: MemoryInput[] = []
+  const original = (id: string) => '完整原稿 ' + id + '\n第二行保留'
+  const f = await fixture(async (kind, input) => {
+    if (kind === 'draft') return { text: original((input as { source: { id: string } }).source.id) }
+    if (kind === 'self_sent') samples.push(input as MemoryInput)
+    return { entries: [] }
+  })
+  cleanup.push(f.close)
+  const sentAt = f.time() - 2000
+  // Simulate a delayed sync. Ingestion and completion order differ from DingTalk source order.
+  for (const [id, offset] of [['nearest', -1000], ['older', -2000], ['future', 1000]] as const) {
+    f.ingest(id, { at: sentAt + offset })
+    await f.service.idle()
+    f.advance(10)
+  }
+  const drafts = f.service.replies()
+  expect(drafts).toHaveLength(3)
+  expect(drafts.every(draft => draft.at > sentAt && ['pending_review', 'stale_pending'].includes(draft.state))).toBe(true)
+  f.dws.listeners.get('all-direct')!.receive({
+    ...event('delayed-self', { own: true, at: sentAt, text: '用户亲自回复' }), replyTo,
+  })
+  await f.service.idle()
+  const closed = f.service.replies().filter(draft => draft.state === 'replied_externally')
+  expect(closed.map(draft => draft.replyTo)).toEqual([expected])
+  expect(samples).toMatchObject([{
+    sourceId: expected, sentId: 'delayed-self', originalDraft: original(expected), editedText: '用户亲自回复',
+  }])
+  expect(f.dws.send).not.toHaveBeenCalled()
+})
