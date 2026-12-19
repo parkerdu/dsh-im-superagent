@@ -33,7 +33,7 @@ export function distillMemoryLine(feedback: string): string {
     .trim()
 }
 
-/** Explicit three-way correction router: once (no write), memory (MEMORY.md + optional topic), or soul_proposal (diff). */
+/** Account memory by default. Legacy callers can request once (no write), memory (MEMORY.md + optional topic), or soul_proposal (diff). */
 export class CorrectionRouter {
   constructor(
     private readonly store: AccountMemoryStore,

@@ -93,7 +93,7 @@ export class ChannelService {
     const { draft } = this.store.requireDraft(profile, id, revision)
     const source = this.store.message(profile, draft.replyTo)
     if (!source || !['pending_review','stale_pending','send_failed','ask_owner','blocked_for_review'].includes(draft.state)) throw conflict()
-    const action = options.clueOnly ? 'once' : (options.action ?? 'memory')
+    const action = options.clueOnly ? 'once' : options.action
     const routing = await this.memories.submitCorrection({
       draftId: id,
       feedback,

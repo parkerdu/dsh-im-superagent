@@ -1,3 +1,4 @@
+import type { ReleaseChange } from '../../../im-core/auto-release.ts'
 import { useRef, useState } from 'react'
 import { usePoll } from '../../api.ts'
 import { usePanel } from '../../provider.tsx'
@@ -31,14 +32,17 @@ export function usePolicy() {
   }
   const stop = async () => {
     try {
-      const { revoked } = await im('POST im/emergency-stop')
-      notify('已收回 ' + revoked + ' 个会话的一键放行')
+      await im('POST im/emergency-stop')
+      notify('已暂停所有会话的一键放行')
     } catch { notify('急停未确认，请立即核对放行列表') }
     finally { await poll.reload() }
   }
   return {
     mode, settings, status, channel, profile, busy, stop, replies: replies ?? [], reload: poll.reload, error: poll.error,
     label: mode === 'drill' ? '安全演练' : mode === 'normal' ? '正常协作' : '状态待确认',
+    armed: !!settings && !settings.releasePaused && (settings.releasePolicy.globalEnabled || !!settings.releasePolicy.whitelist.length),
+    changeRelease: (change: ReleaseChange, confirmed: boolean) => run(() =>
+      im('POST im/:channel/release-policy', { body: { profile, ...change, confirmed } })),
     canSend: mode === 'normal' && channel?.connectionState === 'connected' && !busy,
     setMode: (mode: 'normal' | 'drill') => run(() => im('POST im/mode', { body: { mode } })),
     release: (id: string, enabled: boolean) => run(() => im('POST im/:channel/conversations/:id/auto-release',

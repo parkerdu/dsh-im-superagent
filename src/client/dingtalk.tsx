@@ -275,7 +275,7 @@ export function DingTalkPage({ active, pending }: { active: boolean; pending: nu
         : <section className="ding-no-chat"><Glyph name="ding" size={36} /><p>{t('ding.select')}</p>
           {policy.error && <button className="dt-btn" onClick={() => navigate(settingsRoute('deployment'))}>工作台连接不可用，检查部署设置</button>}
           {status?.reason && <p>{t(`ding.reason.${status.reason}`)}</p>}
-          {!!policy.settings?.releases.length && <button className="dt-estop-pill" onClick={policy.stop}>急停</button>}
+          {policy.armed && <button className="dt-estop-pill" onClick={policy.stop}>急停</button>}
         </section>}
       {panel === 'directory' && <>{panes.handle('right')}
         <aside id="pane-right" data-testid="ding-reply-directory" className="dt-right" style={{ width: panes.right }}>

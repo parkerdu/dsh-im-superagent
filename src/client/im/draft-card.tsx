@@ -8,11 +8,9 @@ import { rememberDraftTraceReturn } from './return-anchor.ts'
 import { failureKey, gateReason, modalOpen, reviewable, RichText } from './shared.tsx'
 import { SkillPreview } from './skills.tsx'
 
-export type CorrectionChoice = 'once' | 'memory' | 'soul_proposal'
 export type DraftEntry = {
   mode: 'edit' | 'correct' | 'clue' | 'saved'
   revision: number; original: string; initial: string; value: string
-  action?: CorrectionChoice
   saved?: { text: string; version: number }
 }
 
@@ -46,7 +44,6 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const sessionId = draft.workerSessionId
 
   const [route, setRoute] = useState<string>()
-  const [proposal, setProposal] = useState<{ proposalId: string; addedRule: string; after: string }>()
   const [preview, setPreview] = useState(false)
   const saved = entry?.saved
   const version = saved?.version ?? draft.revision
@@ -61,7 +58,7 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
   const start = (mode: 'edit' | 'correct' | 'clue') => {
     if (changedRevision) return
     const initial = mode === 'edit' ? text : ''
-    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, action: 'memory', saved })
+    setEntry({ mode, revision: draft.revision, original: draft.originalText, initial, value: initial, saved })
     setError(undefined)
   }
   const working = async (action: () => Promise<void>) => {
@@ -100,29 +97,12 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
         await im('POST im/:channel/drafts/:id/clue', { id: draft.id, body: { ...payload, ownerClue: entry.value } })
         setRoute('已补充本次拟稿线索')
       } else {
-        const action = entry.action ?? 'memory'
-        const result = await im('POST im/:channel/drafts/:id/correct', {
-          id: draft.id,
-          body: { ...payload, correctionFeedback: entry.value, action },
+        await im('POST im/:channel/drafts/:id/correct', {
+          id: draft.id, body: { ...payload, correctionFeedback: entry.value },
         })
-        if (result.action === 'soul_proposal' && result.soulProposal) {
-          setProposal(result.soulProposal)
-          setRoute('已生成灵魂更新提议，确认后生效')
-        } else {
-          setProposal(undefined)
-          setRoute(({ once: '仅修正本条', memory: '已记入长期记忆 (MEMORY.md)', soul_proposal: '已生成灵魂更新提议' })[result.action])
-        }
+        setRoute('已记入长期记忆')
       }
       setEntry(undefined)
-    })
-  }
-  const confirmSoul = () => {
-    if (!proposal || busy) return
-    void working(async () => {
-      await im('POST memory/soul/confirm', { body: { proposalId: proposal.proposalId } })
-      setProposal(undefined)
-      setRoute('已更新灵魂 (SOUL.md)')
-      notify('已更新灵魂 (SOUL.md)')
     })
   }
   const dirty = !!entry && entry.value !== entry.initial
@@ -180,21 +160,12 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
     </header>
     <button type="button" className="dt-quote-bar" onClick={jump}>↪ {source ? source.sender + ' · ' + formatChatPreview(t, source.text) : t('ding.reference')}</button>
     {route && <div className="dt-route-banner">{route}<button className="dt-mem-link" onClick={showMemory}>查看记忆</button></div>}
-    {proposal && <div className="dt-soul-proposal" data-testid="draft-soul-proposal">
-      <strong>提议更新灵魂 (SOUL.md)</strong>
-      <span>将新增：+ {proposal.addedRule}</span>
-      <pre>{proposal.after}</pre>
-      <div className="dt-draft-actions">
-        <Button variant="primary" size="sm" disabled={busy} onClick={confirmSoul}>确认写入灵魂 (SOUL.md)</Button>
-        <Button size="sm" disabled={busy} onClick={() => setProposal(undefined)}>暂不修改</Button>
-      </div>
-    </div>}
     {failed && failureReason && <div className="dt-draft-fail-msg" role="alert">{failureReason}</div>}
     {!failed && entry?.mode !== 'edit' && text && <div className="dt-draft-body"><RichText text={text} /></div>}
     {visible === 'blocked_for_review' && <div className="dt-gate-box" role="alert">
       <strong>拦截原因</strong>{draft.gateIssues?.map(issue => <span key={issue} title={issue}>{gateReason(issue)}</span>)}</div>}
     {!!draft.invokedSkills?.length && <button className="dt-skill-pill" onClick={() => setPreview(true)}>
-      ✦ 拟稿 Worker 按需调用了技能 · {draft.invokedSkills.length}</button>}
+      ✦ 拟稿时使用的技能 · {draft.invokedSkills.length}</button>}
     {preview && <SkillPreview invoked={draft.invokedSkills} close={() => setPreview(false)} />}
     {draft.memory?.sources.length ? <button type="button" className="dt-textlink ding-memory-link" title={[...draft.memory.sources, ...draft.memory.sourceIds].join(', ')} onClick={showMemory}>
       {t('ding.memoryUsed', { count: draft.memory.sources.length, version: draft.memory.version })}</button> : null}
@@ -212,18 +183,10 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
     {changedRevision && <button className="im-chip" disabled={busy} onClick={() => setEntry(undefined)}>放弃本地修改，读取新版本</button>}
     {visible === 'ask_owner' && !editing && <Button size="sm" disabled={busy || changedRevision} onClick={() => start('clue')}>补充线索</Button>}
     {editing ? <div className="ding-entry dt-inline-box">
-      <label htmlFor={entryId}>{entry.mode === 'clue' ? '补充关键事实' : t(entry.mode === 'edit' ? 'ding.editText' : 'ding.feedback')}</label>
-      {entry.mode === 'correct' && <div className="dt-correct-modes" role="radiogroup" aria-label="矫正生效方式">
-        {([
-          ['once', '仅改这一次'],
-          ['memory', '记入长期记忆 (MEMORY.md)'],
-          ['soul_proposal', '提议更新灵魂 (SOUL.md)'],
-        ] as const).map(([value, label]) => <button key={value} type="button" role="radio"
-          aria-checked={(entry.action ?? 'memory') === value}
-          className={'dt-mode-pill' + ((entry.action ?? 'memory') === value ? ' active' : '')}
-          disabled={busy} onClick={() => setEntry({ ...entry, action: value })}>{label}</button>)}
-      </div>}
-      <textarea id={entryId} className="dt-textarea" autoFocus rows={3} value={entry.value} disabled={busy} maxLength={entry.mode === 'edit' ? 24000 : 4000}
+      {entry.mode !== 'correct' && <label htmlFor={entryId}>{entry.mode === 'clue' ? '补充关键事实' : t('ding.editText')}</label>}
+      <textarea aria-label={entry.mode === 'correct' ? t('ding.feedback') : undefined}
+        placeholder={entry.mode === 'correct' ? '告诉 AI 以后遇到这类消息应该怎么处理或回复…' : undefined}
+        id={entryId} className="dt-textarea" autoFocus rows={3} value={entry.value} disabled={busy} maxLength={entry.mode === 'edit' ? 24000 : 4000}
         onChange={event => setEntry({ ...entry, value: event.target.value })} />
       <div className="ding-draft-actions dt-draft-actions">
         {entry.mode === 'edit' ? <>
@@ -233,9 +196,9 @@ export function DraftCard({ draft, profile, connected, lockReason, refresh, sour
             setEntry({ ...entry, mode: 'saved', initial: entry.value, saved: { text: entry.value, version: version + 1 } })}>暂存 v{version + 1}</Button>
           <Button size="sm" disabled={busy || entry.value === entry.original} onClick={() => setEntry({ ...entry, value: entry.original })}>{t('ding.revert')}</Button>
         </> : <Button variant="primary" size="sm" disabled={busy || changedRevision || !entry.value.trim() || !available}
-          onClick={correction}>{entry.mode === 'clue' ? '提交线索并重拟' : t('ding.submitCorrection')}</Button>}
+          onClick={correction}>{entry.mode === 'clue' ? '提交线索并重拟' : t('ding.redraftCorrection')}</Button>}
         <Button size="sm" disabled={busy} onClick={cancel}>{t('cancel')}</Button>
-        {closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
+        {entry.mode !== 'correct' && closeAvailable && <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button>}
       </div>
     </div> : visible === 'ask_owner' ? <Button size="sm" disabled={busy || changedRevision} onClick={() => close()}>{t('close')}</Button> : available ? <div className="ding-draft-actions dt-draft-actions">
       <Button size="sm" variant="primary" disabled={!connected || busy || changedRevision} title={!connected ? lockReason ?? t('ding.error.offline') : undefined} onClick={() => send()}>

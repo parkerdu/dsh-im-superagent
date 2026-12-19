@@ -374,11 +374,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/brain/memory/actions.ts`, `files.ts`, `maintainer.ts`, `upgrade.ts` | Locked agent operations, atomic Markdown files, size and interval maintenance, read-only account ledger export |
 | `src/brain/memory/ledger.ts`, `store.ts`, `center.ts`, `extract.ts` | M0 compatibility ledger, single-account durable store and memory facade |
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Agent-maintained `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
-| `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Three-way corrections, redacted prompt composition, background organizer and lossless migration |
+| `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Account-memory corrections with explicit legacy actions, redacted prompt composition, background organizer and lossless migration |
 | `src/im-core/adapter.ts`, `types.ts`, `errors.ts`, `channel-service.ts` | Stream and identity ports, records, channel lifecycle and intake |
 | `src/im-core/stream-supervisor.ts`, `preview-scheduler.ts`, `archive-store.ts`, `avatar-store.ts`, `avatar-proxy.ts`, `media-proxy.ts` | Catch-up, display cache, archive migration, persistent avatar index, pinned avatar fetching and scoped chat media proxy |
 | `src/im-core/draft-queue.ts`, `review-service.ts`, `group-create-fsm.ts` | Durable draft lifecycle, delivery and resumable group creation |
-| `src/im-core/approval.ts`, `outbound-gate.ts`, `review-policy.ts`, `auto-release.ts`, `text.ts` | Panel sessions, scoped rule evaluation, review deadlines, per-conversation release and normalization |
+| `src/im-core/approval.ts`, `outbound-gate.ts`, `review-policy.ts`, `auto-release.ts`, `text.ts` | Panel sessions, scoped rule evaluation, review deadlines, profile-scoped persistent release policy, process-local approval and normalization |
 | `src/channels/dingtalk/dws.ts`, `mapper.ts`, `peer-recovery.ts`, `avatar.ts`, `avatar-media.ts`, `avatar-sync.ts`, `media.ts` | Protocol transport, DWS system DM history refusals and CLI exit codes, mapping, verified identities, MessagePack avatar mediaId decoding, group avatar discovery, avatar hosts and isolated media download |
 | `src/client/draft-labels.ts` | Bilingual draft status labels |
 | `src/dingtalk/types.ts` | DingTalk workbench request and response records |
@@ -413,11 +413,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/dingtalk.tsx` | DingTalk groups, directory, selection and per-conversation unsent inputs |
 | `src/client/im/im-registry.ts`, `im-workbench.tsx` | IM channel rail, active workbench and Feishu source status |
 | `src/client/im/panes.tsx`, `glyph.tsx`, `shared.tsx` | Bounded drag and reset, icons and shared IM controls |
-| `src/client/im/composer.tsx`, `draft-card.tsx`, `return-anchor.ts` | Manual and reviewed sends, minimal drafting card with trace link, editing, correction, single-use approval and Session return anchor |
+| `src/client/im/composer.tsx`, `draft-card.tsx`, `return-anchor.ts` | Manual and reviewed sends, minimal drafting card with trace link, editing, automatic account-memory correction, single-use approval and Session return anchor |
 | `src/client/im/reply-directory.tsx`, `skills.tsx`, `message-render.tsx` | Reply anchors, local skill references, disclosure preview, rich cards, quotes and media lightbox |
 | `src/client/im/workbench.css`, `adaptive.css`, `polish.css` | Scoped IM and memory styles, native DingTalk polish, theme and responsive layout |
 | `src/client/channels/dingtalk/chat.tsx`, `chat-actions.tsx` | Timeline, history paging, release confirmation and emergency stop |
-| `src/client/channels/dingtalk/policy.ts`, `settings.tsx` | Channel settings, collaboration mode, filtering and persona |
+| `src/client/channels/dingtalk/policy.ts`, `settings.tsx`, `release-settings.tsx` | Shared release state, global switch, named lists, collaboration mode, filtering and persona |
 | `src/client/memory/center.tsx`, `views.tsx`, `memory.css` | Mac-native account memory workspace (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, history) |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
@@ -481,7 +481,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/prompts.spec.ts` | Prompt validation, assembly and versions |
 | `tests/cards.spec.ts` | The rules the built-in text must state, file by file |
 | `tests/model-surface.spec.ts` | Everything models read: tools, prompts, skills and inputs, checked against the tool schemas, the execution environment and the glossary, within a size budget per role |
-| `tests/im/backend.spec.ts` | Loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
+| `tests/im/release-restart.spec.ts` | SQLite persistence, conflicting rules, in-flight revocation and explicit reauthorization without replay |
+| `scripts/check-release-ui.mjs` | Headless Chromium against the synthetic loopback workbench. Run `node scripts/check-release-ui.mjs` with Playwright on NODE_PATH and optional CHROMIUM_PATH and UI_SHOTS |
+| `tests/im/backend.spec.ts` | Release precedence, correction compatibility, loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
 | `tests/im/draft-routing.spec.ts` | Routable provider selection for DeepSeek Account, resilient JSON extraction, sanitized failure diagnostics, and failed-draft regeneration |
 | `tests/im/markdown-memory.spec.ts` | Account migration, cross-worker union, archive, bounded maintenance, progressive disclosure and learning events |
 | `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
@@ -490,7 +492,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/ding-avatar.spec.tsx` | Avatar photo, collage, initials and group icon fallbacks |
 | `tests/dingtalk-approval.spec.ts` | Loopback HTTP approval, tamper and replay rejection, mocked sends and reply normalization |
 | `tests/dingtalk.spec.ts` | Mock DWS streams and catch-up, directory and display-history isolation, revision claims, delivery and DingTalk-only runtime |
-| `tests/im/workbench.spec.tsx` | IM switching, resizer events, reply jumps, policy controls, review rejection, local skills and memory history |
+| `tests/im/workbench.spec.tsx` | IM switching, resizer events, reply jumps, bidirectional release controls, single-input correction, review rejection, local skills and memory history |
 | `tests/im/media-render.spec.tsx` | Scoped media proxy security, bitmap checks, preview formatting, rich cards, lightbox and service avatars |
 | `tests/im/avatar-media.spec.ts` | Synthetic MessagePack avatar mediaId decoding, 2MB/octet-stream/disk-cache AvatarProxy checks and end-to-end group/DM/account avatar propagation |
 | `tests/im/worktree.spec.ts` | Real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |

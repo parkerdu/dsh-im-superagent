@@ -10,7 +10,7 @@ const revision = z.number().int().nonnegative()
 const edit = z.object({ profile, revision, baseRevision: revision.optional() })
 const feedback = z.string().trim().min(1).max(4000)
 const ref = z.object({ sourcePath: z.string().min(1).max(4096), enabled: z.boolean().optional() }).strict()
-const correctionAction = z.enum(['once', 'memory', 'soul_proposal'])
+const correctionAction = z.enum(['auto', 'once', 'memory', 'soul_proposal'])
 const topicName = z.string().trim().min(1).max(40)
 const entryText = z.string().trim().min(1).max(1000)
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -41,13 +41,22 @@ export function imRoutes(host: HttpHost) {
     },
     'POST im/emergency-stop': () => service().releases.stop(),
     'GET im/:channel/settings': () => ({
-      mode: service().releases.mode(), releases: service().releases.list(), blocked: service().blocked(), ...service().filters(),
+      mode: service().releases.mode(), ...service().releases.settings(), blocked: service().blocked(), ...service().filters(),
     }),
     'PATCH im/:channel/settings': async ({ body }) => {
       const data = z.object({ filterEnterpriseBots: z.boolean().optional(), filterServiceAccounts: z.boolean().optional() }).strict().parse(await body())
       return service().filters(data.filterEnterpriseBots, data.filterServiceAccounts)
     },
     'GET im/:channel/replies': () => ({ items: service().replies() }),
+    'POST im/:channel/release-policy': async ({ body, panel }) => {
+      const base = z.object({ profile, confirmed: z.boolean().default(false) })
+      const { profile: account, confirmed, ...change } = z.union([
+        base.extend({ globalEnabled: z.boolean() }).strict(),
+        base.extend({ id: z.string().min(1).max(1024), rule: z.enum(['whitelist', 'blacklist', 'inherit']) }).strict(),
+        base.extend({ resume: z.literal(true) }).strict(),
+      ]).parse(await body())
+      return service().releases.change(account, change, confirmed, panel())
+    },
     'POST im/:channel/conversations/:id/auto-release': async ({ body, params, panel }) => {
       const data = z.object({ profile, enabled: z.boolean(), confirmed: z.boolean().default(false) }).strict().parse(await body())
       return service().releases.set(data.profile, params.id!, data.enabled, data.confirmed, data.enabled ? panel() : undefined)
@@ -64,7 +73,7 @@ export function imRoutes(host: HttpHost) {
         topicDetail: z.string().trim().max(4000).optional(),
       }).strict().parse(await body())
       return service().revise(params.id!, data.profile, data.revision, data.correctionFeedback, {
-        action: data.action ?? 'memory',
+        action: data.action === 'auto' ? undefined : data.action,
         topic: data.topic,
         topicDetail: data.topicDetail,
         baseRevision: data.baseRevision,
