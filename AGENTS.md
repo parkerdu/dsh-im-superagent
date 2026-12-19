@@ -10,7 +10,7 @@ Owner 决定产品行为、安全策略和契约变更。开发者实现最小�
 1. **IM 负责收发与审核。** `channels/dingtalk` 适配协议，`im-core` 经 BrainPort 和 BrainMemoryPort 协作。渠道不得接触执行器、Session 或记忆库。历史浏览只进展示缓存。
 2. **SuperAgent 统一派单。** `app/runtime.ts` 将拟稿请求交给 `DshExecutor.runDraft`，复用 `Effects` 的 launch 队列、WorkerSlots、Sessions 和 AgentDelivery。遵守暂停、取消和超时。禁止另建拟稿调度器或预设。
 3. **Worker 不直连 IM。** 复用 `dsh-superagent-worker`。拟稿与工单共用原生工作工具。拟稿使用 workspace-write 和独立会话目录，禁止渠道工具、直接调用 IM、访问宿主敏感数据和提升沙箱权限。派单前绑定「钉钉工作台」会话，重拟复用会话。
-4. **记忆只有一个写入口。** AccountMemoryStore 管理账号级快照、提取、矫正和回滚。仅 Owner 可编辑 SOUL.md，Steward 不得修改它。保留非受管文件原字节。通过 DSH 系统提示段注入团队偏好、账号记忆和匹配主题，通过原生技能目录按需加载正文。
+4. **记忆只有一个写入口。** AccountMemoryStore 管理账号级快照、提取、矫正和回滚。仅 Owner 可编辑 SOUL.md，Steward 不得修改它。保留非受管文件原字节。通过 DSH 系统提示段注入团队偏好、账号记忆和匹配主题，通过原生技能目录按需加载正文。定期整理只用 DSH 原生 `ctx.schedule`。专用会话不调用模型和工具，Runtime 只消费绑定任务的持久化回执。保留超限整理和「立即整理」，禁止另设轮询。
 5. **外发默认拒绝。** 客户端只走 HTTP、类型和白名单共享导出。IM 外发必须经过审核和最终复核。禁止绕过解锁、一次性授权、幂等校验、409 门禁、演练或急停。
 
 ## 开发与裁判

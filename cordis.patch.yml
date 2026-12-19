@@ -191,3 +191,14 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+    # A reusable, non-interactive inbox for native Schedule delivery receipts.
+    - id: dsh-superagent-memory-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-superagent-memory
+        name: 记忆定期整理
+        description: 仅接收自动化任务回执，不调用模型或工具，不供手动选择。
+        order: 92
+        plugins:
+          - id: memory-schedule
+            name: dsh-superagent/memory-schedule

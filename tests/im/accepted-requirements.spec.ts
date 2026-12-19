@@ -34,6 +34,7 @@ import { openArchive } from '../../src/im-core/archive-store.ts'
 import { SettingsSchema } from '../../src/policy.ts'
 import { deferred, waitUntil } from '../fixtures/async.ts'
 import { account, dm, fixture, historical, MockDws } from '../fixtures/dingtalk.ts'
+import { scheduledHost } from '../fixtures/memory-schedule.ts'
 import { startRuntime } from '../fixtures/host.ts'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -225,6 +226,40 @@ describe('Item #25 + #28: DSH 0.3.0-rc.4 host config and DeepSeek account routin
 })
 
 describe('Item #26 + #30: Orca single-track account memory and zero jargon UI', () => {
+  it('uses one durable native Schedule task and consumes each receipt once without model or timer polling', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'accepted-schedule-'))
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }))
+    const first = await scheduledHost(root)
+    cleanup.push(first.close)
+    const [task] = await first.schedule.catalog()
+    expect(task).toMatchObject({ title: '记忆定期整理', kind: 'every', everySeconds: 21600, status: 'active',
+      target: { kind: 'new_once', create: { cwd: join(root, 'memory-schedule'), agentPreset: 'dsh-superagent-memory' } } })
+    const id = task!.id
+    await first.schedule.edit({ id, action: 'update', patch: { active: false, title: '自定义整理时间' } })
+    await first.close()
+    const next = await scheduledHost(root)
+    cleanup.push(next.close)
+    expect(await next.schedule.catalog()).toMatchObject([{ id, status: 'paused', title: '自定义整理时间' }])
+    await next.schedule.edit({ id, action: 'update', patch: { active: true } })
+    const memory = next.runtime.dingtalk.memories
+    for (const text of ['项目负责人：旧', '项目负责人：新', '先给结论', '结论先行。']) await memory.remember({ text })
+    expect(memory.listEntries()).toHaveLength(4)
+    expect(await next.schedule.run({ id })).toMatchObject({ lastDelivery: { messageId: expect.any(String) } })
+    await waitUntil(() => memory.steward().runs === 1)
+    expect(memory.listEntries().map(entry => entry.text)).toEqual(['结论先行。', '项目负责人：新'])
+    expect(readFileSync(join(memory.root, 'memory/archive.md'), 'utf8')).toMatch(/先给结论[\s\S]*项目负责人：旧/)
+    expect(next.restrict).toHaveBeenCalledWith({ allow: [] })
+    expect(next.flush).toHaveBeenCalled()
+    expect(next.model).not.toHaveBeenCalled()
+    await next.close()
+    const last = await scheduledHost(root)
+    cleanup.push(last.close)
+    expect(await last.schedule.catalog()).toMatchObject([{ id, target: { kind: 'session' } }])
+    expect(last.runtime.dingtalk.memories.steward().runs).toBe(0)
+    for (const file of ['app/memory-schedule', 'brain/memory/maintainer', 'brain/memory/center', 'app/runtime'])
+      expect(readFileSync(join(ROOT, 'src', file + '.ts'), 'utf8')).not.toMatch(/setInterval|setTimeout/)
+  })
+
   it('propagates MEMORY.md across conversations, hard-protects SOUL.md, and never creates legacy entry table', async () => {
     const root = mkdtempSync(join(tmpdir(), 'accepted-orca-mem-'))
     cleanup.push(() => rmSync(root, { recursive: true, force: true }))

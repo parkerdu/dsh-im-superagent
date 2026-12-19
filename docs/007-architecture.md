@@ -43,6 +43,7 @@ Shutdown cancels turns, waits for passes, effects and agents, restores the proce
 | Part | Module | Does |
 | --- | --- | --- |
 | Setup | `src/app/setup.ts` | Resolves the repository and the accounts by probing their CLIs the way worker shells run them, writes and applies the workers' environment and command shims, and keeps the setup problems; Settings checks a changed account through it, and restarts through it, which runs setup again |
+| MemoryMaintainer | `src/app/memory-schedule.ts`, `memory-preset.ts` | MemoryMaintainer binds the native DSH Schedule task and consumes durable receipts. Its reusable Session has no inherited tools and ends before model inference |
 | Passes | `src/app/passes.ts` | One pass at a time, every two seconds and whenever a command asks: the due effects, then `Engine.evaluateDue`; a Source's Trigger reaches the Engine through it |
 | Outbox | `src/app/outbox.ts` | The Engine's `Outbox` port, and the only writer of the receipts: `send` keeps a message's receipt and queues its `reply` effect in one transaction, and the effect's handler sends it through `SourceRegistry.send`; a message waits while its Source is off, and is dropped when the conversation is gone or not listened to |
 | Notices | `src/app/notices.ts` | Converts domain events and worker activity into main-Session messages. `eventNotice` handles domain notices; `reportRelay` forwards questions immediately, keeps ordinary progress on its Ticket, and relays other reports; `followupRelay` names the Tickets that own a human follow-up. Relays arriving during a turn are delivered together at its next step through the DeepSeek Harness inbox |
@@ -323,6 +324,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/index.ts` | The core's exports |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
+| `src/app/memory-schedule.ts`, `memory-preset.ts` | MemoryMaintainer binds the native DSH Schedule task and consumes durable receipts. Its reusable Session has no inherited tools and ends before model inference |
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
@@ -371,7 +373,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/brain/skills-registry.ts` | Read-only skill references and progressive disclosure |
 | `src/app/tools/im-memory.ts` | Native im_memory read and write schema for main, ticket and drafting Sessions |
 | `src/im-core/self-sent.ts` | Verified manual and native replies, matching by explicit quote or latest eligible source timestamp, draft takeover and replay suppression |
-| `src/brain/memory/actions.ts`, `files.ts`, `maintainer.ts`, `upgrade.ts` | Locked agent operations, atomic Markdown files, size and interval maintenance, read-only account ledger export |
+| `src/brain/memory/actions.ts`, `files.ts`, `maintainer.ts`, `upgrade.ts` | Locked agent operations, atomic Markdown files, size thresholds and deterministic compaction, read-only account ledger export |
 | `src/brain/memory/ledger.ts`, `store.ts`, `center.ts`, `extract.ts` | M0 compatibility ledger, single-account durable store and memory facade |
 | `src/brain/memory/soul-store.ts`, `memory-ops.ts`, `topic-store.ts` | Agent-maintained `SOUL.md`, `MEMORY.md` line operations and `memory/<topic>.md` store |
 | `src/brain/memory/correction-router.ts`, `prompt-composer.ts`, `steward.ts`, `migrate.ts` | Account-memory corrections with explicit legacy actions, redacted prompt composition, background organizer and lossless migration |
@@ -485,6 +487,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `scripts/check-release-ui.mjs` | Headless Chromium against the synthetic loopback workbench. Run `node scripts/check-release-ui.mjs` with Playwright on NODE_PATH and optional CHROMIUM_PATH and UI_SHOTS |
 | `tests/im/backend.spec.ts` | Release precedence, correction compatibility, loopback review deadlines, drill authorization, grant integrity, emergency revocation, skill loading, group recovery, external replies and archive migration |
 | `tests/im/draft-routing.spec.ts` | Routable provider selection for DeepSeek Account, resilient JSON extraction, sanitized failure diagnostics, and failed-draft regeneration |
+| `tests/im/memory-schedule.spec.ts`, `tests/fixtures/memory-schedule.ts` | Real rc.4 Schedule and JSON storage, overdue delivery, restart, deletion, flush failure and shutdown |
 | `tests/im/markdown-memory.spec.ts` | Account migration, cross-worker union, archive, bounded maintenance, progressive disclosure, learning events and delayed quoted/unquoted replies across clock skew |
 | `tests/im/memory.spec.ts` | File protection, competing revisions, path redaction, injection, rules and rollback |
 | `tests/im/protocol.spec.ts` | Isolated DWS CLI for CrossOrgPermissionDenied with omitted retry flags, numeric wrappers, conflicting evidence, HTTP failures and rich text |
@@ -502,7 +505,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/deployment.spec.ts`, `tests/environment.spec.ts`, `tests/index.spec.ts` | The plugin configuration and setup, the agent's process environment, the plugin entry |
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, legacy preset recovery, native skills, inherited tool filtering, public HTTPS boundaries, `routableProviders` routing and minimal drafting card UI |
-| `tests/im/accepted-requirements.spec.ts` | Zero-token deterministic regression suite locking all Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30) |
+| `tests/im/accepted-requirements.spec.ts` | Native Schedule registration, pause, manual delivery, archive and zero-token regression for Owner-accepted requirements (Items #24, #25, #26, #28, #29, #30) |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |

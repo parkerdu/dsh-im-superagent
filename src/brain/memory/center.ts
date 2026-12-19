@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { memoryAction, type MemoryAction } from './actions.ts'
-import { compact, MemoryMaintainer, oversized } from './maintainer.ts'
+import { compact, oversized } from './maintainer.ts'
 import { AccountMemoryStore } from './store.ts'
 import { parseSoul, SoulStore } from './soul-store.ts'
 import { parseMemoryMd, MemoryLineOps, type MemoryEntry } from './memory-ops.ts'
@@ -24,7 +24,6 @@ export class MemoryCenter {
   private router?: CorrectionRouter
   private composer?: PromptComposer
   private account?: string
-  private maintenance?: MemoryMaintainer
   private running = 0
   private runs = 0
   private migrationRun?: Promise<MigrationReport>
@@ -55,17 +54,11 @@ export class MemoryCenter {
   accountId() { return this.account }
   get root() { return this.accountStore?.root ?? this.store.root }
   exists() { return existsSync(this.path) }
-  startMaintenance(report: (error: Error) => void, interval?: number) {
-    this.maintenance ??= new MemoryMaintainer(() => this.organize(), report)
-    this.maintenance.start(interval)
-  }
-  async stopMaintenance() { await this.maintenance?.stop() }
   async action(input: MemoryAction, signal = new AbortController().signal) {
     await this.ensureMigrated()
     return memoryAction(this.store, input, signal)
   }
   close() {
-    void this.stopMaintenance()
     this.accountStore?.close()
   }
 

@@ -48,7 +48,7 @@ export class ProjectionBlocked extends Error {}
 
 /** Public operations only. The ledger, filesystem access and model driver never cross this boundary. */
 export type BrainMemoryPort = Pick<MemoryCenter,
-  | 'action' | 'startMaintenance' | 'stopMaintenance'
+  | 'action'
   | 'bindAccount' | 'accountId' | 'exists' | 'close' | 'recover' | 'blockedCount' | 'apply' | 'version'
   | 'snapshot' | 'projections' | 'retryProjection' | 'root'
   | 'readAccount' | 'readSoul' | 'saveSoul' | 'proposeSoul' | 'confirmSoulProposal'

@@ -2,7 +2,6 @@ import { formatMemoryMd, parseMemoryMd, todayIso, type MemoryEntry } from './mem
 import { extractHardGuards } from './soul-store.ts'
 import type { AccountDraft } from './store.ts'
 
-const SIX_HOURS = 6 * 60 * 60 * 1000
 const bytes = Buffer.byteLength
 const SOUL_BYTES = 6144 - 40
 const MEMORY_BYTES = 10240 - 40
@@ -80,24 +79,4 @@ export function compactSoul(draft: AccountDraft) {
   if (keep.includes(false)) draft.soul = lines.filter((_, i) => keep[i]).join('\n').trimEnd() + '\n'
   archive(draft, removed)
   return removed.length
-}
-
-/** Unref the host timer and drain the current pass on shutdown. */
-export class MemoryMaintainer {
-  private timer?: ReturnType<typeof setInterval>
-  private running?: Promise<unknown>
-  constructor(private readonly run: () => Promise<unknown>, private readonly report: (error: Error) => void) {}
-  start(interval = SIX_HOURS) {
-    if (this.timer) return
-    this.timer = setInterval(() => {
-      if (!this.running) this.running = this.run().catch(() => this.report(new Error('Memory maintenance failed')))
-        .finally(() => { this.running = undefined })
-    }, interval)
-    this.timer.unref()
-  }
-  async stop() {
-    clearInterval(this.timer)
-    this.timer = undefined
-    await this.running
-  }
 }

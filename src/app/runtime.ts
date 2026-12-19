@@ -36,6 +36,7 @@ import { eventNotice, followupNotice } from './notices.ts'
 import { pullEndNotices } from '../sources/github-pull.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
+import { MemoryMaintainer } from './memory-schedule.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { Dws } from '../channels/dingtalk/dws.ts'
@@ -86,6 +87,7 @@ export class Runtime extends Service implements SourceHost {
   private releaseLock?: () => Promise<void>
   private closingFlag = false
   private stopping?: Promise<void>
+  private maintenance?: MemoryMaintainer
   private readonly sourceDeps: SourceContextDeps
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
@@ -230,7 +232,10 @@ export class Runtime extends Service implements SourceHost {
     }
     const memories = this.dingtalk.memories
     if (memories.exists()) await memories.recover(this.lifetime)
-    memories.startMaintenance(error => this.ctx.logger.warn('dsh-superagent: %s', error.message))
+    if (this.lifetime.aborted) return
+    this.maintenance = new MemoryMaintainer(this.ctx, this.store, this.machine.stateDir, memories, this.lifetime)
+    await this.maintenance.start()
+    if (this.lifetime.aborted) return
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
@@ -257,6 +262,7 @@ export class Runtime extends Service implements SourceHost {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
+      await this.maintenance?.stop()
       const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })

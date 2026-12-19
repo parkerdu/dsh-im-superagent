@@ -112,7 +112,7 @@ it('keeps AI style rules out of adjacent protected sections and deduplicates ful
   expect(center.hardGuards()).toEqual(['禁止报价'])
 })
 
-it('bounds both files on write, compacts explicit conflicts on a timer, and stops cleanly', async () => {
+it('bounds both files on write, compacts explicit conflicts on demand', async () => {
   const { root, center } = open()
   const store = new AccountMemoryStore(root)
   await store.commit('owner', 0, 'seed', draft => {
@@ -128,11 +128,8 @@ it('bounds both files on write, compacts explicit conflicts on a timer, and stop
   await center.remember({ text: '项目负责人：新' })
   await center.remember({ text: '结论先行。' })
   await center.remember({ text: '先给结论' })
-  const report = vi.fn()
-  center.startMaintenance(report, 30)
-  await vi.waitFor(() => expect(center.steward().runs).toBeGreaterThan(0))
-  await center.stopMaintenance()
-  expect(report).not.toHaveBeenCalled()
+  await center.organize()
+  expect(center.steward().runs).toBe(1)
   expect(center.listEntries('项目负责人').map(item => item.text)).toEqual(['项目负责人：新'])
   expect(center.readTopic('archive').content).toContain('项目负责人：旧')
   expect(center.readAccount().lastMaintenance).toBeGreaterThan(0)
