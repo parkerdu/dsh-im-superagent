@@ -1,6 +1,6 @@
 # SETUP
 
-本文件是供 Coding Agent 引导用户安装和配置 **IM Superagent**（包名：`dsh-superagent`）的交互协议。如果你是终端用户，直接对你的 Coding Agent 说：
+本文件是供 Coding Agent 引导用户安装和配置 **IM Superagent**（基于 DSH 的钉钉数字员工工作台，包名：`dsh-superagent`）的交互协议。如果你是终端用户，直接对你的 Coding Agent 说：
 
 > 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
 
@@ -34,10 +34,10 @@ grep -l -E 'id: dsh-superagent\b' "${DSH_HOME:-$HOME/.dsh}"/profiles/*/cordis.pa
 
 ## 2. 逐项确认（每次只问一题）
 
-1. **启用场景**：先仅开启**个人钉钉工作台**，还是同时接入 GitHub / 飞书机器人团队工单？【仅开启个人钉钉工作台：开箱最轻量，专注钉钉消息拟稿、审核与单轨记忆。】
-2. **模型登录方式**：启动后使用 **DeepSeek 官方账号浏览器登录**，还是自行配置 API Key？【DeepSeek 官方账号登录：DSH `0.3.0-rc.4` 开箱支持，在工作台首页直接登录即可驱动拟稿与记忆，无需手写密钥文件。】
-3. **钉钉账号 Profile**（仅当 `dws profile list` 存在多个企业账号时询问）：希望绑定哪一个 `corpId:userId`？【沿用当前默认激活的 `dws` Profile。】
-4. **独立 Profile 名称与本机端口**：为 IM Superagent 创建独立的 DSH Web Profile，方便单独启停且不影响你日常的 DSH 会话。确认 Profile 名称与本地回环端口？【Profile 名 `im-superagent`，监听 `127.0.0.1` 的本机空闲端口（例如 `58210`）。】
+1. **启用场景**：先仅开启**个人钉钉数字员工工作台**，还是同时接入 GitHub / 飞书机器人团队工单？【仅开启个人钉钉工作台：开箱最轻量，专注以本人真实身份收发消息、拟稿审核与自动记忆。】
+2. **模型登录方式**：启动后使用 **DeepSeek 官方账号浏览器登录**，还是自行配置 API Key？【DeepSeek 官方账号登录：DSH `0.3.0-rc.4` 开箱支持，在工作台首页直接登录即可驱动拟稿与记忆，无需手写配置文件。】
+3. **钉钉账号 Profile**（仅当 `dws profile list` 存在多个企业账号时询问）：希望绑定哪一个企业账号？【沿用当前默认激活的 `dws` Profile。】
+4. **独立 Profile 名称与本机端口**：为 IM Superagent 创建独立的 DSH Web Profile，方便单独启停且不影响你日常的 DSH 会话。确认 Profile 名称与本地端口？【Profile 名 `im-superagent`，监听 `127.0.0.1` 的本机空闲端口（例如 `58210`）。】
 5. **仅当第 1 题选择了 GitHub / 飞书团队工单时继续追问**：
    - 目标 GitHub 仓库（`owner/name`）及专用 Agent GitHub 账号；
    - 允许触发工单的人员名单（推荐先仅允许用户本人）；
@@ -47,8 +47,8 @@ grep -l -E 'id: dsh-superagent\b' "${DSH_HOME:-$HOME/.dsh}"/profiles/*/cordis.pa
 
 - **数据目录**：`stateDir` 使用 `~/.dsh/data/im-superagent/state`，`memoryDir` 使用 `~/.dsh/data/im-superagent/memory`（写入 `cordis.patch.yml` 时展开为绝对路径）；
 - **拟稿与记忆任务**：默认开启 `dingtalkEnabled: true`、`dingtalkModelJobs: true`；
-- **安全边界**：默认拒绝一切静默外发，所有发送均须在同源浏览器面板人工确认并签发 30 秒一次性授权，409 安全门禁与 `SOUL.md` 红线保护默认开启；
-- **本地技能**：启动后可在工作台 **设置 → 本地技能** 直接从 Finder 添加 `SKILL.md`。
+- **默认安全策略**：默认由你先人工审核确认再发出，不开启静默自动放行；待 AI 熟悉你的沟通风格后，再按需在会话顶部或「安全与门禁」中配置一键放行与黑白名单；
+- **只读透明记忆**：`SOUL.md`、`MEMORY.md` 与主题笔记均由 AI 自动学习维护，可在记忆中心随时查阅或一键忘却。
 
 ---
 
@@ -122,7 +122,7 @@ dsh --profile <profile>
 根据终端打印的本地访问链接在浏览器打开 DSH Web 工作台：
 
 1. 在首页或模型设置中登录 **DeepSeek 官方账号**（或填入 API Key）；
-2. 在左侧栏点击 **Superagent** 图标，首屏即进入 **IM → 钉钉工作台**。
+2. 在左侧栏点击 **工作台（Superagent）** 图标，首屏即进入 **钉钉数字员工工作台**。
 
 ---
 
@@ -130,7 +130,7 @@ dsh --profile <profile>
 
 向用户发一条简短的交付说明（300 字以内）：
 
-- **访问入口**：本地工作台地址，以及左侧栏 **Superagent → IM → 钉钉** 入口；
-- **第一次体验建议**：在工作台内任选一条同事私聊或群聊 `@我` 消息，观察 **Superagent 拟稿卡片** 生成过程，点击 **「查看运行轨迹」** 查看「钉钉工作台」原生 Worker 会话，再用一次 **「矫正」** 体验 `MEMORY.md` 跨会话生效；
-- **三条安全使用习惯**：先审后发（善用安全演练熟悉节奏）、随时通过「矫正」沉淀单轨记忆、在 **记忆 → 灵魂（`SOUL.md`）** 写清绝不越界红线；
+- **访问入口**：本地工作台地址，以及左侧栏 **主对话** 与 **钉钉工作台** 入口；
+- **第一次体验建议**：在工作台内任选一条同事私聊或群聊 `@我` 消息，观察 **Superagent 拟稿** 卡片生成回复，点开 **「查看会话」** 查看拟稿对话详情，再试一次 **「矫正」**（直接输入你希望的回复风格，系统会自动记入长期记忆并立即重拟），最后切到另一位同事的对话感受跨会话生效；
+- **三条好用的习惯**：前期先人工审核把关、觉得不够贴合随手点「矫正」沉淀记忆、熟悉后在 **安全与门禁** 配好白名单/黑名单再按需开启 **「一键放行」**；
 - **延伸阅读**：[完整入门安装与使用教程](docs/GETTING_STARTED.md) 与 `docs/000-philosophy.md` – `docs/008-cookbook.md`。
