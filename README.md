@@ -60,35 +60,77 @@
 
 ## 快速安装与启动
 
-### 方式一：让你的 Coding Agent 陪你一步步装好（推荐）
+前置要求：macOS、Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`、钉钉 CLI（`dws`）。
 
-首次安装涉及 DSH Profile 初始化、DeepSeek 账号登录与钉钉 CLI（`dws`）认证，最省心的方式是直接对你的 Coding Agent 说：
+### 路径 A｜已有 DSH（已有自己的 Profile）：一条命令直接安装
+
+**无需新建独立 profile，保留你现有的模型、插件与个性化配置。** 克隆并构建仓库后，在仓库根目录执行一条命令直接装入你当前使用的 profile：
+
+```sh
+git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
+pnpm install --frozen-lockfile && pnpm build
+
+# 一条命令直接装入默认的 web profile
+dsh plugin --profile web add .
+```
+
+> 使用自定义 profile？把上面命令中的 `--profile web` 改为 `--profile <你的profile名>` 即可（DSH `0.3.0-rc.4` 的 `dsh plugin` 必须显式指定 `--profile`）。
+
+首次启用时，在 `~/.dsh/profiles/<profile>/cordis.patch.yml`（默认即 `~/.dsh/profiles/web/cordis.patch.yml`）中补充 3 行本地数据目录配置（保留你原有配置；若文件当前只有 `[]`，直接替换即可；钉钉通道、模型拟稿与记忆目录均已开箱默认启用）：
+
+```yaml
+- id: dsh-superagent
+  config:
+    stateDir: /Users/<你的用户名>/.dsh/data/dsh-im-superagent/state
+```
+
+确认钉钉 CLI 已登录（`dws auth status --readonly`，未登录执行 `dws auth login`），重启 `dsh web`（或 `dsh --profile <你的profile名>`）并刷新浏览器，即可在左侧栏看到 **Superagent（钉钉数字员工工作台）**。
+
+### 路径 B｜从未用过 DSH（从零快速上手）：3 步跑起来
+
+1. **安装 DSH 并完成 DeepSeek 登录**
+
+   ```sh
+   npm install -g @deepseek-ai/dsh@0.3.0-rc.4
+   dsh web
+   ```
+
+   首次运行 `dsh web` 会自动初始化默认的 `web` 环境并在浏览器打开 DSH Web。在页面中完成 **DeepSeek 官方账号登录**（或在 **设置 → 模型** 填写 DeepSeek API Key），随后在终端按 `Ctrl+C` 暂时退出。
+
+2. **一条命令将本插件装入默认 `web` 环境**
+
+   ```sh
+   git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
+   pnpm install --frozen-lockfile && pnpm build
+   dsh plugin --profile web add .
+   ```
+
+   打开 `~/.dsh/profiles/web/cordis.patch.yml`，将默认的 `[]` 替换为以下 3 行（把 `<你的用户名>` 改为本机用户名）：
+
+   ```yaml
+   - id: dsh-superagent
+     config:
+       stateDir: /Users/<你的用户名>/.dsh/data/dsh-im-superagent/state
+   ```
+
+3. **完成钉钉登录并启动 DSH Web，即刻开用**
+
+   ```sh
+   dws auth login
+   dsh web
+   ```
+
+   打开浏览器后，在左侧栏点击 **Superagent**，首屏即进入 **钉钉数字员工工作台**。
+
+### 方式三｜让你的 Coding Agent 陪你一步步装好
+
+如果你更希望由 Coding Agent 自动探测本机环境（已有 DSH 直接装入现有 profile，没有则自动安装并初始化默认 `web`），直接对它说：
 
 > 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
 
-它会每次只问一个简短问题，先给出完整安装计划，待你确认后再自动完成安装与配置（所有账号登录与私密操作均由你在本机终端或浏览器亲自完成）。详细引导协议见 [SETUP.md](SETUP.md)。
+所有账号登录与私密操作均由你在本机终端或浏览器亲自完成，完整协议见 [SETUP.md](SETUP.md)。
 
-### 方式二：手动 4 步快速启动
-
-前置要求：macOS、Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`、已登录的钉钉 CLI（`dws`）。
-
-```sh
-# 1. 安装 DSH 0.3.0-rc.4 并构建本插件
-npm install -g @deepseek-ai/dsh@0.3.0-rc.4
-pnpm install --frozen-lockfile && pnpm build
-
-# 2. 创建独立 DSH Web Profile 并链接本插件（仅全新安装执行一次）
-dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
-dsh plugin --profile im-superagent add "link:$PWD"
-
-# 3. 确认钉钉 CLI（dws）已登录
-dws auth status --readonly
-
-# 4. 启动 DSH Web 工作台（在浏览器登录 DeepSeek 官方账号后，从左侧栏进入工作台）
-dsh --profile im-superagent
-```
-
-> 完整的配置模板、日常使用指南、黑白名单规则与常见问题排错，请阅读 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)**。
+> 更多日常使用指南、黑白名单规则、卸载/升级方法与排错说明，请阅读 **[完整入门安装与使用教程](docs/GETTING_STARTED.md)**。
 
 ---
 
