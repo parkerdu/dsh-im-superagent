@@ -44,72 +44,103 @@ dws profile list
 
 如果 `dws` 尚未登录，请先在本机终端执行 `dws auth login` 完成授权。
 
-### 2.2 一句话让 Coding Agent 自动陪你装好（推荐）
+### 2.2 路径 A：已有 DSH（已有自己的 Profile），一条命令直接安装
 
-直接对你的 Coding Agent 说：
+如果你已经在使用 DSH（例如默认的 `web` 环境或自己的自定义 profile），**不需要另建独立 profile**，直接把本插件装进你现有环境即可，原有的模型、其他插件与 `cordis.patch.yml` 配置都会完整保留：
 
-> 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
+1. **克隆并构建后，一条命令直接装入现有 profile**：
 
-Agent 会逐题确认你的偏好并给出完整计划，待你确认后自动完成依赖构建、独立 Profile 初始化与配置写入（详见 [SETUP.md](../SETUP.md)）。
+   ```sh
+   git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
+   pnpm install --frozen-lockfile && pnpm build
 
-### 2.3 手动安装与首次启动
+   # 装入默认的 web profile
+   dsh plugin --profile web add .
+   ```
 
-1. **安装 DSH `0.3.0-rc.4` 并构建插件**：
+   > 如果你平时使用自定义 profile，把 `--profile web` 改为 `--profile <你的profile名>` 即可（DSH `0.3.0-rc.4` 的 `dsh plugin` 要求显式传入 `--profile`；Electron 桌面端内置的 `desktop` profile 需通过桌面端内置命令或插件页管理）。
+
+2. **补充 3 行本地数据目录配置**：
+
+   打开 `~/.dsh/profiles/<profile>/cordis.patch.yml`（默认即 `~/.dsh/profiles/web/cordis.patch.yml`）。如果文件里已有其他配置，在末尾追加以下 3 行；如果当前只是一个空数组 `[]`，直接替换为这 3 行（将 `<你的用户名>` 改为本机用户名）：
+
+   ```yaml
+   - id: dsh-superagent
+     config:
+       stateDir: /Users/<你的用户名>/.dsh/data/dsh-im-superagent/state
+   ```
+
+   > 其余常用项均已开箱默认启用：钉钉通道（`dingtalkEnabled: true`）、模型拟稿与记忆任务（`dingtalkModelJobs: true`）、`dws` 命令自动查找（`dingtalkCli: dws`）以及默认记忆目录（`~/.dsh/data/dsh-im-superagent/memory`）。若本机有多个钉钉企业账号，或 `dws` 不在默认 `PATH` 中，可按需在同一 `config:` 下补充 `dingtalkProfile` 或 `dingtalkCli`。
+
+3. **重启 DSH Web 并刷新浏览器**：
+
+   确认钉钉 CLI 已登录（`dws auth status --readonly`），重启 `dsh web`（或 `dsh --profile <你的profile名>`）并在浏览器刷新页面，左侧栏就会出现 **Superagent** 图标，点击即进入 **钉钉数字员工工作台**。
+
+### 2.3 路径 B：从未用过 DSH，3 步从零快速上手
+
+1. **第 1 步：安装 DSH 并完成 DeepSeek 账号登录**
 
    ```sh
    npm install -g @deepseek-ai/dsh@0.3.0-rc.4
-   git clone <仓库地址> dsh-im-superagent
-   cd dsh-im-superagent
-   pnpm install --frozen-lockfile
-   pnpm build
+   dsh web
    ```
 
-2. **创建独立的 DSH Web Profile 并挂载本插件**（仅首次安装执行；已有 Profile 请勿重复执行 `--from-default-profile`）：
+   首次运行 `dsh web`（`dsh --profile web` 的官方简写）会自动初始化默认的 `web` 环境并打开浏览器。在页面首页登录你的 **DeepSeek 官方账号**（或在 **设置 → 模型** 填入 DeepSeek API Key），登录完成后在终端按 `Ctrl+C` 暂时退出。
+
+2. **第 2 步：构建并一条命令把本插件装入默认 `web` 环境**
 
    ```sh
-   dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
-   dsh plugin --profile im-superagent add "link:$PWD"
-   mkdir -p ~/.dsh/data/im-superagent/{state,memory}
+   git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
+   pnpm install --frozen-lockfile && pnpm build
+   dsh plugin --profile web add .
    ```
 
-3. **配置 `~/.dsh/profiles/im-superagent/cordis.patch.yml`**（将其中的 `<HOME>` 与 `<DWS_PATH>` 替换为你的实际路径，例如通过 `which dws` 获取，端口可设为任意空闲本地端口如 `58210`）：
+   打开 `~/.dsh/profiles/web/cordis.patch.yml`，将默认的 `[]` 替换为以下 3 行（把 `<你的用户名>` 改为本机用户名）：
 
    ```yaml
-   - id: webserver
-     config:
-       host: 127.0.0.1
-       port: 58210
-   - id: dsh-superagent-github
-     disabled: true
-   - id: dsh-superagent-feishu
-     disabled: true
    - id: dsh-superagent
      config:
-       stateDir: <HOME>/.dsh/data/im-superagent/state
-       memoryDir: <HOME>/.dsh/data/im-superagent/memory
-       dingtalkEnabled: true
-       dingtalkModelJobs: true
-       dingtalkCli: <DWS_PATH>
+       stateDir: /Users/<你的用户名>/.dsh/data/dsh-im-superagent/state
    ```
 
-4. **启动工作台并登录 DeepSeek 官方账号**：
+3. **第 3 步：完成钉钉登录并启动 DSH Web，即刻开用**
 
    ```sh
-   dsh --profile im-superagent
+   dws auth login
+   dsh web
    ```
 
-   在浏览器打开终端输出的本地访问地址后：
-   - 点击首页登录入口，使用你的 **DeepSeek 官方账号** 登录（或在模型设置中添加 API Key）；
-   - 点击左侧栏 **工作台（Superagent）** 图标，首屏即为 **钉钉数字员工工作台**。
+   浏览器打开后，点击左侧栏 **Superagent** 图标，首屏即为 **钉钉数字员工工作台**。
 
-### 2.4 本地数据目录说明
+### 2.4 可选方式：Coding Agent 引导安装、独立 Profile 与卸载
 
-所有运行状态与记忆均保存在你本机私有目录中，升级或备份时建议成对保留：
+- **让 Coding Agent 陪你装好**：直接对你的 Coding Agent 说：
+
+  > 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
+
+  Agent 会自动探测本机是否已有 DSH 与已有 profile，优先装入现有环境，无则引导安装 DSH 到默认 `web`（详见 [SETUP.md](../SETUP.md)）。
+
+- **如需单独隔离运行（可选）**：仅当你希望把钉钉工作台与日常 DSH 会话分开启停时，可新建一个独立 profile（仅首次创建时运行 `--from-default-profile`，之后切勿重复执行以免覆盖配置）：
+
+  ```sh
+  dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
+  dsh plugin --profile im-superagent add .
+  ```
+
+  按 2.2 节在 `~/.dsh/profiles/im-superagent/cordis.patch.yml` 中写入 `stateDir`（如需自定义端口可追加 `webserver` 配置），再运行 `dsh --profile im-superagent` 即可。
+
+- **升级与卸载**：
+  - 升级：在仓库目录执行 `git pull && pnpm install --frozen-lockfile && pnpm build`，随后重启 `dsh web`（或对应 profile）；
+  - 卸载：执行 `dsh plugin --profile web remove dsh-superagent`（自定义 profile 替换为对应名称）即可干净移除插件，本机数据目录默认保留以便备份。
+
+### 2.5 本地数据目录说明
+
+所有运行状态与记忆均保存在你本机私有目录中（首次启动自动创建），升级或备份时建议成对保留：
 
 | 目录 | 用途 |
 | --- | --- |
-| `~/.dsh/data/im-superagent/state/` | 本地消息归档、待审草稿、黑白名单与放行状态 |
-| `~/.dsh/data/im-superagent/memory/` | 全账号共享的纯 Markdown 记忆（`SOUL.md`、`MEMORY.md`、`memory/<topic>.md`、`memory/archive.md`） |
+| `~/.dsh/data/dsh-im-superagent/state/` | 本地消息归档、待审草稿、黑白名单与放行状态（由 `stateDir` 指定） |
+| `~/.dsh/data/dsh-im-superagent/memory/` | 全账号共享的纯 Markdown 记忆（`SOUL.md`、`MEMORY.md`、`memory/<topic>.md`、`memory/archive.md`） |
 
 ---
 
@@ -176,12 +207,14 @@ Agent 会逐题确认你的偏好并给出完整计划，待你确认后自动�
 
 | 现象 / 报错 | 常见原因 | 解决方法 |
 | --- | --- | --- |
+| `dsh plugin add .` 报错缺少 `--profile` | DSH `0.3.0-rc.4` 的 `dsh plugin` 必须显式指定 `--profile <name>` | 改为 `dsh plugin --profile web add .`（自定义 profile 则替换为你的 profile 名） |
+| 启动日志提示 `$.stateDir missing required value` | Profile 的 `cordis.patch.yml` 尚未配置 `dsh-superagent` 的本地数据目录 | 按 2.2 节在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 中补充 `stateDir`（绝对路径）后重启 `dsh` |
 | 打开工作台提示未登录 | 浏览器尚未完成 DSH 本机引导登录，或清理了 Cookie | 通过终端启动后打印的本机链接重新打开浏览器即可 |
 | 草稿提示未通过审核或需复核 | 草稿内容可能涉及未经确认的承诺、未核验链接或信息已更新 | 查看卡片上的提示原因，点击「编辑」或「矫正」调整后再发送 |
 | 钉钉连接显示未登录或不可用 | `dws` 登录会话过期、未登录或未加入 `PATH` | 终端运行 `which dws` 与 `dws auth status --readonly`，重新执行 `dws auth login` 后在面板点击「刷新状态」 |
-| 启动提示端口已被占用 | `cordis.patch.yml` 中配置的本地端口正被其他程序使用 | 修改 `webserver.port` 为其他空闲本地端口后重新启动 `dsh --profile im-superagent` |
+| 启动提示端口已被占用 | 默认或自定义本地端口正被其他程序使用 | 启动时临时指定空闲端口（如 `dsh web --port 8080`），或在 `cordis.patch.yml` 中修改 `webserver.port` 后重启 |
 | 开启一键放行后想临时全部暂停 | 需要先暂停自动回复，同时不想丢失配好的黑白名单 | 点击右上角 **「急停」** 或 **安全与门禁 → 全部急停**，设置会完整保留，后续可一键恢复 |
-| 升级前如何备份数据 | 跨版本升级前希望保留完整聊天记录与记忆文件 | 先停止 `dsh` 进程，成对备份 `~/.dsh/data/im-superagent/state/` 与 `memory/` 目录后再更新构建 |
+| 升级前如何备份数据 | 跨版本升级前希望保留完整聊天记录与记忆文件 | 先停止 `dsh` 进程，成对备份 `~/.dsh/data/dsh-im-superagent/state/` 与 `memory/` 目录后再更新构建 |
 
 ---
 
