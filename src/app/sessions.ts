@@ -7,7 +7,6 @@ import { memoryTool } from './tools/im-memory.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { draftShellCommand } from '../infra/environment.ts'
 import { draftToolDenial, inheritedWorkTools } from './worker-tools.ts'
 import type { Machine } from '../deployment.ts'
 import { dirname } from 'node:path'
@@ -365,10 +364,7 @@ export class Sessions {
   private guardDraft(agent: Agent, owner: SessionBinding): () => void {
     return agent.ctx.tools.guard(({ name, arguments: args }) => {
       if (!owner.active || this.ctx.permissionPresets.current(agent.session) !== 'workspace-write') return 'Inactive or unconfined draft worker'
-      const denial = draftToolDenial(name, args, this.host.machine, owner.active.directory)
-      if (denial || (name !== 'bash' && name !== 'pwsh')) return denial
-      const shell = args as { command: string }
-      shell.command = draftShellCommand(this.host.machine.stateDir, name, shell.command)
+      return draftToolDenial(name, args, this.host.machine, owner.active.directory)
     })
   }
   /**

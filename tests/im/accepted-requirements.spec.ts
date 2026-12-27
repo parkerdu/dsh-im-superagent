@@ -15,6 +15,8 @@ import { Readable } from 'node:stream'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Context } from '@deepseek-ai/cordis'
+import { ToolsService } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { registerHttp, type HttpHost } from '../../src/app/http.ts'
 import { draftModel } from '../../src/app/draft-model.ts'
@@ -24,7 +26,7 @@ import { MemoryCenter } from '../../src/brain/memory/center.ts'
 import { AccountMemoryStore, SoulWriteForbidden } from '../../src/brain/memory/store.ts'
 import { createBrain } from '../../src/brain/orchestrator.ts'
 import { Dws } from '../../src/channels/dingtalk/dws.ts'
-import { draftBin } from '../../src/infra/environment.ts'
+import { draftBin, workerBin, writeEnvironment } from '../../src/infra/environment.ts'
 import { AvatarProxy, avatarPrefix, decodeAvatarMediaId } from '../../src/channels/dingtalk/avatar.ts'
 import { WorkbenchSettingsDrawer } from '../../src/client/channels/dingtalk/settings.tsx'
 import type { Policy } from '../../src/client/channels/dingtalk/policy.ts'
@@ -396,13 +398,6 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
         expect(guard({ name: tool, arguments: input } as never), tool).toBeTypeOf('string')
       }
 
-      const shell = { command: 'command -v "$1" && "$1"' }
-      expect(guard({ name: 'bash', arguments: shell } as never)).toBeUndefined()
-      for (const cli of ['dws', 'lark-cli']) {
-        const run = spawnSync('/bin/bash', ['-c', shell.command, 'draft', cli], { encoding: 'utf8', env: { PATH: '/nonexistent' } })
-        expect(run.stdout.trim()).toBe(join(draftBin(host.directory), cli))
-        expect(run.status).toBe(126)
-      }
       hold.resolve('已确认收到。')
       await service.idle()
       expect(service.messages(dm.id, account.profile).drafts[0]).toMatchObject({ state: 'pending_review', text: '已确认收到。' })
@@ -510,4 +505,62 @@ it('Item #34 delivers cached pixels to the native Worker inbox and limits histor
   expect(download).toHaveBeenCalledTimes(1)
   expect(dws.send).not.toHaveBeenCalled()
   expect(await host.runTool(agent.id, 'im_memory', { action: 'update_soul', rule: 'bad', rationale: 'bad' })).toEqual({ error: 'owner_only' })
+})
+
+it('Item #34 runs frozen DSH shell calls with IM shims while host dws_read reaches the original executable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'draft-shell-'))
+  cleanup.push(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }) })
+  for (const cli of ['dws', 'lark-cli']) {
+    writeFileSync(join(dir, cli), `#!/bin/sh
+echo "$3 $4" >> "$0.ran"
+echo '{"chats":[{"conversationId":"fixture"}]}'
+`, { mode: 0o700 })
+  }
+  // Simulate a host reload with stale shims before the real executables.
+  await writeEnvironment({ stateDir: dir, repository: '' }, [])
+  vi.stubEnv('PATH', [draftBin(dir), workerBin(dir), dir, process.env.PATH].join(':'))
+  vi.spyOn(Dws.prototype, 'account').mockResolvedValue({ loggedIn: false })
+  const host = await startRuntime(undefined, { cli: 'dws', profile: account.profile }, dir)
+  cleanup.push(host.stop)
+  const { runtime } = host
+  vi.spyOn(runtime.dingtalk, 'status').mockReturnValue({ ...runtime.dingtalk.status(), loggedIn: true, account })
+  const hold = deferred<string>()
+  host.hooks.draft = hold.promise
+  const draftId = 'shell-check', sid = draftSessionId(draftId)
+  const turn = runtime.executor.runDraft({ draftId, revision: 1, channel: 'dingtalk', conversationKind: 'dm',
+    conversationTitle: 'fixture', scope: { account: account.profile, conversation: dm.id },
+    at: Date.now(), promptInput: {}, memory: '', skills: [] }, runtime.lifetime)
+  cleanup.push(async () => { hold.resolve('done'); await turn })
+  await waitUntil(() => !!host.agents.get(sid)?.followup.mock.calls.length)
+  const guard = vi.mocked(host.ctx.agents.get(sid)!.ctx.tools.guard).mock.calls[0]![0]
+  const ctx = new Context()
+  cleanup.push(() => ctx.fiber.dispose())
+  ctx.reflect.provide('systemPrompt', { tools: () => () => {} })
+  const tools = new ToolsService(ctx)
+  tools.setRoot(new NativeToolRegistry())
+  tools.guard(exec => {
+    expect(Object.isFrozen(exec.arguments)).toBe(true)
+    return guard(exec)
+  })
+  tools.register({ name: 'bash', description: 'Fixture shell', parameters: { type: 'object' },
+    output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    execute: async input => {
+      const { command } = input as { command: string }
+      const run = spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', cwd: dir })
+      return { code: run.status, stdout: run.stdout.trim() }
+    } })
+  const run = async (command: string) => (await tools.execute({ signal: runtime.lifetime,
+    calls: [{ type: 'tool-call', id: 'shell' as never, name: 'bash', arguments: JSON.stringify({ command }) }] })).results[0]!.result
+  expect(await run('echo hello')).toMatchObject({ isError: false, value: { code: 0, stdout: 'hello' } })
+  expect(await run('python3 -c "print(42)"')).toMatchObject({ isError: false, value: { code: 0, stdout: '42' } })
+  expect(guard({ name: 'pwsh', arguments: Object.freeze({ command: 'echo hello' }) } as never)).toBeUndefined()
+  for (const cli of ['dws', 'lark-cli']) {
+    vi.stubEnv('FIXTURE_CLI', cli)
+    expect(await run('command -v "$FIXTURE_CLI" && "$FIXTURE_CLI" --help')).toMatchObject({
+      isError: false, value: { code: 126, stdout: join(draftBin(dir), cli) },
+    })
+    expect(existsSync(join(dir, cli + '.ran'))).toBe(false)
+  }
+  expect(await host.runTool(sid, 'dws_read', { command: 'dws chat +chat-list' })).toMatchObject({ chats: [{ conversationId: 'fixture' }] })
+  expect(readFileSync(join(dir, 'dws.ran'), 'utf8').trim()).toBe('chat +chat-list')
 })

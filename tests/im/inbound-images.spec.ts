@@ -130,6 +130,16 @@ it('allows only six structured DWS reads and keeps ordinary workspace shells whi
   expect(guard('im_memory', { action: 'update_soul' })).toBeTruthy()
 })
 
+it('admits the exact draft root under .dsh without opening siblings or parents', () => {
+  const stateDir = '/home/test/.dsh/data/dsh-im-superagent/state'
+  const directory = join(stateDir, 'im-workspaces/dingtalk/im-draft-123')
+  for (const path of [directory, directory + '-other', directory + '/..']) {
+    for (const [name, args] of [['glob', { path }], ['grep', { path, pattern: 'hi' }], ['bash', { command: 'ls ' + path }]] as const) {
+      expect(draftToolDenial(name, args, { stateDir } as never, directory) === undefined).toBe(path === directory)
+    }
+  }
+})
+
 it('queues a fourth distinct download behind active thumbnails and cancels abandoned waiters', async () => {
   const release = Promise.withResolvers<void>()
   const fetch = vi.fn(async () => { await release.promise; return { type: 'image/png' as const, body: png } })

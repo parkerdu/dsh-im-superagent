@@ -76,9 +76,14 @@ export function draftToolDenial(name: string, input: unknown, machine: Machine, 
       }
     }
   }
-  if (checked.workdir === directory) checked.workdir = '.'
-  if (typeof checked.command === 'string') checked.command = checked.command.replace(/['"\\]/g, '')
-  const text = JSON.stringify(checked).replaceAll('\\\\', '/').replaceAll(directory + '/', './')
+  if (typeof checked.command === 'string') {
+    checked.command = checked.command.replace(/['"\\]/g, '').replaceAll(directory, (match, offset: number, source: string) => {
+      const before = source[offset - 1], after = source[offset + match.length]
+      return (!before || /[\s=|;&(]/.test(before)) && (!after || /[/\s|;&)]/.test(after)) ? '.' : match
+    })
+  }
+  const text = JSON.stringify(checked, (_key, value) => value === directory ? '.' : value)
+    .replaceAll('\\\\', '/').replaceAll(directory + '/', './')
   const { memoryDir, cli } = machine.dingtalk ?? {}
   if (sensitive.test(text) || text.includes(home + sep) || (memoryDir && text.includes(memoryDir)) ||
     text.includes(machine.stateDir) || /(?:^|[\s"'/])\.\.(?:\/|[\s"'])/.test(text)) return 'Host data is protected'

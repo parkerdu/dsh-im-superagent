@@ -73,18 +73,9 @@ async function own(file: string, text: string, mode = 0o644): Promise<void> {
   await rename(temporary, file)
 }
 
-/** Only native draft shells prepend this directory. Host-side DWS keeps its resolved executable. */
-export function draftShellCommand(stateDir: string, shell: string, command: string): string {
-  const dir = draftBin(stateDir)
-  if (dir.includes(delimiter)) throw new Error('Invalid draft PATH')
-  if (shell === 'pwsh') {
-    return `$env:PATH = '${dir.replaceAll("'", "''")}' + [IO.Path]::PathSeparator + $env:PATH\n${command}`
-  }
-  return `export PATH=${shellQuote(dir)}:"$PATH"\n${command}`
-}
-
 async function writeDraftShims(stateDir: string) {
   const dir = draftBin(stateDir)
+  if (dir.includes(delimiter)) throw new Error('Invalid draft PATH')
   await mkdir(dir, { recursive: true, mode: 0o700 })
   if (!(await lstat(dir)).isDirectory()) throw new SetupError('foreignFile', { file: dir })
   for (const name of ['dws', 'lark-cli']) {
@@ -139,8 +130,10 @@ export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' |
 }
 
 /** Applies environment overrides and prepends worker shims to `process.env.PATH`, returning a restore callback. */
-export function applyEnvironment(variables: Record<string, string | undefined>, stateDir: string, path: string): () => void {
-  const values = { ...variables, PATH: [workerBin(stateDir), path].join(delimiter) }
+export function applyEnvironment(variables: Record<string, string | undefined>, stateDir: string, path: string, protectIM = false): () => void {
+  const bins = [workerBin(stateDir), path]
+  if (protectIM) bins.unshift(draftBin(stateDir))
+  const values = { ...variables, PATH: bins.join(delimiter) }
   const previous = Object.fromEntries(Object.keys(values).map(name => [name, process.env[name]]))
   const apply = (env: Record<string, string | undefined>): void => { for (const [name, value] of Object.entries(env)) { if (value === undefined) delete process.env[name]; else process.env[name] = value } }
   apply(values)

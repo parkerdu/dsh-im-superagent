@@ -104,16 +104,16 @@ export class Runtime extends Service implements SourceHost {
     try {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
+      const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       let dws: Dws | undefined
       if (machine.dingtalk) {
-        try { dws = new Dws(executable(machine.dingtalk.cli, process.env.PATH ?? ''), machine.stateDir, this.lifetime, machine.dingtalk.profile) }
+        try { dws = new Dws(executable(machine.dingtalk.cli, setup.commandEnvironment.PATH ?? ''), machine.stateDir, this.lifetime, machine.dingtalk.profile) }
         catch { /* The workbench remains available while the CLI is missing. */ }
       }
       archive = this.archive = openArchive(machine.stateDir)
       this.dingtalk = new DingTalk(archive.db, archive.atomic, dws, draftModel(ctx, () => store.settings()),
         machine.dingtalk ? machine.dingtalk.memoryDir : join(machine.stateDir, 'memory'), Date.now, 2000, report, machine.dingtalk?.profile, !!machine.dingtalk, machine.dingtalk?.approvalDigest,
         undefined, !!machine.dingtalk && machine.dingtalk.modelJobs !== false, undefined, { runDraft: (req, signal) => this.executor.runDraft(req, signal) })
-      const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
       const feishu = () => setup.configured() && !!setup.deployment.feishu
