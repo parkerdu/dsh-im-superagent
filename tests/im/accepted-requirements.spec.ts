@@ -449,12 +449,13 @@ it('Item #34 delivers cached pixels to the native Worker inbox and limits histor
   vi.spyOn(Dws.prototype, 'account').mockResolvedValue({ loggedIn: false })
   const host = await startRuntime(undefined, { cli: '/usr/bin/true', profile: account.profile })
   cleanup.push(host.stop)
-  const archive = openArchive(host.directory)
+  const serviceDir = mkdtempSync(join(host.directory, 'inbound-'))
+  const archive = openArchive(serviceDir)
   cleanup.push(() => archive.close())
   const body = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZ0AAAAASUVORK5CYII=', 'base64')
   const download = vi.fn(async () => ({ type: 'image/png' as const, body }))
   const dws = Object.assign(new MockDws(), { media: new MediaProxy(host.runtime.lifetime, download) })
-  const service = new DingTalk(archive.db, archive.atomic, dws, async () => ({ entries: [] }), join(host.directory, 'memory'),
+  const service = new DingTalk(archive.db, archive.atomic, dws, async () => ({ entries: [] }), join(serviceDir, 'memory'),
     Date.now, 20, () => {}, account.profile, true, undefined, 50, true, undefined, host.runtime.executor)
   cleanup.push(() => service.stop())
   const ref = { attachmentId: sha(body), bytes: body.length, mediaType: 'image/png', width: 1, height: 1 }

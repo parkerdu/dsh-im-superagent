@@ -278,7 +278,10 @@ export async function startRuntime(seed?: (store: Store) => void, dingtalk?: Mac
   seeded.saveSettings(SettingsSchema.parse({ ...seeded.settings(), sources }))
   seed?.(seeded)
   seeded.close()
-  const runtime = new Runtime(ctx, testMachine({ stateDir: directory, dingtalk }), vi.fn())
+  const runtime = new Runtime(ctx, testMachine({
+    stateDir: directory,
+    dingtalk: dingtalk && { ...dingtalk, memoryDir: dingtalk.memoryDir ?? join(directory, 'memory') },
+  }), vi.fn())
   await runtime.ready
   runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
   const settings = runtime.store.settings()
