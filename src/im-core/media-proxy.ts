@@ -6,6 +6,7 @@ export const mediaIdPattern = /^[@$](?!.*\.\.)[A-Za-z0-9_+=/.-]{6,256}$/
 export const maxMediaBytes = 2 * 1024 * 1024
 const cacheLifetime = 10 * 60_000
 const failureDelay = 20_000
+const maxConcurrent = 3
 
 export const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 export type ImageType = typeof imageTypes[number]
@@ -129,14 +130,21 @@ export class MediaProxy {
     if (!entry.pending) {
       // Four browser loads can race a draft prefetch. Wait for a slot rather
       // than caching or displaying a false download failure under contention.
-      if (this.active >= 3) {
+      if (this.active >= maxConcurrent) {
         if (this.waiting.size >= 24) return
         const next = Promise.withResolvers<void>()
         this.waiting.add(next.resolve)
-        try { await until(next.promise, AbortSignal.any([signal, this.signal, AbortSignal.timeout(15_000)])) }
-        catch { return }
-        finally { this.waiting.delete(next.resolve) }
-        return this.read(profile, key, signal)
+        try {
+          await until(next.promise, AbortSignal.any([signal, this.signal, AbortSignal.timeout(15_000)]))
+        } catch {
+          this.waiting.delete(next.resolve)
+          this.wakeNext()
+          return
+        }
+        // read reserves synchronously. A cached or shared result leaves this slot free.
+        const result = this.read(profile, key, signal)
+        this.wakeNext()
+        return result
       }
       this.active++
       delete entry.image
@@ -156,8 +164,7 @@ export class MediaProxy {
           this.active--
           delete entry.pending
           delete entry.cancel
-          const wake = this.waiting.values().next().value
-          if (wake) { this.waiting.delete(wake); wake() }
+          this.wakeNext()
         })
     }
     entry.consumers++
@@ -167,6 +174,12 @@ export class MediaProxy {
       entry.consumers--
       if (!entry.consumers && signal.aborted) entry.cancel?.abort()
     }
+  }
+
+  private wakeNext() {
+    if (this.active >= maxConcurrent) return
+    const wake = this.waiting.values().next().value
+    if (wake) { this.waiting.delete(wake); wake() }
   }
 
   private trimImages() {

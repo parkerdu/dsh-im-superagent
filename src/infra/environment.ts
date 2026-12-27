@@ -17,6 +17,7 @@ const LEGACY_MARKERS = ['dsh-tag', 'dsh-go', 'dsh-freelancer'].map(name => `# Wr
 /** Commands workers need, which `blockedCommands` cannot block: the shims and git. */
 export const WORKER_COMMANDS: readonly string[] = ['gh', 'git', 'lark-cli']
 export const workerBin = (stateDir: string): string => join(stateDir, 'worker-bin')
+export const draftBin = (stateDir: string): string => join(stateDir, 'draft-bin')
 export const workerGitConfig = (stateDir: string): string => join(stateDir, 'worker-gitconfig')
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 const gitQuote = (value: string): string => `"${value.replace(/[\\"]/g, char => `\\${char}`)}"`
@@ -72,12 +73,34 @@ async function own(file: string, text: string, mode = 0o644): Promise<void> {
   await rename(temporary, file)
 }
 
+/** Only native draft shells prepend this directory. Host-side DWS keeps its resolved executable. */
+export function draftShellCommand(stateDir: string, shell: string, command: string): string {
+  const dir = draftBin(stateDir)
+  if (dir.includes(delimiter)) throw new Error('Invalid draft PATH')
+  if (shell === 'pwsh') {
+    return `$env:PATH = '${dir.replaceAll("'", "''")}' + [IO.Path]::PathSeparator + $env:PATH\n${command}`
+  }
+  return `export PATH=${shellQuote(dir)}:"$PATH"\n${command}`
+}
+
+async function writeDraftShims(stateDir: string) {
+  const dir = draftBin(stateDir)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  if (!(await lstat(dir)).isDirectory()) throw new SetupError('foreignFile', { file: dir })
+  for (const name of ['dws', 'lark-cli']) {
+    const file = join(dir, name)
+    if (process.platform === 'win32') await own(file + '.cmd', `@echo off\r\n${MARKER}\r\nexit /b 126\r\n`, 0o700)
+    else await own(file, `#!/bin/sh\n${MARKER}\necho 'Direct IM access denied' >&2\nexit 126\n`, 0o700)
+  }
+}
+
 /**
  * Atomically writes worker CLI shims and the isolated git configuration file into the state directory, refusing to overwrite foreign files.
  * Each shim strips the shim directory from PATH before exec so wrapper scripts resolving `gh` or `lark-cli` by name reach the real binary.
  */
 export async function writeEnvironment(deployment: Pick<Deployment, 'stateDir' | 'repository' | 'github' | 'feishu'>, blockedCommands: readonly string[]): Promise<void> {
   const { stateDir, github, feishu } = deployment
+  await writeDraftShims(stateDir)
   const dir = workerBin(stateDir)
   await mkdir(dir, { recursive: true })
   const before = await readdir(dir)

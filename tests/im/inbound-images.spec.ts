@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -60,6 +60,9 @@ it('shares scoped cached images, prioritizes the source and quote, rejects overs
 it('degrades to a retriable owner notice with no reply, and cleans old archive rows on read', async () => {
   const f = await fixture(undefined, mock => Object.assign(mock, { media: new MediaProxy(signal, async () => undefined) }))
   try {
+    const release = f.service.releases.change(account.profile, { globalEnabled: true }, true, f.auth)
+    expect(release).toMatchObject({ releasePolicy: { globalEnabled: true }, releasePaused: false })
+    f.advance(1000)
     f.ingest('failed', { text: token + hint })
     await f.service.idle()
     expect(f.draft()).toMatchObject({ state: 'generation_failed', draftError: expect.stringContaining('图片读取失败') })
@@ -103,7 +106,7 @@ else if(args[4]==='download-media'&&(statSync('.').mode&511)===448&&args.include
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-it('allows only six structured DWS reads and rejects write operations, scripts, overrides, command composition and soul edits', () => {
+it('allows only six structured DWS reads and keeps ordinary workspace shells while rejecting direct IM and protected data', () => {
   const guard = (name: string, args: unknown) => draftToolDenial(name, args, { stateDir: '/test-state' } as never, '/draft')
   for (const input of [{ command: 'dws chat +chat-list' }, { command: 'dws chat search', query: '评审' },
     { command: 'dws chat message list', conversationId: target.conversation }, { command: 'dws chat message search', query: '内容' },
@@ -115,9 +118,15 @@ it('allows only six structured DWS reads and rejects write operations, scripts, 
     expect(guard('dws_read', { command: 'dws chat message ' + op })).toBeTruthy()
   }
   for (const command of ['dws chat +messages-send', 'dws chat message list; echo bad', 'dws chat message list\nsh x',
-    'd""ws chat message reply', 'sh payload', 'python -c "exec(x)"', 'echo ZHdz | base64 -d | sh', 'eval "$x"', 'echo ok > SOUL.md']) {
+    'd""ws chat message reply', 'lark-cli im send', 'curl https://api.dingtalk.com/send', 'curl https://127.0.0.1/',
+    'echo ok > SOUL.md', 'cat .dsh/.credentials.yaml', 'cat ../notes', 'cat MEMORY.md']) {
     for (const tool of ['bash', 'pwsh', 'dws_read']) expect(guard(tool, { command })).toBeTruthy()
   }
+  for (const command of ['python3 scripts/check.py', 'node -e "console.log(1)"', 'cat data/input | wc -l', 'curl -fsS https://example.org/data']) {
+    expect(guard('bash', { command, workdir: 'sub/dir' })).toBeUndefined()
+  }
+  expect(guard('pwsh', { command: 'node ./scripts/run.js', workdir: '/draft/scripts' })).toBeUndefined()
+  expect(guard('bash', { command: 'pwd', sandbox_permissions: 'danger-full-access' })).toBeTruthy()
   expect(guard('im_memory', { action: 'update_soul' })).toBeTruthy()
 })
 
@@ -136,4 +145,46 @@ it('queues a fourth distinct download behind active thumbnails and cancels aband
   release.resolve()
   expect((await Promise.all([...first, fourth])).every(image => image?.body.equals(png))).toBe(true)
   expect(fetch).toHaveBeenCalledTimes(4)
+})
+
+it('allows only read_image to use the current DSH attachment tree without traversal or links', () => {
+  const root = mkdtempSync(join(tmpdir(), 'draft-image-'))
+  const home = join(root, '.dsh', 'runtime', 'dsh-home')
+  const dir = join(home, 'attachments')
+  const file = join(dir, 'image.png')
+  const check = (file_path: string, tool = 'read_image') =>
+    draftToolDenial(tool, { file_path }, { stateDir: '/test-state' } as never, '/draft')
+  vi.stubEnv('DSH_HOME', home)
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(file, png)
+    writeFileSync(join(home, '.credentials.yaml'), 'private')
+    symlinkSync(join(home, '.credentials.yaml'), join(dir, 'escape.png'))
+    expect(check(file)).toBeUndefined()
+    expect(check(file, 'read')).toBeTruthy()
+    for (const path of [join(home, '.credentials.yaml'), join(dir, 'escape.png'), dir + '/../attachments/image.png',
+      join(root, '.dsh', 'other', 'attachments', 'image.png')]) expect(check(path)).toBeTruthy()
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
+})
+
+it('passes a free slot past duplicate queued keys before the shared download completes', async () => {
+  const gates = new Map(['a', 'b', 'c', 'd', 'e'].map(id => [id, Promise.withResolvers<void>()]))
+  const started: string[] = []
+  const proxy = new MediaProxy(signal, async ({ messageId }) => {
+    started.push(messageId)
+    await gates.get(messageId)!.promise
+    return { type: 'image/png', body: png }
+  })
+  const loads = ['a', 'b', 'c', 'd', 'd', 'e'].map(messageId => proxy.fetch({ ...target, messageId }, signal))
+  try {
+    gates.get('a')!.resolve()
+    await loads[0]
+    gates.get('b')!.resolve()
+    await loads[1]
+    await new Promise(resolve => setImmediate(resolve))
+    expect(started).toEqual(['a', 'b', 'c', 'd', 'e'])
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
+    await Promise.all(loads)
+  }
 })

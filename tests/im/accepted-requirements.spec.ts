@@ -2,6 +2,7 @@
  * Zero-Token Deterministic Regression Suite for Owner-Accepted Requirements.
  * Locks Items #24, #25, #26, #28, #29, #30, and #34 in millisecond-level tests without spending LLM tokens.
  */
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
@@ -22,6 +23,8 @@ import { inheritedWorkTools } from '../../src/app/worker-tools.ts'
 import { MemoryCenter } from '../../src/brain/memory/center.ts'
 import { AccountMemoryStore, SoulWriteForbidden } from '../../src/brain/memory/store.ts'
 import { createBrain } from '../../src/brain/orchestrator.ts'
+import { Dws } from '../../src/channels/dingtalk/dws.ts'
+import { draftBin } from '../../src/infra/environment.ts'
 import { AvatarProxy, avatarPrefix, decodeAvatarMediaId } from '../../src/channels/dingtalk/avatar.ts'
 import { WorkbenchSettingsDrawer } from '../../src/client/channels/dingtalk/settings.tsx'
 import type { Policy } from '../../src/client/channels/dingtalk/policy.ts'
@@ -393,6 +396,13 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
         expect(guard({ name: tool, arguments: input } as never), tool).toBeTypeOf('string')
       }
 
+      const shell = { command: 'command -v "$1" && "$1"' }
+      expect(guard({ name: 'bash', arguments: shell } as never)).toBeUndefined()
+      for (const cli of ['dws', 'lark-cli']) {
+        const run = spawnSync('/bin/bash', ['-c', shell.command, 'draft', cli], { encoding: 'utf8', env: { PATH: '/nonexistent' } })
+        expect(run.stdout.trim()).toBe(join(draftBin(host.directory), cli))
+        expect(run.status).toBe(126)
+      }
       hold.resolve('已确认收到。')
       await service.idle()
       expect(service.messages(dm.id, account.profile).drafts[0]).toMatchObject({ state: 'pending_review', text: '已确认收到。' })
@@ -440,8 +450,9 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
   })
 })
 
-it('Item #34 passes cached inbound pixels through the native Worker inbox without IM tool calls or CLI text', async () => {
-  const host = await startRuntime()
+it('Item #34 delivers cached pixels to the native Worker inbox and limits history images to the remaining quota', async () => {
+  vi.spyOn(Dws.prototype, 'account').mockResolvedValue({ loggedIn: false })
+  const host = await startRuntime(undefined, { cli: '/usr/bin/true', profile: account.profile })
   cleanup.push(host.stop)
   const archive = openArchive(host.directory)
   cleanup.push(() => archive.close())
@@ -453,10 +464,16 @@ it('Item #34 passes cached inbound pixels through the native Worker inbox withou
   cleanup.push(() => service.stop())
   const ref = { attachmentId: sha(body), bytes: body.length, mediaType: 'image/png', width: 1, height: 1 }
   const saveImages = vi.fn(async () => [ref])
+  const saveImage = vi.fn(async () => ref)
+  const read = vi.spyOn(Dws.prototype, 'readHistory').mockResolvedValue({ bitmap: { type: 'image/png', body } })
+  vi.spyOn(host.runtime.dingtalk, 'status').mockReturnValue({ ...host.runtime.dingtalk.status(), loggedIn: true, account })
+  const hold = deferred<string>()
+  host.hooks.draft = hold.promise
+  cleanup.push(() => hold.resolve('done'))
   const ensure = host.runtime.sessions.ensure.bind(host.runtime.sessions)
   vi.spyOn(host.runtime.sessions, 'ensure').mockImplementation(async (...args) => {
     const agent = await ensure(...args)
-    agent.ctx.reflect.provide('attachments', { saveImages })
+    agent.ctx.reflect.provide('attachments', { saveImages, saveImage })
     return agent
   })
   service.start()
@@ -464,7 +481,22 @@ it('Item #34 passes cached inbound pixels through the native Worker inbox withou
   const conversation = 'cid/Demo+Img='
   const raw = event('test-image', { text: '看看 [图片消息](mediaId=$demoPic01) 注意：如需下载使用 dws chat message download-media 命令下载' })
   dws.listeners.get('all-direct')!.receive({ ...raw, conversation_id: conversation })
+  await waitUntil(() => host.deliveries.mock.calls.length > 0)
+  const sid = host.deliveries.mock.calls[0]![0].sessionId
+  const args = { command: 'dws chat message download-media', messageId: 'history' }
+  const history = () => host.runTool(sid, 'dws_read', args)
+  const tool = host.tools.get(sid)!.get('dws_read')! as unknown as { output: { render(args: unknown, value: unknown): unknown } }
+  expect(read).not.toHaveBeenCalled()
+  const result = await history()
+  expect(tool.output.render(args, result)).toEqual([{ type: 'text', text: JSON.stringify({ image: ref }) }, { type: 'image', attachment: ref }])
+  expect(read).toHaveBeenCalledWith({ account: account.profile, conversation }, args, expect.any(AbortSignal))
+  expect(saveImage).toHaveBeenCalledWith({ data: body, mediaType: 'image/png' })
+  expect(await history()).toEqual({ image: ref })
+  expect(await history()).toEqual({ error: 'image_limit' })
+  expect(read).toHaveBeenCalledTimes(2)
+  hold.resolve('done')
   await service.idle()
+  expect(await history()).toEqual({ error: 'inactive_draft' })
   const page = service.messages(conversation, account.profile)
   const draft = page.drafts[0]!
   expect(draft.state).toBe('pending_review')
