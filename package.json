@@ -1,10 +1,29 @@
 {
-  "name": "dsh-superagent",
-  "author": "DeepSeek Harness Team <team@dsh.dev>",
-  "license": "MIT",
+  "name": "dsh-im-superagent",
   "version": "0.1.0",
-  "private": true,
-  "description": "IM Superagent combines a DingTalk workbench and Superagent ticket orchestration in one DeepSeek Harness bundle.",
+  "description": "DingTalk inbox, AI drafts and human review for DeepSeek Harness. 钉钉工作台，支持 AI 拟稿、人工审核与账号记忆。",
+  "license": "MIT",
+  "author": "dsh-im-superagent contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parkerdu/dsh-im-superagent.git"
+  },
+  "homepage": "https://github.com/parkerdu/dsh-im-superagent#readme",
+  "bugs": {
+    "url": "https://github.com/parkerdu/dsh-im-superagent/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "dingtalk",
+    "superagent",
+    "im",
+    "钉钉"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -21,12 +40,14 @@
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
-    "lib",
-    "cordis.patch.yml",
-    "locale/*.json",
+    "LICENSE",
     "README.md",
-    "prompts",
-    "skills"
+    "cordis.patch.yml",
+    "lib/*.js",
+    "lib/*.d.ts",
+    "locale/*.json",
+    "prompts/**/*.md",
+    "skills/*/SKILL.md"
   ],
   "dsh": {
     "bundle": {

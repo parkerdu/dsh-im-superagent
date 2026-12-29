@@ -79,7 +79,9 @@ with socket.socket() as s:
     writeFileSync(join(modules, '@deepseek-ai/dsh/package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.3.0-rc.4' }))
     writeFileSync(join(modules, '@deepseek-ai/dsh/lib/bin.js'), '')
     symlinkSync(dirname(createRequire(settings).resolve('js-yaml/package.json')), join(modules, 'js-yaml'))
-    writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { 'dsh-superagent': 'link:' + main } }))
+    const linkProfile = (...names: string[]) => writeFileSync(join(profile, 'package.json'),
+      JSON.stringify({ dependencies: Object.fromEntries(names.map(name => [name, 'link:' + main])) }))
+    linkProfile('dsh-im-superagent')
     writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify([
       { id: 'webserver', config: { host: '127.0.0.1', port } },
       { id: 'dsh-superagent', config: { dingtalkEnabled: true, stateDir: join(data, 'state'), memoryDir: join(data, 'memory') } },
@@ -129,6 +131,9 @@ sys.exit(entry())
     } finally {
       await success(main, 'stop', '--port', String(port))
     }
+    linkProfile('dsh-im-superagent', 'dsh-superagent')
+    await denied(main, ['start', '--port', String(port)], /exactly one Superagent/)
+    linkProfile('dsh-superagent')
     expect(await success(main, 'sync-main', '--dry-run')).toContain('needs-deploy')
     writeFileSync(join(root, 'pnpm'), '#!/bin/sh\nexit 19\n', { mode: 0o700 })
     await denied(main, ['sync-main'], /exit status 19/, { PATH: root + ':' + env.PATH })

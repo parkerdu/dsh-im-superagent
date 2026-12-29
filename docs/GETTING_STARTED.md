@@ -1,6 +1,6 @@
 # IM Superagent 完整入门安装与使用教程
 
-**IM Superagent（插件包名：`dsh-superagent`）是基于 DSH（DeepSeek Harness）打造的钉钉数字员工工作台**——直接以你本人的真实钉钉身份接收和回复消息，在熟悉清晰的桌面工作台里实现 **自动拟稿可看详情**、**极简矫正自动记入记忆且跨会话生效**、**先审后放到一键放行与黑白名单同步**，以及 **AI 自动维护的只读账号记忆中心**。
+**IM Superagent（插件包名：`dsh-im-superagent`）是基于 DSH（DeepSeek Harness）打造的钉钉数字员工工作台**——直接以你本人的真实钉钉身份接收和回复消息，在熟悉清晰的桌面工作台里实现 **自动拟稿可看详情**、**极简矫正自动记入记忆且跨会话生效**、**先审后放到一键放行与黑白名单同步**，以及 **AI 自动维护的只读账号记忆中心**。
 
 本教程面向首次安装与使用的终端用户，带你从环境准备、DSH `0.3.0-rc.4` 插件安装、DeepSeek 官方账号登录与钉钉接入，到熟练掌握全部日常功能与排错。
 
@@ -28,7 +28,7 @@
 ### 2.1 运行环境要求
 
 - **操作系统**：macOS
-- **Node.js**：`^22.19.0 || >=24.0.0`
+- **Node.js**：`^24.22.3 || >=26.13.1`
 - **pnpm**：`11.7.0`（可通过 `corepack enable && corepack prepare pnpm@11.7.0 --activate` 启用）
 - **DSH**：`@deepseek-ai/dsh@0.3.0-rc.4`
 - **钉钉 CLI（`dws`）**：用于本机钉钉消息实时收发与历史读取
@@ -48,17 +48,23 @@ dws profile list
 
 如果你已经在使用 DSH（例如默认的 `web` 环境或自己的自定义 profile），**不需要另建独立 profile**，直接把本插件装进你现有环境即可，原有的模型、其他插件与 `cordis.patch.yml` 配置都会完整保留：
 
-1. **克隆并构建后，一条命令直接装入现有 profile**：
+1. **插件在 npm 公开发布后，一条命令装入现有 Profile**：
+
+   ```sh
+   dsh plugin --profile web add dsh-im-superagent
+   ```
+
+   **本地源码安装（备选）**。尚未发布或想使用源码时，改用下面的命令。已有源码可跳过第一行，安装后请保留该目录。
 
    ```sh
    git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
    pnpm install --frozen-lockfile && pnpm build
-
-   # 装入默认的 web profile
    dsh plugin --profile web add .
    ```
 
    > 如果你平时使用自定义 profile，把 `--profile web` 改为 `--profile <你的profile名>` 即可（DSH `0.3.0-rc.4` 的 `dsh plugin` 要求显式传入 `--profile`；Electron 桌面端内置的 `desktop` profile 需通过桌面端内置命令或插件页管理）。
+
+   **旧版升级提示**：如果要从旧包迁移到 npm 版，且当前 Profile 已安装旧包 `dsh-superagent`，请先备份 Profile，停用 DSH，执行 `dsh plugin --profile web remove dsh-superagent` 后再安装新包。保留已有数据和配置中的 `id: dsh-superagent`。
 
 2. **补充 3 行本地数据目录配置**：
 
@@ -87,11 +93,15 @@ dws profile list
 
    首次运行 `dsh web`（`dsh --profile web` 的官方简写）会自动初始化默认的 `web` 环境并打开浏览器。在页面首页登录你的 **DeepSeek 官方账号**（或在 **设置 → 模型** 填入 DeepSeek API Key），登录完成后在终端按 `Ctrl+C` 暂时退出。
 
-2. **第 2 步：构建并一条命令把本插件装入默认 `web` 环境**
+2. **第 2 步：一条命令把本插件装入默认 `web` 环境**
 
    ```sh
-   git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
-   pnpm install --frozen-lockfile && pnpm build
+   dsh plugin --profile web add dsh-im-superagent
+   ```
+
+   上述命令适用于 npm 公开发布后。未发布时请按路径 A 获取并构建源码，再从仓库根目录改用以下命令：
+
+   ```sh
    dsh plugin --profile web add .
    ```
 
@@ -124,14 +134,14 @@ dws profile list
 
   ```sh
   dsh --profile im-superagent --from-default-profile web --dump-config > /dev/null
-  dsh plugin --profile im-superagent add .
+  dsh plugin --profile im-superagent add dsh-im-superagent
   ```
 
   按 2.2 节在 `~/.dsh/profiles/im-superagent/cordis.patch.yml` 中写入 `stateDir`（如需自定义端口可追加 `webserver` 配置），再运行 `dsh --profile im-superagent` 即可。
 
 - **升级与卸载**：
-  - 升级：在仓库目录执行 `git pull && pnpm install --frozen-lockfile && pnpm build`，随后重启 `dsh web`（或对应 profile）；
-  - 卸载：执行 `dsh plugin --profile web remove dsh-superagent`（自定义 profile 替换为对应名称）即可干净移除插件，本机数据目录默认保留以便备份。
+  - 升级：通过 npm 安装的用户运行 `dsh plugin --profile web add dsh-im-superagent@latest`。源码用户在仓库目录执行 `git pull && pnpm install --frozen-lockfile && pnpm build`，随后重启 `dsh web`（或对应 profile）；
+  - 卸载：执行 `dsh plugin --profile web remove dsh-im-superagent`（自定义 profile 替换为对应名称）即可干净移除插件，本机数据目录默认保留以便备份。
 
 ### 2.5 本地数据目录说明
 

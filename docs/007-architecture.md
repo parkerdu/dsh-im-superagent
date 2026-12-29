@@ -392,7 +392,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/dingtalk/dws.ts` | Profile selection, dual personal IM listeners, history catch-up and manual send receipts |
 | `src/dingtalk/service.ts` | Compatibility constructor wiring the transport and model into the channel service |
 | `src/dingtalk/memory.ts` | Scoped Markdown projections, the commit ledger and a cross-process writer lock |
-| `src/infra/paths.ts` | The package's root, where packaged files are |
+| `src/infra/paths.ts` | Locates the dsh-im-superagent package root for bundled assets |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
@@ -462,7 +462,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
 | `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |
-| `tests/bundle-patch.spec.ts` | The bundle's patch, read as DeepSeek Harness reads it, and the agent preset of Executor Sessions it defines |
+| `tests/bundle-patch.spec.ts` | The public package and subpath names, the bundle patch as read by DeepSeek Harness, and the agent preset of Executor Sessions it defines |
 | `tests/effects.spec.ts` | The effect queue: coalescing, limits, retries with backoff, health and shutdown |
 | `tests/passes.spec.ts` | Passes: one at a time, the ones asked for during a pass run as one after it, and the runtime health a failed pass reports |
 | `tests/outbox.spec.ts` | The Outbox on a running Runtime: messages wait while processing is paused or their Source is not installed |
@@ -500,7 +500,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/im/inbound-images.spec.ts` | Stream and history media, CLI hint cleanup, scoped prefetch, queue fairness, failed-image auto-release protection, attachment confinement and read-only DWS guard |
 | `tests/im/media-render.spec.tsx` | Scoped media proxy security, bitmap checks, preview formatting, rich cards, lightbox and service avatars |
 | `tests/im/avatar-media.spec.ts` | Synthetic MessagePack avatar mediaId decoding, 2MB/octet-stream/disk-cache AvatarProxy checks and end-to-end group/DM/account avatar propagation |
-| `tests/im/worktree.spec.ts` | Real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |
+| `tests/im/worktree.spec.ts` | Public package link, real Git worktree isolation, retry after failed builds, private deployment records and loopback health checks for `scripts/dsh-im-superagent` |
 | `tests/dsh-im-superagent-model.spec.ts` | Fixture-only model opt-in and rollback, atomic patch replacement and private permissions |
 | `tests/dingtalk-memory.spec.ts` | Scoped Markdown, priority, writer recovery, process exclusion, and retry |
 | `tests/panel-dingtalk.spec.tsx` | IM home, review and manual send actions, polling, and the settings drawer |
@@ -509,13 +509,13 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/im/draft-worker-session.spec.ts`, `tests/im/draft-card-trace.spec.tsx` | 「钉钉工作台」 workspace grouping, `私聊 / 群聊` session title formatting, immediate `workerSessionId` binding, shared launch effects, legacy preset recovery, native skills, inherited tool filtering, public HTTPS boundaries, `routableProviders` routing and minimal drafting card UI |
 | `tests/im/http-tailscale.spec.ts` | Serve origin and socket checks, grant isolation and expiry, browser reads, corrections, release settings and images |
 | `tests/im/accepted-requirements.spec.ts` | Index of zero-token coverage for accepted Items #18–#34. Integrated tests cover avatars, settings, model routing, native 03:00 Schedule receipts, shared Worker dispatch, Serve correction and release controls, Funnel rejection, frozen ToolsService arguments, PATH isolation and native image delivery with a shared history quota |
-| `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
+| `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client bundle and panel IDs, registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
-| `tests/docs.spec.ts` | User-facing vocabulary, existing-profile and first-run installation paths, local links and media in the three guides, numbered document order, conflict markers and complete module and test tables |
+| `tests/docs.spec.ts` | User-facing vocabulary, public package and local source commands for existing profiles and first runs, local links and media in the three guides, numbered document order, conflict markers and complete module and test tables |
 
 `tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
 

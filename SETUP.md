@@ -1,6 +1,6 @@
 # SETUP
 
-本文件是供 Coding Agent 引导用户安装和配置 **IM Superagent**（基于 DSH 的钉钉数字员工工作台，包名：`dsh-superagent`）的交互协议。如果你是终端用户，直接对你的 Coding Agent 说：
+本文件是供 Coding Agent 引导用户安装和配置 **IM Superagent**（基于 DSH 的钉钉数字员工工作台，包名：`dsh-im-superagent`）的交互协议。如果你是终端用户，直接对你的 Coding Agent 说：
 
 > 请阅读本仓库中的 `SETUP.md`，带我一步步安装并配置 IM Superagent。
 
@@ -27,11 +27,11 @@ command -v dws && dws auth status --readonly 2>/dev/null || true
 dws profile list 2>/dev/null || true
 ```
 
-- **基础依赖检查**：需要 Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`、DSH `0.3.0-rc.4`（须满足 `package.json` 中的 `engines.dsh`）。缺少项直接列入安装计划，无需反复追问。
+- **基础依赖检查**：需要 Node.js `^24.22.3 || >=26.13.1`、pnpm `11.7.0`（使用 DSH CLI 安装插件时需要）、DSH `0.3.0-rc.4`（须满足 `package.json` 中的 `engines.dsh`）。缺少项直接列入安装计划，无需反复追问。
 - **安装路径自动判断**：
   - **路径 A（已有 DSH 与可用 Profile）**：若已安装匹配版本 DSH 且 `${DSH_HOME:-$HOME/.dsh}/profiles` 下已有 `web` 或自定义 Web Profile，**默认直接装入现有 Profile**（无需新建独立 Profile，保留用户原有模型、插件与 `cordis.patch.yml` 配置；注意忽略 Electron 桌面端保留的 `desktop` 目录，npm CLI 无法直接管理 `desktop`）。
-  - **路径 B（尚未安装 DSH 或尚无 Profile）**：直接列入计划安装 `@deepseek-ai/dsh@0.3.0-rc.4`，并装入默认 `web` Profile（首次运行 `dsh plugin --profile web add .` 或 `dsh web` 会自动初始化官方 `web` 模板，无需手动 `--from-default-profile`）。
-  - **已有 `dsh-superagent` 升级**：若某 Profile 已配置 `dsh-superagent`，询问是否保留原配置与数据目录直接升级（升级只需更新代码、重新构建并重启 `dsh`，切勿执行 `--from-default-profile` 覆盖原有配置）。
+  - **路径 B（尚未安装 DSH 或尚无 Profile）**：直接列入计划安装 `@deepseek-ai/dsh@0.3.0-rc.4`，并装入默认 `web` Profile（首次运行 `dsh plugin --profile web add dsh-im-superagent` 或 `dsh web` 会自动初始化官方 `web` 模板，无需手动 `--from-default-profile`）。
+  - **已有安装**：检查目标 Profile 的 `package.json`。若依赖仍是旧包 `dsh-superagent`，先确认迁移计划，备份 Profile 并停用 DSH，再执行 `dsh plugin --profile <target-profile> remove dsh-superagent` 后安装新包。保留原配置中的 `id: dsh-superagent` 和数据目录，切勿重复添加条目。
 - **钉钉 CLI（`dws`）状态**：如果尚未登录，将 `dws auth login` 列入用户手动步骤。
 
 ---
@@ -77,20 +77,26 @@ dws auth status --readonly
 
 等待用户确认登录成功后再继续。
 
-### 4.2 构建插件并一条命令装入目标 Profile
+### 4.2 一条命令装入目标 Profile
 
 ```sh
 # 仅当本机尚未安装匹配版本的 DSH 时执行
 npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 
-# 在本仓库根目录安装依赖、构建插件，并一条命令装入目标 profile（默认 web，或用户的现有 profile）
+# npm 公开发布后，装入默认 web 环境。自定义环境请将 web 替换为已确认的名称
+dsh plugin --profile web add dsh-im-superagent
+```
+
+本地源码安装备选方式（尚未发布或选择源码时使用）：在本仓库根目录执行以下命令，将 `<target-profile>` 替换为目标名称，安装后保留源码目录。
+
+```sh
 pnpm install --frozen-lockfile && pnpm build
 dsh plugin --profile <target-profile> add .
 ```
 
 > 说明：
 > - DSH `0.3.0-rc.4` 的 `dsh plugin` 必须显式指定 `--profile <name>`；
-> - 当 `<target-profile>` 为 `web` 且尚未初始化时，`dsh plugin --profile web add .` 会自动基于官方 `web` 模板初始化并安装本插件；当 `<target-profile>` 已存在时，只追加本插件依赖与 bundle 层，**不会覆盖原有 `cordis.patch.yml`**；
+> - 当 `<target-profile>` 为 `web` 且尚未初始化时，`dsh plugin --profile web add dsh-im-superagent` 会自动基于官方 `web` 模板初始化并安装本插件；当 `<target-profile>` 已存在时，只追加本插件依赖与 bundle 层，**不会覆盖原有 `cordis.patch.yml`**；
 > - 仅当用户明确要求新建一个非内置名称的独立 Profile（例如 `im-superagent`）且该目录尚不存在时，才先执行一次 `dsh --profile <target-profile> --from-default-profile web --dump-config > /dev/null`。
 
 ### 4.3 写入最小 Profile 配置（`cordis.patch.yml`）

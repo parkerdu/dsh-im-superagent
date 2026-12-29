@@ -30,8 +30,9 @@ it('defines the worker preset Executor Sessions run under, with a shell that mov
   const rows = await patched()
   expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-worker-preset',
     'dsh-superagent-router-preset', 'dsh-superagent-memory-preset'])
+  expect(rows.slice(0, 3).map(row => row.name)).toEqual(['dsh-im-superagent', 'dsh-im-superagent/github-watch', 'dsh-im-superagent/feishu-watch'])
   expect(presetOf(rows, 'dsh-superagent-memory').plugins).toEqual([
-    { id: 'memory-schedule', name: 'dsh-superagent/memory-schedule' },
+    { id: 'memory-schedule', name: 'dsh-im-superagent/memory-schedule' },
   ])
   const preset = presetOf(rows, WORKER_PRESET)
   expect(preset.id).toBe(WORKER_PRESET)

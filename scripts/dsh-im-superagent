@@ -279,8 +279,9 @@ def check_install():
     if not (ROOT / 'lib/index.js').is_file() or not (ROOT / 'lib/client.js').is_file():
         raise RuntimeError('Run pnpm build in this worktree before starting.')
     manifest = json.loads((DSH_HOME / 'profiles' / PROFILE / 'package.json').read_text())
-    if manifest.get('dependencies', {}).get('dsh-superagent') != 'link:' + str(ROOT):
-        raise RuntimeError('The dedicated profile must link to this worktree.')
+    links = [v for k, v in manifest.get('dependencies', {}).items() if k in ('dsh-im-superagent', 'dsh-superagent')]
+    if links != ['link:' + str(ROOT)]:
+        raise RuntimeError('The dedicated profile must link exactly one Superagent package to this worktree.')
 
 
 def start(enable_model):

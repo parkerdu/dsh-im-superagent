@@ -45,13 +45,16 @@ describe('documentation', () => {
     const sections = read(file).split(/^### /m)
     const existing = sections.find(section => /^[^\n]*路径 A/.test(section))
     const fresh = sections.find(section => /^[^\n]*路径 B/.test(section))
+    const install = /^[ \t]*dsh plugin --profile web add dsh-im-superagent[ \t]*$/m
     const add = /^[ \t]*dsh plugin --profile web add \.[ \t]*$/m
     expect(existing).toMatch(/已有.*Profile.*一条命令/i)
+    expect(existing).toMatch(install)
     expect(existing).toMatch(add)
     expect(fresh).toMatch(/3\s*步/)
     const steps = fresh!.split(/^(?=\d+\. )/m).slice(1)
     expect(steps.map(step => step[0])).toEqual(['1', '2', '3'])
     expect(steps[0]).toMatch(/DeepSeek.*登录[\s\S]*npm install -g @deepseek-ai\/dsh@0\.3\.0-rc\.4\s+dsh web/)
+    expect(steps[1]).toMatch(install)
     expect(steps[1]).toMatch(add)
     expect(steps[2]).toMatch(/dws auth login\s+dsh web/)
   })
@@ -59,6 +62,7 @@ describe('documentation', () => {
     const setup = read('SETUP.md')
     expect(setup).toMatch(/路径 A.*直接装入现有 Profile/i)
     expect(setup).toMatch(/路径 B.*默认 `web` Profile/i)
+    expect(setup).toMatch(/^dsh plugin --profile web add dsh-im-superagent$/m)
     expect(setup).toMatch(/^dsh plugin --profile <target-profile> add \.$/m)
   })
   it('numbers documents consecutively from 000', () => {

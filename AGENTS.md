@@ -1,6 +1,6 @@
 # IM Superagent 协作契约
 
-本仓库 `dsh-im-superagent` 只交付一个 DeepSeek Harness 插件包。保留包名、Cordis 主入口与面板 ID `dsh-superagent`。
+本仓库 `dsh-im-superagent` 只交付一个 DeepSeek Harness 插件包。公开包名为 `dsh-im-superagent`，保留 Cordis 主入口 ID 与面板 ID `dsh-superagent`。
 Owner 决定产品行为、安全策略和契约变更。开发者实现最小变更，用可复现证据说明结果。独立验收者以冻结提交为基准，记录失败，禁止代修。
 
 ## 当前架构和协作红线

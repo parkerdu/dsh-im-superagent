@@ -2,7 +2,7 @@
 
 **基于 DSH（DeepSeek Harness）打造的钉钉数字员工工作台——以你本人的真实钉钉身份收发消息，先审后放，越用越像你。**
 
-`IM Superagent`（插件包名与面板 ID：`dsh-superagent`）是面向 [DSH（DeepSeek Harness）](https://www.deepseek.com/) `0.3.0-rc.4` 的一体化插件。它把熟悉的钉钉消息体验与透明可控的 AI 助手融为一体：
+`IM Superagent`（插件包名 `dsh-im-superagent`，面板 ID `dsh-superagent`）是面向 [DSH（DeepSeek Harness）](https://www.deepseek.com/) `0.3.0-rc.4` 的一体化插件。它把熟悉的钉钉消息体验与透明可控的 AI 助手融为一体：
 
 - **真实本人身份**：左侧顶部提供主对话入口，下面每一条都是与各个联系人的独立对话，直接以你本人的真实钉钉身份接收和回复消息；
 - **自动拟稿 · 过程可看**：收到新消息后，数字员工自动查天气、对日程并起草回复等待你把关；点开 **「查看会话」** 即可查看它正在拟稿的对话详情，看完一键返回原对话；
@@ -60,21 +60,27 @@
 
 ## 快速安装与启动
 
-前置要求：macOS、Node.js `^22.19.0 || >=24.0.0`、pnpm `11.7.0`、钉钉 CLI（`dws`）。
+前置要求：macOS、Node.js `^24.22.3 || >=26.13.1`、pnpm `11.7.0`（使用 DSH CLI 安装插件时需要）、钉钉 CLI（`dws`）。
 
 ### 路径 A｜已有 DSH（已有自己的 Profile）：一条命令直接安装
 
-**无需新建独立 profile，保留你现有的模型、插件与个性化配置。** 克隆并构建仓库后，在仓库根目录执行一条命令直接装入你当前使用的 profile：
+**无需新建独立 profile，保留你现有的模型、插件与个性化配置。** 插件在 npm 公开发布后，在终端运行：
+
+```sh
+dsh plugin --profile web add dsh-im-superagent
+```
+
+**本地源码安装（任选一种方式即可）**。如果插件尚未发布或你想从源码安装，请在仓库根目录构建并安装。已有源码可跳过第一行，安装后请保留该目录。
 
 ```sh
 git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
 pnpm install --frozen-lockfile && pnpm build
-
-# 一条命令直接装入默认的 web profile
 dsh plugin --profile web add .
 ```
 
 > 使用自定义 profile？把上面命令中的 `--profile web` 改为 `--profile <你的profile名>` 即可（DSH `0.3.0-rc.4` 的 `dsh plugin` 必须显式指定 `--profile`）。
+
+**旧版升级提示**：如果要从旧包迁移到 npm 版，且当前 Profile 已安装旧包 `dsh-superagent`，请先备份 Profile，停用 DSH，执行 `dsh plugin --profile web remove dsh-superagent` 后再安装新包。保留已有数据和配置中的 `id: dsh-superagent`。
 
 首次启用时，在 `~/.dsh/profiles/<profile>/cordis.patch.yml`（默认即 `~/.dsh/profiles/web/cordis.patch.yml`）中补充 3 行本地数据目录配置（保留你原有配置；若文件当前只有 `[]`，直接替换即可；钉钉通道、模型拟稿与记忆目录均已开箱默认启用）：
 
@@ -100,8 +106,12 @@ dsh plugin --profile web add .
 2. **一条命令将本插件装入默认 `web` 环境**
 
    ```sh
-   git clone https://github.com/parkerdu/dsh-im-superagent.git && cd dsh-im-superagent
-   pnpm install --frozen-lockfile && pnpm build
+   dsh plugin --profile web add dsh-im-superagent
+   ```
+
+   上述命令适用于 npm 公开发布后。未发布时请按路径 A 获取并构建源码，再从仓库根目录改用以下命令：
+
+   ```sh
    dsh plugin --profile web add .
    ```
 

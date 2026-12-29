@@ -37,6 +37,8 @@ scripts/dsh-im-superagent sync-main
 
 `runtime/` 开头的路径相对于 `~/.dsh/data/dsh-im-superagent`。本部署使用当前 DWS profile，关闭 GitHub 和飞书，默认启用官方 `llm-deepseek` / `llm-deepseek-account`（页面可正常登录 DeepSeek 账号或配置 API Key）与 `dingtalkModelJobs: true`，第三方 `llm-pi-ai` 适配器默认关闭（可通过 `--enable-local-llm` 按需开启）。外发安全门禁（人工解锁、409 拦截、演练与急停）始终保持默认拒绝。
 
+新装使用包名 `dsh-im-superagent`。已有专用 Profile 若通过旧包名 `dsh-superagent` 链接到同一工作树，保留现有链接和配置即可。启动时只接受新旧包名中的一个，且链接必须指向当前工作树。Cordis 条目 ID 仍为 `dsh-superagent`。
+
 ## 首次配置
 
 以下命令只用于全新专用 profile，在确定要长期链接的工作树根目录执行。已有配置请跳过本节，沿用 profile、审批密钥和链接，不要从临时工作树覆盖。使用符合 `package.json` 要求的 Node.js、pnpm，以及已登录的本机 `dws`。
