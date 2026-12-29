@@ -1,6 +1,16 @@
 /**
- * Zero-Token Deterministic Regression Suite for Owner-Accepted Requirements.
- * Locks Items #24, #25, #26, #28, #29, #30, and #34 in millisecond-level tests without spending LLM tokens.
+ * 已验收需求（#18–#34）→ 0-Token 测试文件映射索引表
+ * 默认指 tests/im/ 下的 *.spec.ts，TSX 标明后缀。跨模块场景在本文件按 Item 编号检索。
+ *
+ * 需求             | 主要行为                       | 专项测试
+ * #18–#21          | Harness、裁判、工作树与 58199   | tests/contracts/、worktree、tests/dingtalk.spec.ts、tests/panel-dingtalk.spec.tsx、scripts/{guard,e2e}.mjs
+ * #24              | 头像、富卡片、精简设置与审核    | avatar-media、media-render.spec.tsx、tests/ding-avatar.spec.tsx
+ * #25、#28         | rc.4 与 DeepSeek 账号路由      | draft-routing、tests/dsh-im-superagent-model.spec.ts
+ * #26              | Markdown、学习、工具与每日整理  | markdown-memory、memory、memory-schedule、backend、draft-worker-session
+ * #27、#33         | 入门用语、两条安装路径与媒体    | tests/docs.spec.ts
+ * #29、#30         | 原生派单、工具、轨迹与旧会话    | draft-worker-session、draft-card-trace.spec.tsx
+ * #32              | 单框矫正、名单同步、急停与同源  | workbench.spec.tsx、backend、release-restart、http-tailscale
+ * #34              | 入站图片、只读历史、冻结参数    | inbound-images、media-render.spec.tsx、本文件 ToolsService
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -443,6 +453,52 @@ describe('Item #29 + #30: native SuperAgent dispatch, full worker tools, 钉钉�
     const liveScript = readFileSync(join(ROOT, 'scripts/verify-core-live.mjs'), 'utf8')
     expect(liveScript).toContain("process.argv.includes('--full')")
   })
+})
+
+it('Item #32 keeps correction and release changes on the same Serve origin through stop and drill', async () => {
+  const f = await openHttp()
+  const host = 'workbench.example.ts.net'
+  const serve = { ...f.sameOrigin, origin: 'https://' + host, 'x-forwarded-host': host, 'x-forwarded-proto': 'https' }
+  const post = (path: string, body: object, headers = serve) => f.req('POST', path, body, headers)
+  const profile = account.profile
+  const policy = 'im/dingtalk/release-policy'
+  const toggle = `im/dingtalk/conversations/${dm.id}/auto-release`
+  const enable = { profile, enabled: true, confirmed: true }
+  f.ingest('initial')
+  await f.service.idle()
+  const { id, revision } = f.draft()
+  const correct = `im/dingtalk/drafts/${id}/correct`
+  const input = { profile, revision, correctionFeedback: 'Start with the deadline' }
+  for (const headers of [{ ...serve, 'tailscale-funnel-request': '?1' }, { ...serve, origin: 'https://other.example.ts.net' }]) {
+    expect((await post(correct, input, headers)).status).toBe(403)
+    expect((await post(toggle, enable, headers)).status).toBe(403)
+  }
+  expect(f.service.memories.listEntries()).toEqual([])
+  expect(f.service.releases.settings().releasePolicy.whitelist).toEqual([])
+  expect(await post(correct, input)).toMatchObject({ status: 200, body: { action: 'memory' } })
+  await f.service.idle()
+  expect(f.draft().revision).toBe(revision + 1)
+  expect(f.service.memories.listEntries().map(entry => entry.text)).toEqual([input.correctionFeedback])
+
+  expect((await post(toggle, enable)).body.releasePolicy.whitelist).toEqual([dm.id])
+  expect((await post(policy, { profile, globalEnabled: true, confirmed: true })).status).toBe(200)
+  const denied = await post(policy, { profile, id: dm.id, rule: 'blacklist' })
+  expect(denied.body).toMatchObject({ releasePolicy: { globalEnabled: true, whitelist: [], blacklist: [dm.id] }, releases: [] })
+  f.advance(1)
+  f.ingest('blacklisted')
+  await f.service.idle()
+  expect(f.draft().state).toBe('pending_review')
+  expect((await post(toggle, enable)).body).toMatchObject({
+    releasePolicy: { whitelist: [dm.id], blacklist: [] }, releases: [{ id: dm.id }],
+  })
+  expect((await post('im/emergency-stop', {})).body).toEqual({ revoked: 1 })
+  expect((await post(toggle, enable)).status).toBe(409)
+  const resume = { profile, resume: true, confirmed: true }
+  expect((await post(policy, resume)).status).toBe(200)
+  expect((await post('im/mode', { mode: 'drill' })).status).toBe(200)
+  expect((await post(policy, resume)).status).toBe(409)
+  expect(f.service.releases.settings()).toMatchObject({ releasePaused: true, releases: [], releasePolicy: { whitelist: [dm.id] } })
+  expect(f.dws.send).not.toHaveBeenCalled()
 })
 
 it('Item #34 delivers cached pixels to the native Worker inbox and limits history images to the remaining quota', async () => {

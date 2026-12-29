@@ -57,6 +57,9 @@ it('persists SOUL.md, MEMORY.md line ops, and memory/<topic>.md on disk with con
 
     await center.forgetEntry(replaced.entry.id, 6)
     expect(second.listEntries()).toEqual([])
+    const archived = second.readTopic('archive').content.split('\n').filter(line => line.includes(replaced.entry.text))
+    expect(archived).toHaveLength(1)
+    expect(archived[0]).toMatch(/· moved \d{4}-\d{2}-\d{2}$/)
   } finally { center.close(); second.close(); rmSync(root, { recursive: true, force: true }) }
 })
 
